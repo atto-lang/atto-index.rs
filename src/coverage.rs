@@ -155,7 +155,9 @@ pub fn gaps(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
 // PR snapshots reuse the exact manifest algorithm above and capture fact
 // receipts in the same SQLite read transaction. A digest binds the declared
 // snapshot, not a Git tree or independently authenticated compiler output.
-fn pr_snapshot_inner(store: &Store) -> Result<(String, String, std::collections::BTreeMap<String,String>, std::collections::BTreeMap<String,String>)> {
+/// (manifest digest, receipt digest, per-unit receipts, per-unit fact digests)
+type PrSnapshot = (String, String, std::collections::BTreeMap<String,String>, std::collections::BTreeMap<String,String>);
+fn pr_snapshot_inner(store: &Store) -> Result<PrSnapshot> {
     let tx=store.conn.unchecked_transaction().map_err(err)?;
     let digest=manifest(&tx)?;
     let mut units=std::collections::BTreeMap::new();
