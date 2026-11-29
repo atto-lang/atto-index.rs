@@ -241,3 +241,70 @@ mod pr_delta_tests {
         assert_eq!(classify(Some("old"),None,Some("edited")),"both_changed_differently");
     }
 }
+
+
+/// Candidate preservation of declared unit fingerprints, not semantic proof.
+fn candidate_class(a:Option<&str>,b:Option<&str>,h:Option<&str>,m:Option<&str>)->(&'static str,&'static str){
+    let change=classify(a,b,h);
+    if change=="both_changed_differently" {return (change,"overlap_requires_review");}
+    let expected=if b==a {h} else {b};
+    let assessment=if m==expected {"declared_fingerprint_preserved"}
+        else if change=="unchanged" {"candidate_only_change"}
+        else {"expected_fingerprint_not_preserved"};
+    (change,assessment)
+}
+
+/// Four independently pinned declared snapshots, not an atomic multi-DB read.
+pub fn pr_candidate(ancestor:&Store,base:&Store,head:&Store,candidate:&Store,expected:[&str;4])->Result<Value>{
+    if expected.iter().any(|x|!hex64(x)){return Err("invalid expected snapshot identity".into());}
+    let (a_id,a_manifest,a)=pr_snapshot_inner(ancestor)?;
+    let (b_id,b_manifest,b)=pr_snapshot_inner(base)?;
+    let (h_id,h_manifest,h)=pr_snapshot_inner(head)?;
+    let (m_id,m_manifest,m)=pr_snapshot_inner(candidate)?;
+    if [a_id.as_str(),b_id.as_str(),h_id.as_str(),m_id.as_str()]!=expected{
+        return Err("stale or mismatched candidate snapshot".into());
+    }
+    let keys:std::collections::BTreeSet<_>=a.keys().chain(b.keys()).chain(h.keys()).chain(m.keys()).collect();
+    let mut changes=Vec::new();
+    let mut review_count=0usize;
+    for key in keys {
+        let x=a.get(key).map(String::as_str);
+        let y=b.get(key).map(String::as_str);
+        let z=h.get(key).map(String::as_str);
+        let w=m.get(key).map(String::as_str);
+        let (change,assessment)=candidate_class(x,y,z,w);
+        if change=="unchanged" && assessment=="declared_fingerprint_preserved"{continue;}
+        let review=assessment!="declared_fingerprint_preserved";
+        if review{review_count+=1;}
+        changes.push(json!({"unit":key,"ancestor":x,"base":y,"head":z,"candidate":w,
+            "classification":change,"candidate_assessment":assessment,"requires_review":review}));
+    }
+    Ok(json!({"schema":"atto-pr-static-candidate-v1",
+        "ancestor_snapshot":a_id,"base_snapshot":b_id,"head_snapshot":h_id,"candidate_snapshot":m_id,
+        "ancestor_manifest":a_manifest,"base_manifest":b_manifest,"head_manifest":h_manifest,"candidate_manifest":m_manifest,
+        "review_count":review_count,"changes":changes,"merge_eligible":false,
+        "scope":"declared unit fingerprint observations only; no Git tree binding, symbol equivalence, dependency completeness, semantic verification or merge authorization"}))
+}
+
+#[cfg(test)]
+mod pr_candidate_tests {
+    use super::*;
+    #[test] fn exhaustive_candidate_partition(){
+        let values=[None,Some("a"),Some("b"),Some("c")];
+        for a in values {for b in values {for h in values {for m in values {
+            let (_,result)=candidate_class(a,b,h,m);
+            let overlap=a!=b && a!=h && b!=h;
+            assert_eq!(result=="overlap_requires_review",overlap);
+            let preserves=!overlap && if a==b {m==h} else {m==b};
+            assert_eq!(result=="declared_fingerprint_preserved",preserves);
+            assert_eq!(result=="candidate_only_change",a==b && a==h && a!=m);
+            assert_eq!(result=="expected_fingerprint_not_preserved",!overlap && !preserves && !(a==b && a==h));
+            assert_eq!(candidate_class(a,b,h,m).1,candidate_class(a,h,b,m).1);
+        }}}}
+    }
+    #[test] fn never_bless_conflict_or_candidate_only_edit(){
+        assert_eq!(candidate_class(Some("a"),None,Some("b"),Some("b")).1,"overlap_requires_review");
+        assert_eq!(candidate_class(None,None,None,Some("extra")).1,"candidate_only_change");
+        assert_eq!(candidate_class(Some("a"),Some("a"),None,Some("a")).1,"expected_fingerprint_not_preserved");
+    }
+}
