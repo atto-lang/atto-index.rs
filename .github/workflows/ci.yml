@@ -19,6 +19,19 @@ jobs:
           python3 -O formal/dependency_edges.py
           node tests/web_browser.test.js
           node formal/source_bound_model.mjs
+      - name: Canonical scalar CFG verification
+        run: |
+          node formal/scalar_cfg_checker_test.mjs
+          node formal/scalar_cfg_execute_test.mjs
+          node formal/scalar_cfg_fingerprint_test.mjs
+          node formal/scalar_cfg_graph_model.mjs
+          node formal/scalar_cfg_fingerprint_cli_test.mjs
+          node formal/scalar_cfg_transitive_test.mjs
+          sudo apt-get update && sudo apt-get install -y z3
+          z3 -smt2 formal/scalar_cfg_fingerprint.smt2 > /tmp/scalar-cfg-proof
+          printf '%s\n' unsat unsat sat unsat sat sat | diff - /tmp/scalar-cfg-proof
+          z3 -smt2 formal/scalar_cfg_transitive.smt2 > /tmp/scalar-cfg-transitive-proof
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/scalar-cfg-transitive-proof
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
