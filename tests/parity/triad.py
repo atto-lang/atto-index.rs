@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 from triad_admission import strict_json, canonical_rows, require_fields, require_report
+from pair_inventory import pair_inventory
 from frozen_inputs import read_regular, verify_frozen
 
 def executable(key, default=None):
@@ -129,17 +130,17 @@ def main():
                                     "declared_revision":header.get("compiler_git_sha"),"rows":len(actual)}
                 frozen[path]=sha(data)
                 verify_frozen(frozen)
-            pairs=0
+            receipts=[]
             for left,right in itertools.combinations(paths,2):
                 verify_frozen(frozen)
-                report=strict_json(run([index,"parity-declarations",str(src),str(paths[left]),str(paths[right])],root))
+                report_bytes=run([index,"parity-declarations",str(src),str(paths[left]),str(paths[right])],root)
+                report=strict_json(report_bytes)
                 verify_frozen(frozen)
                 require_report(report,source,logical,left,right,sum(row[0]=="function" for row in expected))
-                pairs+=1
-            if pairs!=len(producers)*(len(producers)-1)//2:
-                raise RuntimeError("missing pair comparison")
+                receipts.append((left,right,report_bytes))
+            pair_receipts=pair_inventory(producers,declarations,receipts)
             verify_frozen(frozen)
-            evidence.append({"case":name,"source_sha256":sha(source),"producers":declarations,"pairs":pairs})
+            evidence.append({"case":name,"source_sha256":sha(source),"producers":declarations,"pairs":len(pair_receipts),"pair_receipts":pair_receipts})
     for key,entry in identities.items():
         if sha(Path(entry["path"]).read_bytes())!=entry["sha256"]:
             raise RuntimeError(f"executable changed during test: {key}")
