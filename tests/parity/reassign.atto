@@ -1,0 +1,17 @@
+fnc step(int x): int {
+  return x + 1;
+}
+
+fnc loop3(int start): int {
+  let acc = start;
+  acc = step(acc);
+  acc = step(acc);
+  acc = acc * 2;
+  return acc;
+}
+
+fnc main(): int {
+  val r = loop3(1);
+  stdio.println(r);
+  return 0;
+}

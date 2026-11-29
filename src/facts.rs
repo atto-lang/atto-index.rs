@@ -86,7 +86,9 @@ pub fn parse(text: &str) -> Result<Unit> {
             return Err(format!("facts line {n}: unknown record kind '{kind}'"));
         }
         if kind == "function" {
-            fns.insert(s(&v, "id", n)?.to_string());
+            if !fns.insert(s(&v, "id", n)?.to_string()) {
+                return Err(format!("facts line {n}: duplicate function identity"));
+            }
         } else {
             let f = s(&v, "fn", n)?;
             if !fns.contains(f) {

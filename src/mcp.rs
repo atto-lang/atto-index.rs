@@ -92,10 +92,7 @@ pub fn call_tool(
     if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps") {
         return call_tool_snapshot(store,root,name,a);
     }
-    let tx=store.conn.unchecked_transaction().map_err(crate::err)?;
-    let result=call_tool_snapshot(store,root,name,a)?;
-    tx.commit().map_err(crate::err)?;
-    Ok(result)
+    store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
 }
 fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Value)->Result<Value>{
     let ix = Index::new(&store.conn);

@@ -129,6 +129,16 @@ fn run() -> Result<Value, String> {
                 },
             )
         }
+        "parity" => {
+            let l = std::fs::read_to_string(need(1, "LEFT.jsonl")?).map_err(|e| e.to_string())?;
+            let r = std::fs::read_to_string(need(2, "RIGHT.jsonl")?).map_err(|e| e.to_string())?;
+            let v = atto_index::parity::compare(&l, &r)?;
+            if v["equal"] != true {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                return Err("facts differ (see only_left / only_right)".into());
+            }
+            Ok(v)
+        }
         "ingest" => {
             let mut store = Store::open(&db_for(std::path::Path::new(".")))?;
             let mut done = Vec::new();
