@@ -35,6 +35,9 @@ The declared manifest additionally must include an interface dependency for ever
 
 Manifest publication additionally requires the canonical SHA-256 of the ordered (unit path, source SHA-256, stored fact-receipt SHA-256) inventory, obtained with `capture_fact_digest`. Missing receipts fail closed. The digest is checked inside the writer transaction and on reads; matching generation numbers alone cannot identify snapshots across databases. This is a trusted SQLite receipt binding, not tamper-proof database or compiler attestation.
 
+### Upgrade from the unbound dependency manifest
+Opening a writable index with the old three-column snapshot layout atomically removes only the legacy dependency manifest and creates the exact-fact-bound layout. Static fact rows and generation are preserved; a new manifest requires explicit reanalysis receipts. No legacy digest is fabricated. Unexpected layouts fail closed. Read-only legacy handles cannot return an exact-bound current manifest until a writable upgrade. This is a derived-layer migration, not a full database trust or compiler provenance proof. The executable migration model verifies all 512 small dependency graphs, injected rollback, repeated upgrade, fresh and unsupported schema controls.
+
 ### Atomic combined publication (host API)
 `dependency_store::apply_combined` stages unit replacements/deletions and the complete manifest inside one IMMEDIATE transaction. Requires expected base generation, base inventory digest, compiler refresh identity and independently prepared final fact digest. Any error rolls back both layers. A no-op does not advance generation or rewrite rows. Compiler-produced fingerprints, normal CLI update integration and authenticated reanalysis receipts remain pending.
 
