@@ -114,12 +114,14 @@ function verifyFunction(fn, signatures, budget) {
         budget.calls++;
       }else if(op.op==='copy'){
         requireOK(args.length===1&&args[0]===op.type,'copy type mismatch');
-      }else if(['add','sub','mul','checked_add','checked_sub','checked_mul'].includes(op.op)){
+      }else if(['add','sub','mul','checked_add','checked_sub','checked_mul','checked_div'].includes(op.op)){
         requireOK(op.type==='int'&&args.length===2&&args.every(t=>t==='int'),'arithmetic type mismatch');
-      }else if(op.op==='eq'){
+      }else if(['eq','ne'].includes(op.op)){
         requireOK(op.type==='bool'&&args.length===2&&args[0]===args[1],'equality type mismatch');
-      }else if(op.op==='lt'){
+      }else if(['lt','le','gt','ge'].includes(op.op)){
         requireOK(op.type==='bool'&&args.length===2&&args.every(t=>t==='int'),'comparison type mismatch');
+      }else if(op.op==='xor_bool'){
+        requireOK(op.type==='bool'&&args.length===2&&args.every(t=>t==='bool'),'boolean xor type mismatch');
       }else if(op.op==='not'){
         requireOK(op.type==='bool'&&args.length===1&&args[0]==='bool','not type mismatch');
       }else fail('unsupported operation');
