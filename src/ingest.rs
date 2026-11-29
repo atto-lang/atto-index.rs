@@ -51,6 +51,7 @@ fn qualify_list(unit: &str, v: &Value, k: &str) -> String {
 // Canonical multiset digest: record ordering is irrelevant, multiplicity is not.
 // This is an integrity receipt, not a compiler proof.
 fn fact_receipt(unit:&Unit)->Result<String>{
+    crate::facts::validate_source_identity(unit)?;
     // The currently supported profile is closed-unit. Qualified external
     // keys are not safe until manifests and reverse invalidation are wired.
     fn local(v:&Value)->Result<()> {

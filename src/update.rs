@@ -82,11 +82,15 @@ pub fn scan(root: &Path) -> Result<Vec<FileStat>> {
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_nanos() as i64)
                     .unwrap_or(0);
-                let rel = path
-                    .strip_prefix(root)
-                    .map_err(err)?
-                    .to_string_lossy()
-                    .replace('\\', "/");
+                let relative = path.strip_prefix(root).map_err(err)?;
+                let mut parts=Vec::new();
+                for part in relative.components(){
+                    let std::path::Component::Normal(name)=part else{return Err("invalid workspace-relative component".into());};
+                    let name=name.to_str().ok_or("non-UTF-8 workspace path")?;
+                    parts.push(name);
+                }
+                let rel=parts.join("/");
+                crate::facts::validate_unit_path(&rel)?;
                 out.push(FileStat {
                     rel,
                     abs: path,
@@ -97,6 +101,7 @@ pub fn scan(root: &Path) -> Result<Vec<FileStat>> {
         }
     }
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    if out.windows(2).any(|pair|pair[0].rel==pair[1].rel){return Err("duplicate normalized workspace path".into());}
     Ok(out)
 }
 
@@ -127,7 +132,7 @@ pub(crate) fn attoc_version(
     std::fs::write(&probe, "fnc main(): int {\n  return 0;\n}\n").map_err(err)?;
     let out = scratch.join("probe.jsonl");
     let mut cmd = Command::new(attoc);
-    cmd.arg("--check").arg(&probe).arg("--index").arg(&out);
+    cmd.arg("--check").arg(&probe).arg("--index").arg(&out).arg("--index-unit").arg("probe.atto");
     if let Some(sha) = git_sha {
         cmd.arg("--compiler-git-sha").arg(sha);
     }

@@ -155,10 +155,13 @@ pub fn gaps(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
 // PR snapshots reuse the exact manifest algorithm above and capture fact
 // receipts in the same SQLite read transaction. A digest binds the declared
 // snapshot, not a Git tree or independently authenticated compiler output.
-fn pr_snapshot_inner(store: &Store) -> Result<(String, String, std::collections::BTreeMap<String,String>)> {
+/// (manifest digest, receipt digest, per-unit receipts, per-unit fact digests)
+type PrSnapshot = (String, String, std::collections::BTreeMap<String,String>, std::collections::BTreeMap<String,String>);
+fn pr_snapshot_inner(store: &Store) -> Result<PrSnapshot> {
     let tx=store.conn.unchecked_transaction().map_err(err)?;
     let digest=manifest(&tx)?;
     let mut units=std::collections::BTreeMap::new();
+    let mut sources=std::collections::BTreeMap::new();
     {
         let mut q=tx.prepare("SELECT u.path,u.sha256,u.compiler,u.compiler_version,u.compiler_git_sha,u.schema,u.outcome,r.fact_sha256 FROM units u LEFT JOIN unit_fact_receipts r ON r.unit_id=u.id ORDER BY u.path COLLATE BINARY LIMIT 100001").map_err(err)?;
         let mut rows=q.query([]).map_err(err)?;
@@ -174,18 +177,19 @@ fn pr_snapshot_inner(store: &Store) -> Result<(String, String, std::collections:
             let facts=facts.filter(|f|hex64(f)).ok_or("missing or invalid unit fact receipt; re-index required")?;
             if path.is_empty() || units.len()>=100000 {return Err("invalid path or PR snapshot exceeds unit budget".into());}
             let fingerprint=hash(&json!([source,compiler,version,git,schema,outcome,facts]))?;
+            sources.insert(path.clone(), source);
             if units.insert(path,fingerprint).is_some(){return Err("duplicate unit identity".into());}
         }
     }
     if units.is_empty(){return Err("empty PR snapshot".into());}
     let id=hash(&json!({"schema":"atto-pr-static-snapshot-v1","manifest":digest,"units":units}))?;
     tx.commit().map_err(err)?;
-    Ok((id,digest,units))
+    Ok((id,digest,units,sources))
 }
 
 pub fn pr_snapshot(store:&Store)->Result<Value>{
-    let (id,manifest,units)=pr_snapshot_inner(store)?;
-    Ok(json!({"schema":"atto-pr-static-snapshot-v1","snapshot_id":id,"static_manifest_sha256":manifest,"units":units,
+    let (id,manifest,units,sources)=pr_snapshot_inner(store)?;
+    Ok(json!({"schema":"atto-pr-static-snapshot-v1","snapshot_id":id,"static_manifest_sha256":manifest,"units":units,"source_sha256_by_unit":sources,
         "scope":"declared static unit and fact receipts; source tree and producer authenticity not established"}))
 }
 
@@ -199,9 +203,9 @@ fn classify(a:Option<&str>,b:Option<&str>,h:Option<&str>)->&'static str{
 
 pub fn pr_delta(ancestor:&Store,base:&Store,head:&Store,expected:[&str;3])->Result<Value>{
     if expected.iter().any(|x|!hex64(x)){return Err("invalid expected snapshot identity".into());}
-    let (a_id,a_manifest,a)=pr_snapshot_inner(ancestor)?;
-    let (b_id,b_manifest,b)=pr_snapshot_inner(base)?;
-    let (h_id,h_manifest,h)=pr_snapshot_inner(head)?;
+    let (a_id,a_manifest,a,_)=pr_snapshot_inner(ancestor)?;
+    let (b_id,b_manifest,b,_)=pr_snapshot_inner(base)?;
+    let (h_id,h_manifest,h,_)=pr_snapshot_inner(head)?;
     if [a_id.as_str(),b_id.as_str(),h_id.as_str()]!=expected{return Err("stale or mismatched PR snapshot".into());}
     let keys:std::collections::BTreeSet<_>=a.keys().chain(b.keys()).chain(h.keys()).collect();
     let mut changes=Vec::new();
@@ -257,10 +261,10 @@ fn candidate_class(a:Option<&str>,b:Option<&str>,h:Option<&str>,m:Option<&str>)-
 /// Four independently pinned declared snapshots, not an atomic multi-DB read.
 pub fn pr_candidate(ancestor:&Store,base:&Store,head:&Store,candidate:&Store,expected:[&str;4])->Result<Value>{
     if expected.iter().any(|x|!hex64(x)){return Err("invalid expected snapshot identity".into());}
-    let (a_id,a_manifest,a)=pr_snapshot_inner(ancestor)?;
-    let (b_id,b_manifest,b)=pr_snapshot_inner(base)?;
-    let (h_id,h_manifest,h)=pr_snapshot_inner(head)?;
-    let (m_id,m_manifest,m)=pr_snapshot_inner(candidate)?;
+    let (a_id,a_manifest,a,_)=pr_snapshot_inner(ancestor)?;
+    let (b_id,b_manifest,b,_)=pr_snapshot_inner(base)?;
+    let (h_id,h_manifest,h,_)=pr_snapshot_inner(head)?;
+    let (m_id,m_manifest,m,_)=pr_snapshot_inner(candidate)?;
     if [a_id.as_str(),b_id.as_str(),h_id.as_str(),m_id.as_str()]!=expected{
         return Err("stale or mismatched candidate snapshot".into());
     }
