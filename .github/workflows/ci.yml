@@ -8,15 +8,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Web boundary model and browser asset
         run: |
+          python3 proofs/pr-priority-owner-model.py
           python3 formal/web_policy_model.py
           node formal/aql_policy_model.mjs
           node formal/coverage_link_model.mjs
           python3 formal/coverage_site_model.py
           python3 formal/refresh_admission_model.py
+          python3 formal/dependency_transaction.py
+          python3 formal/dependency_migration_model.py
+          python3 -O formal/dependency_migration_model.py
           python3 formal/dependency_sqlite_transitions.py
+          python3 formal/dependency_frontier_model.py
           python3 formal/combined_publication_model.py
           python3 formal/dependency_fixed_point_model.py
-          python3 formal/dependency_frontier_model.py
           python3 formal/dependency_edges.py
           python3 -O formal/dependency_edges.py
           node tests/web_browser.test.js

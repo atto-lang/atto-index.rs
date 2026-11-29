@@ -216,7 +216,7 @@ impl Store {
 
     fn migrate(&self) -> Result<()> {
         self.conn.execute_batch(DDL).map_err(err)?;
-        self.conn.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
+        self.migrate_dependency_schema()?;
         let v: Option<String> = self
             .conn
             .query_row(
@@ -234,6 +234,27 @@ impl Store {
             Some(v) if v == SCHEMA_VERSION.to_string() => {}
             Some(v) => return Err(format!("index schema v{v} is not supported by this build (v{SCHEMA_VERSION}); delete the index and re-run update")),
         }
+        Ok(())
+    }
+
+    // Legacy dependency manifests do not bind exact facts. Discard only that
+    // derived layer, not indexed facts or their generation, atomically.
+    fn migrate_dependency_schema(&self) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+        let columns = {
+            let mut stmt = tx.prepare("PRAGMA table_info(dep_snapshot_v1)").map_err(err)?;
+            let rows = stmt.query_map([], |r| r.get::<_,String>(1)).map_err(err)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?
+        };
+        let names: Vec<_> = columns.iter().map(String::as_str).collect();
+        match names.as_slice() {
+            ["singleton","fact_generation","config_sha256"] =>
+                tx.execute_batch(include_str!("../schema/dependency_manifest_rebind_v1.sql")).map_err(err)?,
+            [] | ["singleton","fact_generation","config_sha256","facts_sha256"] => {},
+            _ => return Err("unsupported dependency snapshot layout; rebuild index".into()),
+        }
+        tx.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
+        tx.commit().map_err(err)?;
         Ok(())
     }
 
@@ -298,5 +319,31 @@ impl Store {
             )
             .map_err(err)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod dependency_migration_tests {
+    use super::*;
+    #[test]
+    fn legacy_manifest_is_invalidated_without_rewriting_facts() {
+        let s = Store::open_memory().unwrap();
+        s.conn.execute_batch("DROP TABLE dep_snapshot_v1;
+            CREATE TABLE dep_snapshot_v1(singleton INTEGER PRIMARY KEY, fact_generation INTEGER NOT NULL, config_sha256 TEXT NOT NULL);
+            INSERT INTO dep_snapshot_v1 VALUES(1,7,'legacy');
+            INSERT INTO dep_declaration_v1 VALUES('a','i','b','a'),('b','i','b','a');
+            INSERT INTO dep_consumed_v1 VALUES('a','b','interface','i'),('b','a','interface','i');
+            UPDATE meta SET value='7' WHERE key='generation';
+            INSERT INTO units(id,path,sha256,compiler,compiler_version,schema,outcome,lines,generation)
+                VALUES(42,'src/a.atto','source','compiler','1','v1','accepted',1,7);").unwrap();
+        s.migrate_dependency_schema().unwrap();
+        assert_eq!(s.generation().unwrap(),7);
+        assert_eq!(s.conn.query_row("SELECT id FROM units WHERE path='src/a.atto'",[],|r|r.get::<_,i64>(0)).unwrap(),42);
+        for table in ["dep_snapshot_v1","dep_declaration_v1","dep_consumed_v1"] {
+            assert_eq!(s.conn.query_row(&format!("SELECT COUNT(*) FROM {table}"),[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        }
+        s.conn.execute("INSERT INTO dep_snapshot_v1 VALUES(1,7,'new','facts')",[]).unwrap();
+        s.migrate_dependency_schema().unwrap();
+        assert_eq!(s.conn.query_row("SELECT facts_sha256 FROM dep_snapshot_v1",[],|r|r.get::<_,String>(0)).unwrap(),"facts");
     }
 }

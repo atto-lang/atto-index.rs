@@ -1,27 +1,17 @@
-// Finite reference policy; not a proof of SQL, Rust or producer completeness.
-function model(){
- const kinds=["function","region","error"], staticKinds=["function","site","binding","guard"];
- const rows=[];for(const key of [false,true])for(const unit of [false,true])for(const pos of [false,true])for(const kind of staticKinds)rows.push({key,unit,pos,kind});
- function actual(k,rs,mut=""){
-  const c=rs.filter(r=>(r.key||mut==="key")&&(r.unit||mut==="unit")&&(r.pos||mut==="position")).slice(0,2);
-  if(!c.length)return "unmapped";
-  if(c.length>1&&mut!=="ambiguity")return "ambiguous";
-  if(mut!=="kind"&&((k==="function"&&c[0].kind!=="function")||(k==="region"&&c[0].kind!=="site")))return "unmapped";
-  return "matched";
+// Finite reference model of the typed correspondence policy, not compiler proof.
+function exercise(){
+ const kinds=["function","region","error","cleanup","branch","ownership","resource","actor","condition","cancellation"];
+ const states=["none","wrong_key","wrong_unit","wrong_position","rejected","orphan","function","site","binding","guard"];
+ function admits(k,s){return (k==="function"&&s==="function")||((k==="region"||k==="error")&&s==="site");}
+ function candidate(k,s,mut){if(mut==="kind")return ["function","site","binding","guard"].includes(s);if(mut==="owner"&&s==="orphan")return k==="region"||k==="error";if(mut==="rejected"&&s==="rejected")return k==="function";return admits(k,s);}
+ let cases=0,mutants={kind:0,owner:0,rejected:0,ambiguity:0};
+ for(const k of kinds)for(const a of states)for(const b of states)for(const c of states){
+  const rs=[a,b,c];const count=rs.filter(s=>admits(k,s)).length;const expected=count===0?"unmapped":count===1?"matched":"ambiguous";
+  function impl(mut){const n=rs.filter(s=>candidate(k,s,mut)).length;return n===0?"unmapped":n===1||mut==="ambiguity"?"matched":"ambiguous";}
+  if(impl("")!==expected)throw Error("policy mismatch");cases++;
+  for(const m of Object.keys(mutants))if(impl(m)!==expected)mutants[m]++;
  }
- function oracle(k,rs){
-  const exact=rs.filter(r=>r.key&&r.unit&&r.pos);
-  if(exact.length!==1)return exact.length?"ambiguous":"unmapped";
-  return (k==="error"||({function:"function",region:"site"})[k]===exact[0].kind)?"matched":"unmapped";
- }
- let cases=0,mutations={key:0,unit:0,position:0,ambiguity:0,kind:0};
- for(const k of kinds)for(const a of [null,...rows])for(const b of [null,...rows])for(const c of [null,...rows]){
-   const rs=[a,b,c].filter(Boolean),expected=oracle(k,rs);
-   if(actual(k,rs)!==expected)throw Error("model mismatch");
-   cases++;
-   for(const m of Object.keys(mutations))if(actual(k,rs,m)!==expected)mutations[m]++;
- }
- for(const n of Object.values(mutations))if(!n)throw Error("mutant escaped");
- return {cases,mutations};
+ for(const n of Object.values(mutants))if(!n)throw Error("undetected mutant");
+ return {cases,mutants};
 }
-console.log(JSON.stringify(model()));
+console.log(JSON.stringify(exercise()));
