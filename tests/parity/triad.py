@@ -78,18 +78,22 @@ MAIN_ONLY=[
  ("main_arithmetic",b"fnc main(): int { return (2 + 3) * 4; }\n",[["function","main/0","main",0,"top","int",False]])
 ]
 
-def plan(with_js, with_net=False):
+def plan(with_js, with_net=False, with_seven=False):
+    if with_seven:
+        if not with_js or not with_net: raise RuntimeError('seven-producer profile requires JS and NET')
+        return ('rs','java','llvm','js','net','cranelift','forge'), [FIXTURES[1],INT_ORDER,("main_arithmetic",b"fnc main(): int { return 2 + 3 * 4; }\n",[["function","main/0","main",0,"top","int",False]])]
     if with_net:
         if not with_js: raise RuntimeError("five-producer profile requires JS")
         return ("rs","java","llvm","js","net"), MAIN_ONLY
     return (("rs","java","llvm","js"),[FIXTURES[1],INT_ORDER]) if with_js else (("rs","java","llvm"),FIXTURES)
 
 def main():
-    if sys.argv[1:] not in ([],["--with-js"],["--with-net"]):
-        raise RuntimeError("usage: triad.py [--with-js | --with-net]")
-    with_net=sys.argv[1:]==["--with-net"]
+    if sys.argv[1:] not in ([],["--with-js"],["--with-net"],["--with-seven"]):
+        raise RuntimeError("usage: triad.py [--with-js | --with-net | --with-seven]")
+    with_seven=sys.argv[1:]==["--with-seven"]
+    with_net=with_seven or sys.argv[1:]==["--with-net"]
     with_js=with_net or sys.argv[1:]==["--with-js"]
-    producers,fixtures=plan(with_js,with_net)
+    producers,fixtures=plan(with_js,with_net,with_seven)
     rs=executable("ATTOC")
     llvm=executable("LLVM_ATTOC")
     java=executable("JAVA","java")
@@ -106,6 +110,10 @@ def main():
     if with_net:
         net=executable("NET_ATTOC")
         identities["net"]={"path":net,"sha256":sha(Path(net).read_bytes())}
+    if with_seven:
+        cranelift=executable("CRANELIFT_ATTOC")
+        forge=executable("FORGE_ATTOC")
+        identities.update({k:{"path":p,"sha256":sha(Path(p).read_bytes())} for k,p in [("cranelift",cranelift),("forge",forge)]})
     evidence=[]
     with tempfile.TemporaryDirectory(prefix="atto-triad-") as temp:
         root=Path(temp)
@@ -126,6 +134,9 @@ def main():
                 commands["js"]=[node,js,"--index-facts-v1",str(src),logical]
             if with_net:
                 commands["net"]=[net,"--index-facts-v1",str(src),logical]
+            if with_seven:
+                commands["cranelift"]=[cranelift,"--index-facts-v1",str(src),logical]
+                commands["forge"]=[forge,"--index-facts-v1",str(src),logical]
             declarations={}
             # Independent fixture rows pin each projected interface. These
             # are declarations, not complete ABI/analysis fingerprints.
@@ -174,7 +185,7 @@ def main():
             raise RuntimeError(f"executable changed during test: {key}")
     print(json.dumps({"scope":"closed-scalar-declarations-v1","full_fact_parity":False,
                       "fixtures":evidence,"executables":identities,"required_producers":producers,
-                      "unsupported_profiles": ["JS bool declarations and .NET multi-function declarations not admitted by quintet"] if with_net else ["JS bool declarations not admitted by quartet"] if with_js else [],
+                      "unsupported_profiles": ["JS bool declarations; HDL and delegated browser compiler excluded from hosted integer comparison"] if with_seven else ["JS bool declarations and .NET multi-function declarations not admitted by quintet"] if with_net else ["JS bool declarations not admitted by quartet"] if with_js else [],
                       "limits":"Launcher and JS entrypoint digests do not attest classpath/import closure; exact builds and dynamic dependencies need independent provenance; no guest execution"},indent=2))
 
 if __name__=="__main__":
