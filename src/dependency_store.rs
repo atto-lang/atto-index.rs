@@ -60,6 +60,24 @@ fn check_inventory(m:&Manifest,inv:&BTreeMap<String,i64>)->Result<()>{
     }
     Ok(())
 }
+// Independent lower bound on the declared manifest: every compiler-recorded
+// exact direct call to an indexed callable consumes at least its interface.
+// This is not a completeness proof for other lookup, body or analysis inputs.
+fn check_known_calls(db: &Connection, manifest: &Manifest) -> Result<()> {
+    let mut stmt = db.prepare(
+        "SELECT DISTINCT c.fn,c.callee FROM calls c JOIN functions f ON f.key=c.callee
+         WHERE c.call_kind='call' AND c.certainty='EXACT'"
+    ).map_err(err)?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(err)?;
+    for row in rows {
+        let (owner,target) = row.map_err(err)?;
+        let entry = manifest.get(&owner).ok_or("exact call has unknown owner")?;
+        if !entry.dependencies.iter().any(|d| d.target == target && d.dimension == Dimension::Interface) {
+            return Err(format!("missing interface dependency for exact indexed call {owner} -> {target}"));
+        }
+    }
+    Ok(())
+}
 /// Read a manifest only if it is bound to the current facts/configuration.
 /// None means no published manifest. Stale is an error, never current data.
 pub fn current(store:&Store)->Result<Option<Snapshot>>{
@@ -69,6 +87,7 @@ pub fn current(store:&Store)->Result<Option<Snapshot>>{
             return Err("dependency manifest stale; republish after analysis".into());
         }
         check_inventory(&snap.manifest,&inventory(&s.conn)?)?;
+        check_known_calls(&s.conn,&snap.manifest)?;
         Ok(Some(snap))
     })
 }
@@ -85,6 +104,7 @@ pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,new:&Manifest,re
     }
     let inv=inventory(&tx)?;
     check_inventory(new,&inv)?;
+    check_known_calls(&tx,new)?;
     if reanalyzed.iter().any(|k|!new.contains_key(k)){return Err("receipt names unknown function".into());}
     let old=load(&tx)?;
     if old.as_ref().is_some_and(|x|x.generation>expected){return Err("manifest generation ahead of facts".into());}
