@@ -38,3 +38,5 @@ pub mod vector;
 pub mod vector_entities;
 
 pub mod vector_retrieval;
+
+pub mod vector_git;

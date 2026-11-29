@@ -120,3 +120,15 @@ libz3 returned UNSAT for four abstract sum invariant counterexample queries
 and SAT for the omitted-channel mutant. See `formal/vector_rank_model.py`
 and `formal/vector_rank.smt2`. These are reference results only, not a Rust
 refinement proof or retrieval-quality benchmark.
+
+## Git-pinned source extraction
+
+`vector_git::file` reads a literal regular file from an exact full Git commit,
+not the working tree. It rejects symbolic refs, noncanonical paths, ambiguous
+records, symlinks, submodules, unresolved LFS pointers and oversized outputs;
+rehashes blob bytes with Git and derives a SHA-256 source digest. It exposes a
+file input and provenance receipt. The repository identity remains operator
+supplied; a trusted local Git executable and object database are required.
+This is not independent verification of the entire commit/tree object chain.
+No network or checkout is requested. Output is bounded, elapsed time is not;
+a process watchdog and persistent provenance bindings remain pending.
