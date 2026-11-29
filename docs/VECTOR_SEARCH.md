@@ -55,3 +55,16 @@ atto index search "actor heap ownership transfer"
 atto index related-concepts "suspension"
 atto index history "mailbox admission"
 ```
+
+## Content-addressed provider API
+
+`publish_inputs` hashes the exact caller-canonicalized input bytes and accepts an
+operator-supplied `EmbeddingProvider`. Cache keys include repository and full
+profile; repeated content within a batch or across Git revisions avoids inference.
+The provider lane's cache is separate from arbitrary caller-supplied vectors in
+`publish`. Cache inserts and the complete snapshot replacement share one write
+transaction; provider failure or conflicting concurrent cache writes abort
+publication. Input bytes are not stored. The caller must pin provider identity and
+serialize writers targeting the same snapshot. No remote provider is built in.
+Cache retention/eviction, immutable publication IDs, verified Git extraction and
+model manifest verification remain open. The cache is not globally size-bounded.

@@ -3,12 +3,17 @@
 use crate::{err, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use rusqlite::{OptionalExtension, Transaction};
+use sha2::{Digest, Sha256};
 
 const MAX_DIM: usize = 4096;
 const MAX_ROWS: usize = 10_000;
 const MAX_COMPONENTS: usize = 4_000_000;
 const MAX_K: usize = 100;
 const MAX_KEY: usize = 1024;
+const MAX_INPUT: usize = 1024 * 1024;
+const MAX_INPUT_TOTAL: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct Scope<'a> {
@@ -30,6 +35,28 @@ pub struct Entry {
     pub key: String,
     pub input_sha256: String,
     pub vector: Vec<f32>,
+}
+
+/// An exact canonical input to a caller-selected provider. The key is provenance,
+/// not an input to inference: callers must include any desired context in bytes.
+pub struct Input<'a> {
+    pub kind: &'a str,
+    pub key: &'a str,
+    pub bytes: &'a [u8],
+}
+
+/// Implementations are supplied by the operator. A provider must be pinned to
+/// the complete profile (including weights, tokenizer, pooling and template).
+/// The library does not instantiate a remote provider or authenticate this claim.
+pub trait EmbeddingProvider {
+    fn embed(&mut self, profile: &Profile<'_>, input: &[u8]) -> Result<Vec<f32>>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Publication {
+    pub entities: usize,
+    pub inferred: usize,
+    pub reused: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +84,13 @@ CREATE TABLE IF NOT EXISTS vector_entries_v1 (
   PRIMARY KEY(repository,commit_id,model,revision,template,dimensions,kind,entity_key),
   FOREIGN KEY(repository,commit_id,model,revision,template,dimensions)
     REFERENCES vector_snapshots_v1 ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS vector_cache_v1 (
+  repository TEXT NOT NULL, model TEXT NOT NULL, revision TEXT NOT NULL,
+  template TEXT NOT NULL, dimensions INTEGER NOT NULL CHECK(dimensions BETWEEN 1 AND 4096),
+  input_sha256 TEXT NOT NULL,
+  embedding BLOB NOT NULL CHECK(length(embedding)=4*dimensions),
+  PRIMARY KEY(repository,model,revision,template,dimensions,input_sha256)
 ) WITHOUT ROWID;
 ";
 
@@ -145,6 +179,11 @@ impl VectorStore {
             norm(&e.vector, p.dimensions)?;
         }
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+        Self::replace(&tx, s, p, entries)?;
+        tx.commit().map_err(err)
+    }
+
+    fn replace(tx: &Transaction<'_>, s: &Scope<'_>, p: &Profile<'_>, entries: &[Entry]) -> Result<()> {
         tx.execute(
             "DELETE FROM vector_snapshots_v1 WHERE repository=?1 AND commit_id=?2 AND model=?3 AND revision=?4 AND template=?5 AND dimensions=?6",
             params![s.repository,s.commit,p.model,p.revision,p.template,p.dimensions as i64],
@@ -159,7 +198,87 @@ impl VectorStore {
                 insert.execute(params![s.repository,s.commit,p.model,p.revision,p.template,p.dimensions as i64,e.kind,e.key,e.input_sha256,encode(&e.vector)]).map_err(err)?;
             }
         }
-        tx.commit().map_err(err)
+        Ok(())
+    }
+
+    /// Derive input digests from actual bytes, reuse provider-derived vectors within
+    /// the repository/profile, and publish cache additions and snapshot together.
+    /// No provider calls run inside the write transaction. A concurrent cache
+    /// insertion with a different vector aborts publication, rather than silently
+    /// selecting between incompatible results. Snapshot writers must be serialized
+    /// by the operator if publishing different inventories for the same commit.
+    pub fn publish_inputs(
+        &mut self,
+        s: &Scope<'_>,
+        p: &Profile<'_>,
+        inputs: &[Input<'_>],
+        provider: &mut impl EmbeddingProvider,
+    ) -> Result<Publication> {
+        validate(s, p)?;
+        if inputs.len() > row_limit(p.dimensions) {
+            return Err("vector snapshot exceeds exact-search budget".into());
+        }
+        let mut seen = BTreeSet::new();
+        let mut total = 0usize;
+        for input in inputs {
+            if !kind(input.kind) || !valid_text(input.key)
+                || !seen.insert((input.kind, input.key))
+                || input.bytes.len() > MAX_INPUT
+            {
+                return Err("invalid or duplicate embedding input".into());
+            }
+            total += input.bytes.len();
+            if total > MAX_INPUT_TOTAL {
+                return Err("embedding input budget exceeded".into());
+            }
+        }
+        let mut vectors = BTreeMap::<String, Vec<f32>>::new();
+        let mut inferred = 0;
+        let mut entries = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let digest = format!("{:x}", Sha256::digest(input.bytes));
+            if !vectors.contains_key(&digest) {
+                let cached: Option<Vec<u8>> = self.db.query_row(
+                    "SELECT embedding FROM vector_cache_v1 WHERE repository=?1 AND model=?2 AND revision=?3 AND template=?4 AND dimensions=?5 AND input_sha256=?6",
+                    params![s.repository,p.model,p.revision,p.template,p.dimensions as i64,digest],
+                    |row| row.get(0),
+                ).optional().map_err(err)?;
+                let vector = match cached {
+                    Some(bytes) => decode(&bytes, p.dimensions)?,
+                    None => {
+                        inferred += 1;
+                        provider.embed(p, input.bytes)?
+                    }
+                };
+                norm(&vector, p.dimensions)?;
+                vectors.insert(digest.clone(), vector);
+            }
+            entries.push(Entry {
+                kind: input.kind.into(),
+                key: input.key.into(),
+                input_sha256: digest.clone(),
+                vector: vectors[&digest].clone(),
+            });
+        }
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+        for (digest, vector) in &vectors {
+            let bytes = encode(vector);
+            tx.execute(
+                "INSERT INTO vector_cache_v1 VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT DO NOTHING",
+                params![s.repository,p.model,p.revision,p.template,p.dimensions as i64,digest,bytes],
+            ).map_err(err)?;
+            let actual: Vec<u8> = tx.query_row(
+                "SELECT embedding FROM vector_cache_v1 WHERE repository=?1 AND model=?2 AND revision=?3 AND template=?4 AND dimensions=?5 AND input_sha256=?6",
+                params![s.repository,p.model,p.revision,p.template,p.dimensions as i64,digest],
+                |row| row.get(0),
+            ).map_err(err)?;
+            if actual != bytes {
+                return Err("conflicting cached embedding for pinned input/profile".into());
+            }
+        }
+        Self::replace(&tx, s, p, &entries)?;
+        tx.commit().map_err(err)?;
+        Ok(Publication { entities: inputs.len(), inferred, reused: inputs.len() - inferred })
     }
 
     /// Exact reference search. Never mixes models, repositories or Git revisions.
@@ -250,4 +369,63 @@ mod tests {
         db.publish(&s,&p,&[]).unwrap();
         assert!(db.search(&s,&p,&[1.,0.],1).unwrap().is_empty());
     }
+    struct CountingProvider { calls: usize, fail: bool }
+    impl EmbeddingProvider for CountingProvider {
+        fn embed(&mut self, _: &Profile<'_>, bytes: &[u8]) -> Result<Vec<f32>> {
+            self.calls += 1;
+            if self.fail { return Err("inference failed".into()); }
+            Ok(if bytes == b"first" { vec![1.,0.] } else { vec![0.,1.] })
+        }
+    }
+
+    #[test]
+    fn content_reuse_rename_history_and_model_change() {
+        let mut db = VectorStore::open(Path::new(":memory:")).unwrap();
+        let s = scope();
+        let p = profile();
+        let mut provider = CountingProvider { calls: 0, fail: false };
+        let first = [
+            Input { kind: "file", key: "a", bytes: b"first" },
+            Input { kind: "concept", key: "same", bytes: b"first" },
+        ];
+        assert_eq!(db.publish_inputs(&s,&p,&first,&mut provider).unwrap(),
+            Publication { entities: 2, inferred: 1, reused: 1 });
+        let next = Scope { commit: "2222222222222222222222222222222222222222", ..s.clone() };
+        let changed = [
+            Input { kind: "file", key: "renamed", bytes: b"first" },
+            Input { kind: "commit", key: "change", bytes: b"second" },
+        ];
+        assert_eq!(db.publish_inputs(&next,&p,&changed,&mut provider).unwrap(),
+            Publication { entities: 2, inferred: 1, reused: 1 });
+        assert_eq!(provider.calls,2);
+        assert_eq!(db.search(&next,&p,&[1.,0.],1).unwrap()[0].key,"renamed");
+        assert_eq!(db.search(&s,&p,&[1.,0.],2).unwrap().len(),2);
+        let other = Profile { revision: "weights-v2", ..p.clone() };
+        assert_eq!(db.publish_inputs(&next,&other,&changed,&mut provider).unwrap().inferred,2);
+        let other_repo = Scope { repository: "other", ..next.clone() };
+        assert_eq!(db.publish_inputs(&other_repo,&p,&changed,&mut provider).unwrap().inferred,2);
+        assert_eq!(provider.calls,6);
+    }
+
+    #[test]
+    fn failed_inference_and_duplicate_inputs_do_not_replace_snapshot() {
+        let mut db = VectorStore::open(Path::new(":memory:")).unwrap();
+        let s = scope();
+        let p = profile();
+        let mut provider = CountingProvider { calls: 0, fail: false };
+        db.publish_inputs(&s,&p,&[Input {kind:"file",key:"old",bytes:b"first"}],&mut provider).unwrap();
+        provider.fail = true;
+        assert!(db.publish_inputs(&s,&p,&[Input {kind:"file",key:"new",bytes:b"second"}],&mut provider).is_err());
+        assert_eq!(db.search(&s,&p,&[1.,0.],1).unwrap()[0].key,"old");
+        let count = provider.calls;
+        assert!(db.publish_inputs(&s,&p,&[
+            Input {kind:"file",key:"duplicate",bytes:b"a"},
+            Input {kind:"file",key:"duplicate",bytes:b"b"},
+        ],&mut provider).is_err());
+        assert_eq!(provider.calls,count);
+        provider.fail = false;
+        assert_eq!(db.publish_inputs(&s,&p,&[Input {kind:"file",key:"new",bytes:b"second"}],&mut provider).unwrap().inferred,1);
+        assert_eq!(db.search(&s,&p,&[0.,1.],1).unwrap()[0].key,"new");
+    }
+
 }
