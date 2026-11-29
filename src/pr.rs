@@ -192,7 +192,6 @@ fn atto_blobs(repo: &Path, commit: &str) -> Result<BTreeMap<String, String>> {
 
 struct Facts {
     unit: Unit,
-    text: String,
     source: String,
 }
 
@@ -222,7 +221,7 @@ fn facts_for(
     if cached.exists() {
         let text = std::fs::read_to_string(&cached).map_err(err)?;
         let unit = validate_facts(&text, &source, path, identity)?;
-        return Ok(Facts { unit, text, source });
+        return Ok(Facts { unit, source });
     }
 
     let dir = scratch.join(&key);
@@ -279,7 +278,7 @@ fn facts_for(
         let _ = std::fs::remove_file(&tmp);
     }
     published?;
-    Ok(Facts { unit, text, source })
+    Ok(Facts { unit, source })
 }
 
 /// Git uses exit 1 for conflicts and for some errors. A conflict is only
@@ -767,71 +766,14 @@ fn s_head_fp(s: &Side, key: &str) -> Option<String> {
         .map(|x| x.fingerprint.clone())
 }
 
-/// (map_id, static_manifest_sha256, semantic_id, kind, line, covered)
-type SiteRow = (String, Option<String>, String, String, i64, i64);
-
-/// Uncovered sites of changed head functions, from a map bound to the exact head facts.
-fn coverage(db: &Path, head: &Side, changes: &Value) -> Result<Value> {
-    let conn =
-        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(err)?;
-    conn.execute_batch("PRAGMA query_only=ON;").map_err(err)?;
-    let mut per_fn = Vec::new();
-    let mut stale = Vec::new();
-    let mut unmeasured = Vec::new();
-    let changed: BTreeSet<String> = ["added", "modified"]
-        .iter()
-        .flat_map(|f| keys(changes, f))
-        .collect();
-    for k in &changed {
-        let Some((unit, f)) = k.split_once("::") else {
-            continue;
-        };
-        let Some((_, _, facts)) = head.get(unit) else {
-            continue;
-        };
-        let digest = hex(facts.text.as_bytes());
-        let pat = format!("{unit}::{f}@%");
-        let mut st = conn.prepare("SELECT s.map_id, m.static_manifest_sha256 manifest, s.semantic_id, s.kind, s.line, s.covered
-            FROM cov_index_sites_v1 s JOIN cov_index_maps_v1 m ON m.map_id = s.map_id WHERE s.semantic_id LIKE ?1").map_err(err)?;
-        let rows: Vec<SiteRow> = st
-            .query_map([&pat], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            })
-            .map_err(err)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(err)?;
-        let exact: Vec<&SiteRow> = rows
-            .iter()
-            .filter(|r| r.1.as_deref() == Some(digest.as_str()))
-            .collect();
-        if exact.is_empty() {
-            if rows.is_empty() {
-                unmeasured.push(k.clone());
-            } else {
-                stale.push(json!({"fn": k, "maps": rows.iter().map(|r| r.0.clone()).collect::<BTreeSet<_>>()}));
-            }
-            continue;
-        }
-        let uncovered: Vec<Value> = exact
-            .iter()
-            .filter(|r| r.5 == 0)
-            .map(|r| json!({"site": r.2, "kind": r.3, "line": r.4}))
-            .collect();
-        let total = exact.len();
-        per_fn.push(json!({"fn": k, "sites": total, "uncovered": uncovered, "fully_covered": uncovered.is_empty()}));
-    }
-    Ok(
-        json!({"available": true, "changed_functions": per_fn, "stale_evidence": stale, "no_evidence": unmeasured,
-        "rule": "only maps whose static_manifest_sha256 equals the head unit's facts digest count; stale or missing evidence is never covered"}),
-    )
+/// Legacy runtime path has no independently pinned map/build identity.
+/// A JSONL hash is not the static manifest digest; never combine maps or
+/// infer site correspondence by wildcard matching. Use the separate
+/// exact-map candidate binding API until this route accepts pinned evidence.
+fn coverage(_db: &Path, _head: &Side, _changes: &Value) -> Result<Value> {
+    Ok(json!({"available":false,"status":"not_verified",
+        "note":"runtime path alone is insufficient; use exact map/tree/manifest binding",
+        "merge_eligible":false}))
 }
 
 #[cfg(test)]

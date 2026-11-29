@@ -97,6 +97,34 @@ fn run() -> Result<Value, String> {
     // Strict local PR evidence commands: no arbitrary flags, Git fetch or execution.
     if raw.first().map(String::as_str)==Some("pr") {
         return match raw.get(1).map(String::as_str) {
+            Some("analyze") => {
+                // Local-only, independently pinned full commit IDs. The GitHub
+                // adapter resolves live metadata separately; never silently fetch.
+                let mut flags=std::collections::BTreeMap::new();
+                for pair in raw[2..].chunks(2) {
+                    if pair.len()!=2 || !matches!(pair[0].as_str(),"--repo"|"--base"|"--head"|"--attoc"|"--cache") ||
+                        pair[1].is_empty() || flags.insert(pair[0].as_str(),pair[1].as_str()).is_some() {
+                        return Err("usage: atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR".into());
+                    }
+                }
+                let get=|k:&str| flags.get(k).copied().ok_or_else(||format!("missing {k}"));
+                let oid=|k:&str| -> Result<String,String> {
+                    let s=get(k)?;
+                    if !matches!(s.len(),40|64) || !s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)) ||
+                        s.bytes().all(|b|b==b'0') {
+                        return Err("full lowercase Git object ID required".into());
+                    }
+                    Ok(s.to_owned())
+                };
+                let base=oid("--base")?;
+                let head=oid("--head")?;
+                if base.len()!=head.len(){return Err("mixed Git object formats".into());}
+                atto_index::pr::analyze(&atto_index::pr::PrOptions{
+                    repo:PathBuf::from(get("--repo")?),base,head,
+                    attoc:PathBuf::from(get("--attoc")?),cache:PathBuf::from(get("--cache")?),
+                    runtime:None,impact_depth:3
+                })
+            }
             Some("snapshot") if raw.len()==3 => {
                 atto_index::coverage::pr_snapshot(&Store::open_readonly(std::path::Path::new(&raw[2]))?)
             }
