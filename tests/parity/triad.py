@@ -56,7 +56,7 @@ def projection(facts, source, key, producer):
 
 # Independently specified shared declarations; not generated from one backend.
 FIXTURES=[
-("scalar_order",b"fnc choose(bool enabled, int first, int second): int {\n  if enabled { return first; }\n  return second;\n}\nfnc main(): int { return choose(true, 21, 42); }\n",
+("scalar_order",b"fnc choose(bool enabled, int first, int second): int {\n  if enabled {\n    return first;\n  }\n  return second;\n}\nfnc main(): int { return choose(true, 21, 42); }\n",
  [["function","choose/3","choose",3,"top","int",False],["function","main/0","main",0,"top","int",False],
   ["param","choose/3#enabled@0","choose/3","enabled","bool",0,False],["param","choose/3#first@0","choose/3","first","int",1,False],
   ["param","choose/3#second@0","choose/3","second","int",2,False]]),
@@ -77,6 +77,15 @@ MAIN_ONLY=[
  ("main_literal",b"fnc main(): int { return 42; }\n",[["function","main/0","main",0,"top","int",False]]),
  ("main_arithmetic",b"fnc main(): int { return (2 + 3) * 4; }\n",[["function","main/0","main",0,"top","int",False]])
 ]
+
+# Independently pinned bytes, shared with native producer regression suites.
+FIXTURE_SHA256 = {
+    "scalar_order": "ecfc11313a22e6c23a2534de8a3eab295681968482455dd0f2f8b147b880030b",
+    "scalar_chain": "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6",
+    "int_order": "efc616bcd76ee5ea8699ccc0463f75adeac3da7d1a9fe5a960756031a945904f",
+    "main_literal": "713db5035a2aa2cccbe473e6f85874d6184c19f3bdc088c200a7e1fb0bd30bc6",
+    "main_arithmetic": "9196a61de9c4710bdf32e658de396c521ad2abb2e3d03ce711ae449ac7aa5a2f",
+}
 
 def plan(with_js, with_net=False, with_cranelift=False):
     if with_cranelift:
@@ -117,6 +126,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="atto-triad-") as temp:
         root=Path(temp)
         for name,source,expected in fixtures:
+            if sha(source)!=FIXTURE_SHA256.get(name):
+                raise RuntimeError(f"fixture byte identity mismatch: {name}")
             src=root/(name+".atto")
             src.write_bytes(source)
             # Exercise the shared logical identity contract through every CLI.
