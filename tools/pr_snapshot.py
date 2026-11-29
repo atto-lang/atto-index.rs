@@ -43,6 +43,32 @@ def paths(root, left, right):
     return sorted(p.hex() for p in raw.split(b"\0") if p)
 
 
+def parse_merge_tree(output, size, rc):
+    """Parse Git's NUL-delimited stage records, not human conflict messages."""
+    if rc not in (0, 1) or not output.endswith(b"\0"):
+        raise ValueError("invalid merge-tree result")
+    tree_raw, *records = output[:-1].split(b"\0")
+    tree = oid(tree_raw, size)
+    if rc == 0 and records:
+        raise ValueError("clean merge returned conflict stages")
+    stages = []
+    seen = set()
+    for record in records:
+        meta, sep, path = record.partition(b"\t")
+        fields = meta.split(b" ")
+        if not sep or not path or len(fields) != 3:
+            raise ValueError("invalid conflict stage record")
+        mode, blob, stage = fields
+        if mode not in (b"100644", b"100755", b"120000", b"160000", b"040000") or stage not in (b"1", b"2", b"3"):
+            raise ValueError("invalid conflict stage mode or number")
+        key = (path.hex(), int(stage))
+        if key in seen:
+            raise ValueError("duplicate conflict stage")
+        seen.add(key)
+        stages.append(dict(path_hex=key[0], stage=key[1], mode=mode.decode(), object_id=oid(blob, size)))
+    return tree, sorted(stages, key=lambda r: (r["path_hex"], r["stage"]))
+
+
 def snapshot(root, repository, number, base, head):
     if not REPO.fullmatch(repository) or any(p in (".", "..") for p in repository.split("/")):
         raise ValueError("invalid repository")
@@ -63,14 +89,16 @@ def snapshot(root, repository, number, base, head):
     if len(bases) != 1:
         raise ValueError("no unique merge base; cannot qualify this reference")
     ancestor = oid(bases[0], size)
-    rc, output = git(root, "merge-tree", "--write-tree", base, head, allowed=(0, 1))
-    tree = oid(output.splitlines()[0], size) if output else None
-    if tree is None or git(root, "cat-file", "-t", tree)[1].strip() != b"tree":
+    rc, output = git(root, "merge-tree", "--write-tree", "--no-messages", "-z", base, head, allowed=(0, 1))
+    tree, stages = parse_merge_tree(output, size, rc)
+    if git(root, "cat-file", "-t", tree)[1].strip() != b"tree":
         raise ValueError("merge-tree did not emit a tree")
     key = dict(schema="atto-pr-snapshot-v1", repository=repository, pull_request=number,
                object_format=fmt.decode(), merge_base=ancestor, base=base, head=head,
-               candidate_tree=tree if rc == 0 else None, state="clean" if rc == 0 else "conflicted")
+               candidate_tree=tree if rc == 0 else None, state="clean" if rc == 0 else "conflicted",
+               conflict_stages_sha256=digest(stages))
     return dict(snapshot=key, snapshot_id=digest(key),
+                conflict_stages=stages,
                 base_changes=paths(root, ancestor, base), head_changes=paths(root, ancestor, head),
                 candidate_changes=paths(root, base, tree) if rc == 0 else None,
                 semantic_status="UNKNOWN", coverage_status="NOT_EXECUTED", merge_authorized=False)
