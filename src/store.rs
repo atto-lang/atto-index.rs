@@ -116,6 +116,15 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn read_snapshot<T>(&self, read: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        // Establish the main database snapshot before any graph traversal.
+        let _generation = self.generation()?;
+        let result = read(self)?;
+        tx.commit().map_err(err)?;
+        Ok(result)
+    }
+
     pub fn open(path: &std::path::Path) -> Result<Store> {
         if let Some(dir) = path.parent() {
             if !dir.as_os_str().is_empty() {

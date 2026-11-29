@@ -1,0 +1,13 @@
+fnc pick(bool flag, int a, int b): int {
+  if flag {
+    return a;
+  }
+  return b;
+}
+
+fnc main(): int {
+  val yes = true;
+  val n = pick(yes, 1, 2);
+  val m = pick(!yes, n, 3);
+  return m;
+}

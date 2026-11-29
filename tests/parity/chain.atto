@@ -1,0 +1,23 @@
+fnc normalize(int raw): int {
+  return raw - 3;
+}
+
+fnc parse(int n): int {
+  val doubled = n + n;
+  return doubled;
+}
+
+fnc consume(int payload): int {
+  if payload > 0 {
+    return payload;
+  }
+  return 0;
+}
+
+fnc main(): int {
+  val raw = 9;
+  val normalized = normalize(raw);
+  val request = parse(normalized);
+  val payload = request;
+  return consume(payload);
+}

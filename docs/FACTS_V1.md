@@ -73,3 +73,10 @@ Other compiler producers must implement equivalent checked site enumeration
 and versioned identity; cross-backend identity parity is not established.
 Reopen a legacy store with the writer to install the additive site_keys table,
 then reingest compiler facts carrying IDs.
+
+### Java producer positions
+Java #2139 emits position-free facts (`precision: none`); unknown positions must not be treated as source locations.
+
+The current closed-unit ingestion profile rejects the reserved `::` separator in emitted local identities and references. Linked qualified keys require a future dependency-manifest admission path. Builtin keys remain global. Producers using namespace names must encode them without the reserved separator until the shared key encoding is specified.
+
+Same-name/arity overloaded Rust functions receive a build-scoped `~<resolved-index>` suffix. Duplicate function identities are rejected before writes. Ambiguous name-only call resolution is UNKNOWN, never EXACT. Stable cross-backend overload identity remains open.

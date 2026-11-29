@@ -6,4 +6,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Web boundary model and browser asset
+        run: |
+          python3 formal/web_policy_model.py
+          node tests/web_browser.test.js
       - run: cargo test --release --locked

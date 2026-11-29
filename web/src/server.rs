@@ -27,7 +27,7 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; conn
 #[serde(deny_unknown_fields)]
 struct Query { query: String }
 
-fn one<'a>(h: &'a HeaderMap, name: header::HeaderName) -> Option<&'a str> {
+fn one(h: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     let all = h.get_all(name);
     let mut it = all.iter();
     let v = it.next()?.to_str().ok()?;
