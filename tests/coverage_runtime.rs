@@ -81,7 +81,7 @@ fn exact_manifest_and_assertion_gap_queries() {
         (4,"src/pay.atto::apply_discount/1","function","src/pay.atto",5,6),
         (5,"src/pay.atto::charge/2","function","src/pay.atto",21,5),
         (6,"src/pay.atto::main/0","cleanup","src/pay.atto",32,5),
-        (7,"src/pay.atto::calculate_tax/1","error","src/pay.atto",1,5),
+        (7,"src/pay.atto::calculate_tax/1#amount@0","error","src/pay.atto",1,5),
     ] {
         runtime.execute("INSERT INTO cov_sites VALUES (?1,?2,?3,?4,'f',?5,?6,?7)",params![audit_map,ordinal,key,kind,file,line,col]).unwrap();
     }
