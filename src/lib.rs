@@ -58,9 +58,29 @@ pub struct Related {
     pub edges: Vec<Edge>,
     pub truncated: bool,
 }
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub config: String,
+    pub units: Vec<Dependency>,
+}
+#[derive(Debug, Serialize)]
+pub struct Freshness {
+    pub snapshot: Status,
+    pub matches_manifest: bool,
+    pub config_matches: bool,
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+    pub semantics: &'static str,
+}
+#[derive(Debug, Serialize)]
+pub struct FindResult {
+    pub snapshot: Status,
+    pub nodes: Vec<Node>,
+    pub truncated: bool,
+}
 pub struct Index { db: Connection }
-mod slice;
-pub use slice::{Direction, GraphSlice};
 
 fn nonempty(s: &str) -> Result<()> {
     if s.trim().is_empty() || s.contains('\0') { return Err(invalid("empty or invalid identifier")); }
@@ -86,10 +106,69 @@ impl Index {
         let db = Connection::open_with_flags(path, flags)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", "ON")?;
+        if !write { db.pragma_update(None, "query_only", "ON")?; }
         read_status(&db)?;
         Ok(Self { db })
     }
     pub fn status(&self) -> Result<Status> { read_status(&self.db) }
+    /// Compare against a complete, caller-supplied compiler manifest. This
+    /// scans only unit metadata, never the semantic graph or workspace files.
+    /// It cannot authenticate the supplied fingerprints or their completeness.
+    pub fn freshness(&mut self, manifest: &Manifest) -> Result<Freshness> {
+        use std::collections::BTreeMap;
+        nonempty(&manifest.config)?;
+        if manifest.units.len() > 100000 { return Err(invalid("manifest budget exceeded")); }
+        let mut expected = BTreeMap::new();
+        for unit in &manifest.units {
+            nonempty(&unit.target)?; nonempty(&unit.fingerprint)?;
+            if expected.insert(unit.target.clone(), unit.fingerprint.clone()).is_some() {
+                return Err(invalid("duplicate manifest unit"));
+            }
+        }
+        let tx = self.db.transaction()?;
+        let snapshot = read_status(&tx)?;
+        let config_matches = snapshot.config == manifest.config;
+        let mut added = Vec::new();
+        let mut changed = Vec::new();
+        let mut removed = Vec::new();
+        if config_matches {
+            let mut stmt = tx.prepare("SELECT id,fingerprint FROM units ORDER BY id")?;
+            let mut rows = stmt.query([])?;
+            let mut count = 0;
+            while let Some(row) = rows.next()? {
+                count += 1;
+                if count > 100000 { return Err(invalid("stored unit budget exceeded")); }
+                let id: String = row.get(0)?;
+                let old: String = row.get(1)?;
+                match expected.remove(&id) {
+                    None => removed.push(id),
+                    Some(new) if new != old => changed.push(id),
+                    Some(_) => {}
+                }
+            }
+            added.extend(expected.into_keys());
+        }
+        let matches_manifest = config_matches && added.is_empty() && changed.is_empty() && removed.is_empty();
+        tx.commit()?;
+        Ok(Freshness { snapshot, matches_manifest, config_matches, added, changed, removed,
+            semantics: "comparison_to_supplied_complete_manifest_not_independent_source_attestation" })
+    }
+    pub fn find_snapshot(&mut self, name: &str, limit: u32) -> Result<FindResult> {
+        if !(1..=1000).contains(&limit) { return Err(invalid("limit must be 1..1000")); }
+        let tx = self.db.transaction()?;
+        let snapshot = read_status(&tx)?;
+        let mut nodes = {
+            let mut stmt = tx.prepare("SELECT id,kind,name,evidence FROM nodes WHERE name=?1 ORDER BY id LIMIT ?2")?;
+            let rows = stmt.query_map(params![name,limit+1], |r| Ok(Node {
+                id:r.get(0)?,kind:r.get(1)?,name:r.get(2)?,evidence:r.get(3)?
+            }))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let truncated = nodes.len() > limit as usize;
+        nodes.truncate(limit as usize);
+        tx.commit()?;
+        Ok(FindResult { snapshot, nodes, truncated })
+    }
     pub fn apply(&mut self, delta: &Delta) -> Result<i64> {
         if delta.schema != 1 { return Err(invalid("unsupported delta schema")); }
         let mut touched = HashSet::new();
@@ -128,6 +207,25 @@ impl Index {
                 nonempty(&e.kind)?; nonempty(&e.evidence)?;
                 tx.execute("INSERT INTO edges VALUES(?1,?2,?3,?4,?5,?6)", params![unit.id,e.source,e.target,e.kind,e.certainty,e.evidence])?;
             }
+        }
+        // Every cross-unit edge requires a dependency on the owner of each
+        // external endpoint. Check changed edge owners and incoming edges to
+        // changed nodes (including node IDs that moved between units).
+        for id in &touched {
+            let missing: Option<String> = tx.query_row(
+                "WITH incident AS (
+                    SELECT owner,source,target FROM edges WHERE owner=?1
+                    UNION SELECT e.owner,e.source,e.target FROM nodes n JOIN edges e ON e.source=n.id WHERE n.owner=?1
+                    UNION SELECT e.owner,e.source,e.target FROM nodes n JOIN edges e ON e.target=n.id WHERE n.owner=?1
+                 ), endpoints AS (
+                    SELECT i.owner AS owner,n.owner AS target FROM incident i JOIN nodes n ON i.source=n.id
+                    UNION SELECT i.owner,n.owner FROM incident i JOIN nodes n ON i.target=n.id
+                 )
+                 SELECT e.owner FROM endpoints e WHERE e.owner<>e.target
+                 AND NOT EXISTS (SELECT 1 FROM dependencies d WHERE d.owner=e.owner AND d.target=e.target)
+                 LIMIT 1",
+                [*id], |r|r.get(0)).optional()?;
+            if let Some(owner)=missing { return Err(invalid(format!("cross-unit edge lacks dependency: {owner}"))); }
         }
         // Check only dependency rows incident to changed units. The previous
         // committed generation already satisfied the global invariant.
@@ -282,3 +380,6 @@ fn read_status(db: &Connection) -> Result<Status> {
 }
 
 pub mod mcp;
+
+mod slice;
+pub use slice::{Direction, GraphSlice};

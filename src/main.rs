@@ -1,4 +1,4 @@
-use atto_index::{Delta, Direction, Index, Result};
+use atto_index::{Delta, Direction, Index, Manifest, Result};
 use std::{env, fs, path::Path};
 fn run() -> Result<()> {
     let a: Vec<String> = env::args().collect();
@@ -11,6 +11,10 @@ fn run() -> Result<()> {
         ("related",7) | ("reverse-related",7) => println!("{}",serde_json::to_string(
             &Index::open(path,false)?.related(p(3)?,p(4)?,p(5)?.parse()?,p(6)?.parse()?,command=="reverse-related")?)?),
         ("status",3) => println!("{}",serde_json::to_string(&Index::open(path,false)?.status()?)?),
+        ("freshness",4) => {
+            let manifest: Manifest = serde_json::from_slice(&fs::read(p(3)?)?)?;
+            println!("{}",serde_json::to_string(&Index::open(path,false)?.freshness(&manifest)?)?);
+        }
         ("apply",4) => {
             let delta: Delta = serde_json::from_slice(&fs::read(p(3)?)?)?;
             let generation = Index::open(path,true)?.apply(&delta)?;
@@ -27,11 +31,11 @@ fn run() -> Result<()> {
             println!("{}",serde_json::to_string(&Index::open(path,false)?.graph_slice(
                 p(3)?,&a[8..],direction,p(5)?.parse()?,p(6)?.parse()?,p(7)?.parse()?)?)?);
         }
-        ("find",5) => println!("{}",serde_json::to_string(&Index::open(path,false)?.find(p(3)?,p(4)?.parse()?)?)?),
+        ("find",5) => println!("{}",serde_json::to_string(&Index::open(path,false)?.find_snapshot(p(3)?,p(4)?.parse()?)?)?),
         ("paths",8) | ("reverse-paths",8) => println!("{}",serde_json::to_string(
             &Index::open(path,false)?.paths(p(3)?,p(4)?,p(5)?,p(6)?.parse()?,p(7)?.parse()?,command=="reverse-paths")?)?),
         _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
-            "usage: atto-index mcp DB | related/reverse-related DB ROOT KIND DEPTH LIMIT | init DB CONFIG | status DB | apply DB DELTA | affected DB LIMIT ROOT... | slice DB ROOT DIRECTION DEPTH NODES EDGES KIND... | find DB NAME LIMIT | paths/reverse-paths DB FROM TO KIND DEPTH BUDGET").into()),
+            "usage: atto-index mcp DB | related/reverse-related DB ROOT KIND DEPTH LIMIT | init DB CONFIG | status DB | freshness DB MANIFEST | apply DB DELTA | affected DB LIMIT ROOT... | slice DB ROOT DIRECTION DEPTH NODES EDGES KIND... | find DB NAME LIMIT | paths/reverse-paths DB FROM TO KIND DEPTH BUDGET").into()),
     }
     Ok(())
 }
