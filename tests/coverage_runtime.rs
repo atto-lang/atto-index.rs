@@ -32,11 +32,11 @@ fn exact_manifest_and_assertion_gap_queries() {
     let payload = serde_json::json!({"build":{"static_manifest_sha256":digest}}).to_string();
     runtime
         .execute(
-            "INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux','tree',2)",
+            "INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux','tree',5)",
             params![map, payload],
         )
         .unwrap();
-    runtime.execute("INSERT INTO cov_sites VALUES (?1,0,'src/pay.atto::calculate_tax/1/site/0','error','f','src/pay.atto',1,5)",[&map]).unwrap();
+    runtime.execute("INSERT INTO cov_sites VALUES (?1,0,'src/pay.atto::calculate_tax/1/site/0','error','f','src/pay.atto',2,3)",[&map]).unwrap();
     runtime
         .execute(
             "INSERT INTO cov_sites VALUES (?1,1,'unknown','cleanup','f','src/pay.atto',2,1)",
@@ -61,12 +61,25 @@ fn exact_manifest_and_assertion_gap_queries() {
             [&map],
         )
         .unwrap();
+    // Each key exists, but one independent location component is wrong.
+    for (ordinal, id, file, line, col) in [
+        (2, "src/pay.atto::apply_discount/1", "src/other.atto", 5, 5),
+        (3, "src/pay.atto::process/1", "src/pay.atto", 13, 5),
+        (4, "src/pay.atto::apply_discount/1/g0", "src/pay.atto", 6, 13),
+    ] {
+        runtime.execute("INSERT INTO cov_sites VALUES (?1,?2,?3,'region','f',?4,?5,?6)",
+            params![map,ordinal,id,file,line,col]).unwrap();
+    }
     drop(runtime);
     drop(store);
     let store = Store::open_readonly(&static_path).unwrap();
     store.attach_readonly("runtime", &runtime_path).unwrap();
     let v = coverage::gaps(&store, &map, -1, 100).unwrap();
-    assert_eq!(v["gaps"].as_array().unwrap().len(), 1);
+    assert_eq!(v["gaps"].as_array().unwrap().len(), 4);
+    for gap in &v["gaps"].as_array().unwrap()[1..] {
+        assert_eq!(gap["mapping"], "unmapped");
+        assert_eq!(gap["static_candidates"], serde_json::json!([]));
+    }
     assert_eq!(v["gaps"][0]["mapping"], "matched");
     assert_eq!(v["gaps"][0]["static_candidates"][0]["kind"], "site");
     assert_eq!(v["gaps"][0]["covered"], true);
