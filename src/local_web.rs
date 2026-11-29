@@ -54,7 +54,7 @@ fn authorized(r:&Request,port:u16,token:&str)->bool{
     host(r,port)&&r.headers.get("origin").is_some_and(|o|o==&format!("http://{}",r.headers["host"]))
     &&r.headers.get("authorization").and_then(|v|v.strip_prefix("Bearer ")).is_some_and(|v|equal(v,token))
     &&r.headers.get("content-type").is_some_and(|v|v=="application/json")
-    &&r.headers.get("sec-fetch-site").map_or(true,|v|v=="same-origin")
+    &&r.headers.get("sec-fetch-site").is_none_or(|v|v=="same-origin")
 }
 fn send(s:&mut TcpStream,status:&str,ty:&str,body:&[u8])->io::Result<()>{
     let head=format!("HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n\r\n",body.len());
