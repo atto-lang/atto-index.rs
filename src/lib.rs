@@ -92,6 +92,7 @@ impl Index {
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", "ON")?;
+        db.pragma_update(None, "trusted_schema", "OFF")?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("schema.sql"))?;
@@ -106,6 +107,7 @@ impl Index {
         let db = Connection::open_with_flags(path, flags)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", "ON")?;
+        db.pragma_update(None, "trusted_schema", "OFF")?;
         if !write { db.pragma_update(None, "query_only", "ON")?; }
         read_status(&db)?;
         Ok(Self { db })
@@ -181,6 +183,18 @@ impl Index {
         if current.config != delta.config || current.generation != delta.base_generation {
             return Err(invalid("stale generation or configuration"));
         }
+        let mut replacements = Vec::new();
+        for unit in &delta.units {
+            nonempty(&unit.fingerprint)?;
+            let existing: Option<String> = tx.query_row(
+                "SELECT fingerprint FROM units WHERE id=?1", [&unit.id], |r| r.get(0)).optional()?;
+            if existing.as_deref() == Some(unit.fingerprint.as_str()) {
+                if !same_unit_facts(&tx,unit)? {
+                    return Err(invalid(format!("fingerprint reused with different facts: {}",unit.id)));
+                }
+                touched.remove(unit.id.as_str());
+            } else { replacements.push(unit); }
+        }
         if touched.is_empty() { return Ok(current.generation); }
         // All outgoing facts belong to one compilation unit. Incoming facts
         // survive replacement and deferred foreign keys reject dangling IDs.
@@ -189,11 +203,10 @@ impl Index {
                 return Err(invalid("cannot delete missing unit"));
             }
         }
-        for unit in &delta.units {
-            nonempty(&unit.fingerprint)?;
+        for unit in &replacements {
             tx.execute("DELETE FROM units WHERE id=?1", [&unit.id])?;
         }
-        for unit in &delta.units {
+        for unit in replacements {
             tx.execute("INSERT INTO units VALUES(?1,?2)", params![unit.id,unit.fingerprint])?;
             for dep in &unit.dependencies {
                 nonempty(&dep.target)?; nonempty(&dep.fingerprint)?;
@@ -371,6 +384,28 @@ impl Index {
         Ok(Paths { snapshot, paths, truncated, examined_edges: examined, semantics:"structural_simple_paths_not_feasibility_proofs" })
     }
 }
+// Compare actual stored facts, not just the producer's opaque fingerprint.
+// Sorting is order independent and preserves multiplicity (duplicate input
+// facts cannot be accepted as a no-op).
+fn same_unit_facts(db: &Connection, unit: &Unit) -> Result<bool> {
+    fn rows(db: &Connection, sql: &str, id: &str) -> Result<Vec<Vec<String>>> {
+        let mut stmt = db.prepare(sql)?;
+        let columns = stmt.column_count();
+        let rows = stmt.query_map([id], |row| (0..columns)
+            .map(|i| row.get::<_,String>(i)).collect::<rusqlite::Result<Vec<_>>>())?;
+        let mut result = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        result.sort();
+        Ok(result)
+    }
+    let mut deps: Vec<_> = unit.dependencies.iter().map(|d| vec![d.target.clone(),d.fingerprint.clone()]).collect();
+    let mut nodes: Vec<_> = unit.nodes.iter().map(|n| vec![n.id.clone(),n.kind.clone(),n.name.clone(),n.evidence.clone()]).collect();
+    let mut edges: Vec<_> = unit.edges.iter().map(|e| vec![e.source.clone(),e.target.clone(),e.kind.clone(),e.certainty.clone(),e.evidence.clone()]).collect();
+    deps.sort(); nodes.sort(); edges.sort();
+    Ok(deps == rows(db,"SELECT target,fingerprint FROM dependencies WHERE owner=?1",&unit.id)?
+        && nodes == rows(db,"SELECT id,kind,name,evidence FROM nodes WHERE owner=?1",&unit.id)?
+        && edges == rows(db,"SELECT source,target,kind,certainty,evidence FROM edges WHERE owner=?1",&unit.id)?)
+}
+
 fn read_status(db: &Connection) -> Result<Status> {
     let s = db.query_row("SELECT schema_version,config,generation FROM meta WHERE singleton=1", [], |r| Ok(Status {
         schema:r.get(0)?,config:r.get(1)?,generation:r.get(2)?
