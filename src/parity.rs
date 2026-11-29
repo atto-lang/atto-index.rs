@@ -62,12 +62,15 @@ pub fn compare(left: &str, right: &str) -> Result<Value> {
     let right = crate::facts::parse(right)?;
     let declared_full = |u: &crate::facts::Unit| {
         let functions: Vec<_> = u.records.iter().filter(|r| r["kind"] == "function").collect();
-        u.outcome == "accepted" && !functions.is_empty()
+        u.outcome == "accepted" && u.diagnostic.is_none() && !functions.is_empty()
             && functions.iter().all(|r| r["coverage"] == "full"
-                && r["gaps"].as_array().is_some_and(Vec::is_empty))
+                && r["gaps"].as_array().is_some_and(Vec::is_empty)
+                && r.get("rejected").is_some_and(Value::is_null))
+            && full_profile_shape(u)
     };
-    let distinct_producer_labels = !left.compiler.is_empty() && !right.compiler.is_empty()
-        && left.compiler != right.compiler;
+    let distinct_producer_labels = canonical_producer(&left.compiler) && canonical_producer(&right.compiler)
+        && left.compiler != right.compiler && !left.compiler_version.trim().is_empty()
+        && !right.compiler_version.trim().is_empty();
     let matching_source_claim = left.path == right.path && left.sha256 == right.sha256
         && left.sha256.len() == 64 && left.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     let full_declared_profile = declared_full(&left) && declared_full(&right);
@@ -294,6 +297,31 @@ fn full_profile_shape(unit: &crate::facts::Unit) -> bool {
     // Resolve lexical references and guard dependencies after shape checks:
     // declaration order of records differs between producers. Never accept
     // a cross-function binding or guard just because both streams agree.
+    // In the top-level callable profile arity counts explicit parameters.
+    // Require the entire dense index inventory; a matching omitted or
+    // duplicate parameter is not evidence of a complete profile.
+    let mut top_params: BTreeMap<&str, (u64, std::collections::BTreeSet<u64>, std::collections::BTreeSet<&str>)> = BTreeMap::new();
+    for v in &unit.records {
+        if v["kind"] == "function" && v["owner"] == "top" {
+            top_params.insert(v["id"].as_str().unwrap(),
+                (v["arity"].as_u64().unwrap(), Default::default(), Default::default()));
+        }
+    }
+    for v in &unit.records {
+        if v["kind"] != "binding" { continue; }
+        let Some((arity, indices, names)) = top_params.get_mut(v["fn"].as_str().unwrap()) else { continue };
+        match v["role"].as_str() {
+            Some("param") => {
+                let Some(i) = v["param_index"].as_u64() else { return false };
+                if i >= *arity || !indices.insert(i) || !names.insert(v["name"].as_str().unwrap()) {
+                    return false;
+                }
+            }
+            Some("local") if v["param_index"].is_null() => {}
+            _ => return false,
+        }
+    }
+    if top_params.values().any(|(arity, indices, _)| indices.len() as u64 != *arity) { return false; }
     let mut binding_owner = BTreeMap::new();
     let mut guard_owner = BTreeMap::new();
     for v in &unit.records {
