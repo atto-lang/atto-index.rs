@@ -7,7 +7,14 @@ fn exact_manifest_and_assertion_gap_queries() {
     let static_path = root.join("static.sqlite");
     let runtime_path = root.join("runtime.sqlite");
     let mut store = Store::open(&static_path).unwrap();
-    let facts = atto_index::facts::parse(include_str!("fixtures/pay.jsonl")).unwrap();
+    let input=include_str!("fixtures/pay.jsonl").lines().map(|line|{
+        let mut v:serde_json::Value=serde_json::from_str(line).unwrap();
+        if v["kind"]=="site" && v["fn"]=="calculate_tax/1" {
+            v["id"]=serde_json::json!("calculate_tax/1/site/0");
+        }
+        v.to_string()
+    }).collect::<Vec<_>>().join("\n");
+    let facts = atto_index::facts::parse(&input).unwrap();
     atto_index::ingest::replace_unit(&mut store, &facts, None, 0, 0).unwrap();
     let digest = coverage::manifest_report(&store).unwrap()["static_manifest_sha256"]
         .as_str()
@@ -25,7 +32,7 @@ fn exact_manifest_and_assertion_gap_queries() {
             params![map, payload],
         )
         .unwrap();
-    runtime.execute("INSERT INTO cov_sites VALUES (?1,0,'src/pay.atto::calculate_tax/1','error','f','src/pay.atto',1,5)",[&map]).unwrap();
+    runtime.execute("INSERT INTO cov_sites VALUES (?1,0,'src/pay.atto::calculate_tax/1/site/0','error','f','src/pay.atto',1,5)",[&map]).unwrap();
     runtime
         .execute(
             "INSERT INTO cov_sites VALUES (?1,1,'unknown','cleanup','f','src/pay.atto',2,1)",
@@ -57,6 +64,7 @@ fn exact_manifest_and_assertion_gap_queries() {
     let v = coverage::gaps(&store, &map, -1, 100).unwrap();
     assert_eq!(v["gaps"].as_array().unwrap().len(), 1);
     assert_eq!(v["gaps"][0]["mapping"], "matched");
+    assert_eq!(v["gaps"][0]["static_candidates"][0]["kind"], "site");
     assert_eq!(v["gaps"][0]["covered"], true);
     assert_eq!(v["gaps"][0]["has_eligible_assertion"], false);
     assert_eq!(

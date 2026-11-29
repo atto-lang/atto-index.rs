@@ -88,6 +88,15 @@ pub fn call_tool(
     name: &str,
     a: &Value,
 ) -> Result<Value> {
+    store.read_snapshot(|store| call_tool_in_snapshot(store, root, name, a))
+}
+
+fn call_tool_in_snapshot(
+    store: &Store,
+    root: Option<&std::path::Path>,
+    name: &str,
+    a: &Value,
+) -> Result<Value> {
     let ix = Index::new(&store.conn);
     match name {
         "atto_index_resolve" => ix.resolve_tool(text(a, "target")?, num(a, "limit", 20)),

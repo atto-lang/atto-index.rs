@@ -73,3 +73,5 @@ Other compiler producers must implement equivalent checked site enumeration
 and versioned identity; cross-backend identity parity is not established.
 Reopen a legacy store with the writer to install the additive site_keys table,
 then reingest compiler facts carrying IDs.
+
+Same-name/arity overloaded Rust functions receive a build-scoped `~<resolved-index>` suffix. Duplicate function identities are rejected before writes. Name-only ambiguous call resolution is UNKNOWN, never EXACT. Cross-backend stable overload identity still requires a common canonical signature contract.
