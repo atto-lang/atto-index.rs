@@ -82,3 +82,22 @@ fn parity_detects_a_single_differing_fact() {
         false
     );
 }
+
+#[test]
+fn source_bound_parity_rejects_vacuous_or_unbound_matches(){
+    use atto_index::parity::compare_source_bound;
+    let l=read("pay.rs.jsonl");let r=read("pay.java.jsonl");let src=read("pay.atto");
+    let v=compare_source_bound(&l,&r,src.as_bytes()).unwrap();
+    assert_eq!(v["source_bound_profile_match"],true);
+    assert_eq!(compare_source_bound(&l,&l,src.as_bytes()).unwrap()["source_bound_profile_match"],false);
+    assert_eq!(compare_source_bound(&l,&r,b"not the source").unwrap()["source_bound_profile_match"],false);
+    let empty_l=l.lines().next().unwrap();let empty_r=r.lines().next().unwrap();
+    let v=compare_source_bound(empty_l,empty_r,src.as_bytes()).unwrap();
+    assert_eq!(v["equal"],true);assert_eq!(v["source_bound_profile_match"],false);
+    let partial=|s:&str|s.lines().map(|line|{
+        let mut v:serde_json::Value=serde_json::from_str(line).unwrap();
+        if v["kind"]=="function"{v["coverage"]=serde_json::json!("partial");}
+        v.to_string()
+    }).collect::<Vec<_>>().join("\n");
+    assert_eq!(compare_source_bound(&partial(&l),&partial(&r),src.as_bytes()).unwrap()["source_bound_profile_match"],false);
+}

@@ -183,6 +183,25 @@ fn run() -> Result<Value, String> {
                 impact_depth: a.get("--depth").and_then(|d| d.parse().ok()).unwrap_or(3),
             })
         }
+        "parity-source" => {
+            use std::io::Read;
+            fn bounded(path:&str,max:usize)->Result<Vec<u8>>{
+                let mut bytes=Vec::new();
+                std::fs::File::open(path).map_err(|e|e.to_string())?
+                    .take((max+1) as u64).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+                if bytes.len()>max{return Err("parity input exceeds budget".into());}
+                Ok(bytes)
+            }
+            let l=String::from_utf8(bounded(need(1,"LEFT.jsonl")?,64*1024*1024)?).map_err(|e|e.to_string())?;
+            let r=String::from_utf8(bounded(need(2,"RIGHT.jsonl")?,64*1024*1024)?).map_err(|e|e.to_string())?;
+            let src=bounded(need(3,"SOURCE.atto")?,16*1024*1024)?;
+            let v=atto_index::parity::compare_source_bound(&l,&r,&src)?;
+            if v["source_bound_profile_match"]!=true{
+                println!("{}",serde_json::to_string_pretty(&v).unwrap_or_default());
+                return Err("source-bound parity profile mismatch".into());
+            }
+            Ok(v)
+        }
         "parity" => {
             let l = std::fs::read_to_string(need(1, "LEFT.jsonl")?).map_err(|e| e.to_string())?;
             let r = std::fs::read_to_string(need(2, "RIGHT.jsonl")?).map_err(|e| e.to_string())?;
