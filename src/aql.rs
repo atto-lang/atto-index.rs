@@ -11,7 +11,7 @@ pub enum Service { Coverage, Index }
 pub struct Query { pub name: String, pub args: Value }
 
 #[derive(Clone, Copy)]
-enum Kind { Text, Digest, Limit, SliceLimit, Depth, Ordinal, Cursor }
+enum Kind { Text, Digest, Limit, SliceLimit, SeedLimit, ByteLimit, Depth, Ordinal, Cursor }
 type Field = (&'static str, Kind, bool);
 use Kind::*;
 fn fields(service: Service, name: &str) -> Option<&'static [Field]> {
@@ -27,6 +27,7 @@ fn fields(service: Service, name: &str) -> Option<&'static [Field]> {
         (Service::Index, "atto_index_coverage_gaps" | "atto_index_coverage_links") => &[("map_id", Digest, true), ("after", Ordinal, false), ("limit", Limit, false)],
         (Service::Index, "atto_index_fault_localization") => &[("map_id", Digest, true), ("limit", Limit, false)],
         (Service::Index, "atto_index_site_test_evidence") => &[("map_id", Digest, true), ("semantic_id", Text, true), ("after", Cursor, false), ("limit", Limit, false)],
+        (Service::Index, "atto_index_investigate_failure_auto") => &[("map_id", Digest, true), ("run_id", Text, true), ("max_seeds", SeedLimit, false), ("depth", Depth, false), ("limit", SliceLimit, false), ("max_bytes", ByteLimit, false)],
         (Service::Index, "atto_index_coverage_slice" | "atto_index_investigate_failure") => &[("map_id", Digest, true), ("run_id", Text, true), ("semantic_id", Text, true), ("depth", Depth, false), ("limit", SliceLimit, false)],
         (Service::Index, "atto_index_contract_evidence") => &[("map_id", Digest, true), ("semantic_id", Text, true), ("test_id", Text, true), ("contract_id", Text, true)],
         (Service::Index, "atto_index_compare_runs") => &[("map_id", Digest, true), ("left_run", Text, true), ("right_run", Text, true), ("after", Ordinal, false), ("limit", Limit, false)],
@@ -39,6 +40,8 @@ fn valid(kind: Kind, v: &Value) -> bool {
             && (matches!(kind, Cursor) || !s.is_empty())),
         Digest => v.as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
         Limit => v.as_u64().is_some_and(|n| (1..=100).contains(&n)),
+        SeedLimit => v.as_u64().is_some_and(|n| (1..=5).contains(&n)),
+        ByteLimit => v.as_u64().is_some_and(|n| (4096..=262144).contains(&n)),
         SliceLimit => v.as_u64().is_some_and(|n| (1..=50).contains(&n)),
         Depth => v.as_u64().is_some_and(|n| (1..=8).contains(&n)),
         Ordinal => v.as_i64().is_some_and(|n| (-1..=1_000_000).contains(&n)),

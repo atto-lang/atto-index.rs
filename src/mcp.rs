@@ -72,6 +72,7 @@ pub fn tools() -> Value {
         {"name":"atto_index_fault_localization","description":"Rank exact-map runtime sites by Ochiai statistical association with failing tests; includes failed diagnostic receipts, never causation or release qualification.","inputSchema":s(&[("map_id","string","exact map ID"),("limit","integer","1..100")],&["map_id"])},
         {"name":"atto_index_site_test_evidence","description":"Per-run hits, outcomes and eligible assertion evidence for an exact semantic site; null count is not proof of non-execution.","inputSchema":s(&[("map_id","string","exact map ID"),("semantic_id","string","exact semantic site ID"),("after","string","run ID cursor"),("limit","integer","1..100")],&["map_id","semantic_id"])},
         {"name":"atto_index_coverage_slice","description":"Backward static slice from exact region/error site; annotate co-located compiler keys with exact-run coverage, retaining unknown dependencies.","inputSchema":s(&[("map_id","string","exact map ID"),("run_id","string","exact complete run ID"),("semantic_id","string","exact seed site ID"),("depth","integer","1..8"),("limit","integer","1..50")],&["map_id","run_id","semantic_id"])},
+        {"name":"atto_index_investigate_failure_auto","description":"Automatically rank observed mapped seeds for an exact failed run and return bounded deduplicated static investigation context; diagnostic association only.","inputSchema":s(&[("map_id","string","exact map ID"),("run_id","string","failed run ID"),("max_seeds","integer","1..5"),("depth","integer","1..8"),("limit","integer","1..50"),("max_bytes","integer","4096..262144 serialized JSON bytes")],&["map_id","run_id"])},
         {"name":"atto_index_investigate_failure","description":"Seeded failure investigation: failed exact run, observed region/error site, static backward slice, runtime annotations and raw seed assertions; not a causal trace.","inputSchema":s(&[("map_id","string","exact map ID"),("run_id","string","failed run ID"),("semantic_id","string","observed seed site ID"),("depth","integer","1..8"),("limit","integer","1..50")],&["map_id","run_id","semantic_id"])},
         {"name":"atto_index_contract_inventory","description":"Review 1..64 explicit test/site/contract obligations in one pinned read snapshot; returns every outcome. Diagnostic only.","inputSchema":{"type":"object","additionalProperties":false,"required":["map_id","snapshot_id","static_manifest_sha256","obligations"],"properties":{"map_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"snapshot_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"static_manifest_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"obligations":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["semantic_id","test_id","contract_id"],"properties":{"semantic_id":{"type":"string","minLength":1,"maxLength":512},"test_id":{"type":"string","minLength":1,"maxLength":512},"contract_id":{"type":"string","minLength":1,"maxLength":512}}}}}}},
         {"name":"atto_index_contract_evidence","description":"Check a specific declared test/site/contract receipt; distinguishes missing, duplicate, invalid, not observed and observed without the named assertion. Not a proof.","inputSchema":s(&[("map_id","string","exact map ID"),("semantic_id","string","exact site ID"),("test_id","string","expected test ID"),("contract_id","string","expected contract ID")],&["map_id","semantic_id","test_id","contract_id"])},
@@ -111,7 +112,7 @@ pub fn call_tool(
         return crate::web_queries::query(store, text(a, "query")?);
     }
     // Coverage helpers already own their complete multi-database read transaction.
-    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links"|"atto_index_fault_localization"|"atto_index_site_test_evidence"|"atto_index_compare_runs"|"atto_index_contract_inventory"|"atto_index_contract_evidence"|"atto_index_coverage_slice"|"atto_index_investigate_failure") {
+    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links"|"atto_index_fault_localization"|"atto_index_site_test_evidence"|"atto_index_compare_runs"|"atto_index_contract_inventory"|"atto_index_contract_evidence"|"atto_index_coverage_slice"|"atto_index_investigate_failure"|"atto_index_investigate_failure_auto") {
         return call_tool_snapshot(store,root,name,a);
     }
     store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
@@ -176,6 +177,15 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
             a.get("task").and_then(Value::as_str).unwrap_or("general"),
             num(a, "max_tokens", 6000),
         ),
+        "atto_index_investigate_failure_auto" => {
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            if obj.keys().any(|k|!["map_id","run_id","max_seeds","depth","limit","max_bytes"].contains(&k.as_str())){return Err("unknown automatic investigation argument".into());}
+            let bounded=|key:&str,default:u32,lo:u64,hi:u64|->Result<u32>{
+                match obj.get(key){None=>Ok(default),Some(v)=>v.as_u64().filter(|n|(*n>=lo)&&(*n<=hi)).map(|n|n as u32).ok_or_else(||format!("invalid {key}"))}
+            };
+            crate::coverage::investigate_failure_auto(store,text(a,"map_id")?,text(a,"run_id")?,
+                bounded("max_seeds",3,1,5)?,bounded("depth",4,1,8)?,bounded("limit",30,1,50)?,bounded("max_bytes",48000,4096,262144)?)
+        }
         "atto_index_coverage_slice" | "atto_index_investigate_failure" => {
             let obj=a.as_object().ok_or("arguments must be object")?;
             if obj.keys().any(|k|!["map_id","run_id","semantic_id","depth","limit"].contains(&k.as_str())) {

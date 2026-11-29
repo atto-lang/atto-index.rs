@@ -736,10 +736,18 @@ pub fn coverage_slice(store: &Store, map: &str, run: &str, site: &str,
         let tx=store.conn.unchecked_transaction().map_err(err)?;
         check_runtime(&tx)?;
         let digest=manifest(&tx)?;
+        let report=coverage_slice_read(&tx,map,run,site,depth,limit,failure,&digest)?;
+        tx.commit().map_err(err)?;
+        Ok(report)
+    })
+}
+
+fn coverage_slice_read(tx:&Connection,map:&str,run:&str,site:&str,
+                       depth:u32,limit:u32,failure:bool,digest:&str)->Result<Value>{
         let binding:Option<String>=tx.query_row(
             "SELECT static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
             [map],|r|r.get(0)).map_err(err)?;
-        if binding.as_deref()!=Some(digest.as_str()){return Err("missing or stale static manifest binding".into());}
+        if binding.as_deref()!=Some(digest){return Err("missing or stale static manifest binding".into());}
         let (test,complete,passed,lost,saturated):(String,bool,bool,String,bool)=tx.query_row(
             "SELECT r.test_id,r.complete,r.passed,r.lost_events,
              EXISTS(SELECT 1 FROM runtime.cov_hits h WHERE h.map_id=r.map_id AND h.run_id=r.run_id AND h.count>=4294967295)
@@ -767,7 +775,7 @@ pub fn coverage_slice(store: &Store, map: &str, run: &str, site: &str,
         };
         if !matched {return Err("unmapped or ambiguous seed; no positional fallback".into());}
         let at=format!("{file}:{line}");
-        let slice=crate::query::Index::new(&tx).slice(&at,true,depth as usize,limit as usize)?;
+        let slice=crate::query::Index::new(tx).slice(&at,true,depth as usize,limit as usize)?;
         if slice["at"]!=at {return Err("slice location identity mismatch".into());}
         // Retain the complete returned static slice, never intersect it with
         // the run's hit set. Zero-position facts cannot be runtime linked.
@@ -822,9 +830,7 @@ pub fn coverage_slice(store: &Store, map: &str, run: &str, site: &str,
         if serde_json::to_vec(&report).map_err(err)?.len()>262144 {
             return Err("coverage slice output exceeds byte budget; reduce limit or depth".into());
         }
-        tx.commit().map_err(err)?;
         Ok(report)
-    })
 }
 
 
@@ -885,6 +891,109 @@ pub fn contract_inventory(store:&Store,request:&Value)->Result<Value>{
             "can_skip_tests":false,"merge_eligible":false,
             "scope":"caller-declared inventory only; no independent obligation completeness, content binding, execution authenticity or reachability proof"});
         if serde_json::to_vec(&report).map_err(err)?.len()>262144{return Err("contract inventory output budget exceeded".into());}
+        tx.commit().map_err(err)?;
+        Ok(report)
+    })
+}
+
+
+/// Select mapped observed failure seeds from the complete unique-test cohort,
+/// then package their backward slices under one snapshot and one byte budget.
+/// This is statistical diagnosis, never causal attribution.
+pub fn investigate_failure_auto(store:&Store,map:&str,run:&str,max_seeds:u32,
+                                depth:u32,limit:u32,max_bytes:u32)->Result<Value>{
+    if !hex64(map)||run.is_empty()||run.len()>512||run.chars().any(char::is_control)
+        || !(1..=5).contains(&max_seeds)||!(1..=8).contains(&depth)
+        || !(1..=50).contains(&limit)||!(4096..=262144).contains(&max_bytes){
+        return Err("invalid automatic investigation arguments".into());
+    }
+    crate::query_budget::run(&store.conn,5000,std::time::Duration::from_secs(3),||{
+        let tx=store.conn.unchecked_transaction().map_err(err)?;
+        check_runtime(&tx)?;
+        let digest=manifest(&tx)?;
+        let (binding,declared):(Option<String>,i64)=tx.query_row(
+            "SELECT static_manifest_sha256,site_count FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
+            [map],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+        if binding.as_deref()!=Some(digest.as_str()){return Err("missing or stale static manifest binding".into());}
+        if !(1..=20000).contains(&declared){return Err("investigation site budget exceeded".into());}
+        let total:i64=tx.query_row("SELECT COUNT(*) FROM (SELECT 1 FROM runtime.cov_runs WHERE map_id=?1 LIMIT 10001)",[map],|r|r.get(0)).map_err(err)?;
+        if total>10000{return Err("investigation run budget exceeded".into());}
+        let actual:i64=tx.query_row("SELECT COUNT(*) FROM (SELECT 1 FROM runtime.cov_sites WHERE map_id=?1 LIMIT 20001)",[map],|r|r.get(0)).map_err(err)?;
+        if actual!=declared{return Err("incomplete declared site inventory".into());}
+        let test:String=tx.query_row("SELECT test_id FROM runtime.cov_runs WHERE map_id=?1 AND run_id=?2 AND passed=0",params![map,run],|r|r.get(0)).map_err(err)?;
+        if test.is_empty()||test.len()>512||test.chars().any(char::is_control){return Err("invalid test identity".into());}
+        let (mut failing,mut passing,mut eligible)=(0_i64,0_i64,false);
+        let mut ranked=Vec::new();
+        {
+            let mut q=tx.prepare(include_str!("failure_seed_candidates.sql")).map_err(err)?;
+            let mut rows=q.query(params![map,run]).map_err(err)?;
+            while let Some(r)=rows.next().map_err(err)?{
+                failing=r.get(0).map_err(err)?;
+                passing=r.get(1).map_err(err)?;
+                eligible=r.get(2).map_err(err)?;
+                if failing<0||passing<0||failing+passing>total{return Err("invalid diagnostic cohort".into());}
+                let ordinal:Option<i64>=r.get(3).map_err(err)?;
+                if let Some(o)=ordinal{
+                    let id:String=r.get(4).map_err(err)?;
+                    let file:String=r.get(5).map_err(err)?;
+                    let line:i64=r.get(6).map_err(err)?;
+                    let col:i64=r.get(7).map_err(err)?;
+                    let ef:i64=r.get(8).map_err(err)?;
+                    let ep:i64=r.get(9).map_err(err)?;
+                    if o<0||o>=declared||id.is_empty()||id.len()>512||id.chars().any(char::is_control)
+                       ||file.len()>1024||!file.ends_with(".atto")||file.chars().any(char::is_control)
+                       ||line<=0||col<=0||ef<=0||ef>failing||ep<0||ep>passing{
+                        return Err("invalid failure seed inventory".into());
+                    }
+                    ranked.push((ef*ef,failing*(ef+ep),o,id,ef,ep));
+                }
+            }
+        }
+        if ranked.len()>declared as usize{return Err("failure seed inventory exceeds declaration".into());}
+        ranked.sort_by(|a,b|(b.0*a.1).cmp(&(a.0*b.1)).then_with(||a.2.cmp(&b.2)));
+        let candidates=ranked.len();
+        let status=if !eligible{"target_not_in_diagnostic_cohort"}else if passing==0||failing==0{"insufficient_cohort"}
+                   else if candidates==0{"no_mapped_observed_seed"}else{"ranked"};
+        let mut report=json!({"schema":"atto-failure-investigation-auto-v1","map_id":map,
+            "static_manifest_sha256":digest,"run_id":run,"test_id":test,"status":status,
+            "passing_tests":passing,"failing_tests":failing,"excluded_receipts":total-passing-failing,
+            "candidate_count":candidates,"selected_count":0,"omitted_candidates":candidates,
+            "byte_budget":max_bytes,"budget_truncated":false,"seeds":[],"statements":{},
+            "can_skip_tests":false,"merge_eligible":false,
+            "scope":"Ochiai association restricted to observed mapped seeds of selected failed run; static slices only, not causal paths, proof or qualification"});
+        for (n,d,ordinal,id,ef,ep) in ranked.into_iter().take(max_seeds as usize){
+            let mut seed=coverage_slice_read(&tx,map,run,&id,depth,limit,true,&digest)?;
+            let statements=seed["static_slice"]["statements"].as_array().ok_or("invalid slice statements")?;
+            let mut next=report.clone();
+            let mut locations=Vec::new();
+            for stmt in statements{
+                let loc=stmt["at"].as_str().ok_or("invalid slice location")?;
+                let shared=next["statements"].as_object_mut().ok_or("invalid statement index")?;
+                if let Some(old)=shared.get(loc){
+                    if old!=stmt{return Err("inconsistent source statement within snapshot".into());}
+                }else{shared.insert(loc.to_owned(),stmt.clone());}
+                locations.push(loc.to_owned());
+            }
+            seed["static_slice"].as_object_mut().ok_or("invalid slice")?.remove("statements");
+            seed["static_slice"]["statement_locations"]=json!(locations);
+            seed["ranking"]=json!({"ordinal":ordinal,"failing_hits":ef,"passing_hits":ep,
+                "ochiai":(n as f64/d as f64).sqrt(),"evidence":"INFERRED"});
+            let count={
+                let seeds=next["seeds"].as_array_mut().ok_or("invalid seed inventory")?;
+                seeds.push(seed);
+                seeds.len()
+            };
+            next["selected_count"]=json!(count);
+            next["omitted_candidates"]=json!(candidates-count);
+            if serde_json::to_vec(&next).map_err(err)?.len()>max_bytes as usize{
+                report["budget_truncated"]=json!(true);
+                break;
+            }
+            report=next;
+        }
+        if serde_json::to_vec(&report).map_err(err)?.len()>max_bytes as usize{
+            return Err("investigation metadata exceeds byte budget".into());
+        }
         tx.commit().map_err(err)?;
         Ok(report)
     })
