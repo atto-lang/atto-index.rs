@@ -1,0 +1,57 @@
+# Vector search and semantic knowledge graph — v1 foundation
+
+Status: experimental host library API, not yet CLI/MCP or release qualified.
+
+Keep compiler facts authoritative. Embedding similarity is an unverified retrieval
+signal, never a call edge, ownership fact, proof, or merge authorization.
+
+## Implemented slice
+- Dedicated operator-selected SQLite file (recommended .atto/index/vector.sqlite).
+- Caller-supplied embeddings of concepts, files, symbols, commits, PRs, tests,
+  specifications, proofs and repositories.
+- Explicit repository, immutable Git commit, model/revision/template/dimensions;
+  content input digest and entity key. Caller identity/digest assertions are not
+  authenticated. No external network access or automatic source disclosure.
+- Complete snapshot/profile replacement in a transaction, exact cosine top-k,
+  stable kind/key tie breaks, nonfinite/zero/dimension rejection, missing versus
+  empty publication distinction, finite row/component/result budgets.
+- No new dependencies, compiler-runtime linkage or guest GC/JIT requirement.
+- Reference tests for rank, isolation and rollback. Execution must be established
+  by actual current-head CI. This is not a general resource sandbox or ANN index.
+
+## Next integration
+1. Extract canonical entities from compiler facts and Git objects, pin provenance
+   to repository identity, commit, blob, path, span and qualified symbol. Derive
+   stable content digests from actual canonical bytes, not caller assertions.
+   Use Git's exact history and rename evidence; preserve historical entities.
+2. Introduce EmbeddingProvider abstraction with pinned weights/tokenizer,
+   dimension, pooling, input template and model role; local inference default,
+   explicit opt-in remote providers with workspace policy. Persist model
+   fingerprint and cache by canonical input hash and profile; reuse unchanged
+   content across commits and rename-independent chunks where appropriate.
+3. Publish immutable generation-bound vector inventories incrementally; reject
+   stale results, incomplete coverage, concurrent replacement and source/model
+   mismatch. Separate source, history and inferred relation provenance. Support
+   explicit deletion, retention and model migration without altering static facts.
+4. Build graph edges (defines, imports, calls, changes, tests, documents,
+   supersedes, proves) from facts and Git; similarity edges remain SUGGESTED with
+   model, score and source. Scope/ACL enforcement before retrieval and expansion.
+5. Combine exact identifiers, FTS5, vector candidates and bounded graph expansion
+   with rank fusion. Add explicit allowlisted multi-repository snapshots; do not
+   silently search another workspace or mix model spaces. Exact search is the
+   differential oracle; add ANN only when measured scale justifies it.
+6. Expose typed CLI/MCP search, related concepts, history and evidence-bearing
+   context queries. Missing/stale vectors must be surfaced; lexical and graph
+   queries still work offline without embeddings. No arbitrary provider commands.
+7. Qualify incremental vs clean equivalence, no-op writes, deletion, rename,
+   rebase, model change, cancellation, rollback, deterministic ranking, exact
+   versus ANN recall, bounded graph traversal, ACL isolation and real semantic
+   retrieval benchmarks. Include both natural language and code queries.
+
+Example future interface (not implemented):
+```sh
+atto index embed --provider local
+atto index search "actor heap ownership transfer"
+atto index related-concepts "suspension"
+atto index history "mailbox admission"
+```
