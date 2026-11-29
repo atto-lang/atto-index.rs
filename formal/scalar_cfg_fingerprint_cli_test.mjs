@@ -16,7 +16,9 @@ try{
  const args=[cli,join(root,'cfg'),join(root,'source'),unit,'reference',sha(cfg),sha(source)];
  const run=a=>spawnSync(process.execPath,a,{encoding:'utf8',timeout:10000});
  const ok=run(args);assert.equal(ok.status,0,ok.stderr);assert.equal(JSON.parse(ok.stdout).merge_eligible,false);
+ const transitive=run([cli,'--transitive',...args.slice(1)]);assert.equal(transitive.status,0,transitive.stderr);
+ const report=JSON.parse(transitive.stdout);assert.equal(report.schema,'atto-scalar-cfg-transitive-v1');assert.equal(report.components.length,1);assert.equal(report.components[0].recursive,false);assert.equal(report.can_reuse_analysis,false);
  const negatives=[[1,join(root,'link')],[1,join(root,'large')],[1,root],[5,'0'.repeat(64)],[6,'0'.repeat(64)],[4,'wrong']];
- for(const [i,x] of negatives){const a=args.slice();a[i]=x;const r=run(a);assert.equal(r.status,1,r.stderr);assert.equal(r.stdout,'')}
- console.log(JSON.stringify({positive:1,rejected:negatives.length}));
+ for(const [i,x] of negatives){const a=args.slice();a[i]=x;const r=run(a);assert.equal(r.status,1,r.stderr);assert.equal(r.stdout,'');const t=run([cli,'--transitive',...a.slice(1)]);assert.equal(t.status,1,t.stderr);assert.equal(t.stdout,'')}
+ console.log(JSON.stringify({positive:2,rejected:2*negatives.length}));
 }finally{rmSync(root,{recursive:true,force:true})}
