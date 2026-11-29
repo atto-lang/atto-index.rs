@@ -166,6 +166,52 @@ mod tests{
         assert_eq!(verify_transition(&old,&new,&expected).unwrap(),expected);
         new.remove("b");assert!(validate(&new).is_err());
     }
+    #[test]
+    fn dimension_frontier_matches_retained_receipts() {
+        let dims = [Dimension::Interface, Dimension::Implementation, Dimension::Analysis];
+        let keys = ["a", "b"];
+        let mut edges = Vec::new();
+        for owner in keys {
+            for target in keys {
+                for dim in dims { edges.push((owner, target, dim)); }
+            }
+        }
+        for mask in 0u16..(1u16 << edges.len()) {
+            let mut old = Manifest::from([("a".into(), entry("a")), ("b".into(), entry("b"))]);
+            for (bit, &(owner, target, dim)) in edges.iter().enumerate() {
+                if mask & (1 << bit) != 0 {
+                    let consumed = old[target].fingerprints.get(dim).to_string();
+                    old.get_mut(owner).unwrap().dependencies.insert(Dependency {
+                        target: target.into(), dimension: dim, consumed
+                    });
+                }
+            }
+            // Single reanalyzed target, each changed dimension combination,
+            // plus deletion. Retained consumers alone need to be rescheduled.
+            for target in keys {
+                for changes in 0u8..=8 {
+                    let mut next = old[target].fingerprints.clone();
+                    if changes & 1 != 0 { next.interface = "1".repeat(64); }
+                    if changes & 2 != 0 { next.implementation = "2".repeat(64); }
+                    if changes & 4 != 0 { next.analysis = "3".repeat(64); }
+                    let replacement = if changes == 8 { None } else { Some(next) };
+                    let mut final_summaries: BTreeMap<_, _> = old.iter()
+                        .map(|(k, e)| (k.clone(), e.fingerprints.clone())).collect();
+                    match &replacement {
+                        Some(fp) => { final_summaries.insert(target.into(), fp.clone()); }
+                        None => { final_summaries.remove(target); }
+                    }
+                    let expected: BTreeSet<String> = old.iter().filter(|(owner, e)| {
+                        owner.as_str() != target && e.dependencies.iter().any(|d|
+                            final_summaries.get(&d.target).is_none_or(|fp| fp.get(d.dimension) != d.consumed))
+                    }).map(|(owner, _)| owner.clone()).collect();
+                    let replacements = BTreeMap::from([(target.into(), replacement)]);
+                    assert_eq!(round_frontier(&old, &replacements).unwrap(), expected,
+                               "graph={mask} target={target} changes={changes}");
+                }
+            }
+        }
+    }
     #[test]fn independent_fingerprint_domains_and_stale_input(){
         let f=Fingerprints::new(b"x",b"x",b"x");assert_ne!(f.interface,f.implementation);assert_ne!(f.implementation,f.analysis);
         let mut m=Manifest::from([("a".into(),entry("a")),("b".into(),entry("b"))]);link(&mut m,"a","b");
