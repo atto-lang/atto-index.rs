@@ -109,7 +109,7 @@ fn required_string<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
 }
 
 fn declarations(unit: &crate::facts::Unit) -> Result<BTreeMap<String, Declaration>> {
-    if unit.outcome != "accepted" {
+    if unit.outcome != "accepted" || unit.diagnostic.is_some() {
         return Err("declaration parity requires accepted units".into());
     }
     let mut out = BTreeMap::new();
@@ -178,10 +178,13 @@ pub fn compare_declarations(source: &[u8], left: &str, right: &str) -> Result<Va
     if l.sha256 != digest || r.sha256 != digest || l.path != r.path {
         return Err("declaration parity source digest or unit identity mismatch".into());
     }
-    if l.compiler == r.compiler || !l.compiler.starts_with("atto-source.")
-        || !r.compiler.starts_with("atto-source.")
+    let producer = |name: &str| name.strip_prefix("atto-source.")
+        .is_some_and(|suffix| !suffix.is_empty()
+            && suffix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+    if l.compiler == r.compiler || !producer(&l.compiler) || !producer(&r.compiler)
+        || l.compiler_version.trim().is_empty() || r.compiler_version.trim().is_empty()
     {
-        return Err("declaration parity requires distinct declared compiler identities".into());
+        return Err("declaration parity requires distinct canonical declared compiler identities and versions".into());
     }
     let a = declarations(&l)?;
     let b = declarations(&r)?;
