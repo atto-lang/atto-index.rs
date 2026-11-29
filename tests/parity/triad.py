@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from triad_admission import strict_json, canonical_rows, require_fields, require_report
 
 def executable(key, default=None):
     value=os.environ.get(key,default)
@@ -34,16 +35,14 @@ def run(args, root):
     return result.stdout
 
 def projection(facts, source, key, producer):
-    rows=[json.loads(line) for line in facts.splitlines() if line.strip()]
+    rows=[strict_json(line) for line in facts.splitlines() if line.strip()]
     if not rows or rows[0].get("kind")!="unit":
         raise RuntimeError("missing unit header")
     header=rows[0]
     expected={"schema":"atto-index-facts-v1","unit":key,"source_sha256":sha(source),
               "compiler":producer,"outcome":"accepted","diagnostic":None}
-    for k,v in expected.items():
-        if header.get(k)!=v:
-            raise RuntimeError(f"{producer}: incorrect {k}")
-    if not header.get("compiler_version"):
+    require_fields(header,expected)
+    if not isinstance(header.get("compiler_version"),str) or not header["compiler_version"].strip():
         raise RuntimeError("missing producer version")
     result=[]
     for r in rows[1:]:
@@ -51,7 +50,7 @@ def projection(facts, source, key, producer):
             result.append(["function",r["id"],r["qname"],r["arity"],r["owner"],r["ret"],r["suspends"]])
         elif r["kind"]=="binding" and r["role"]=="param":
             result.append(["param",r["id"],r["fn"],r["name"],r["type"],r["param_index"],r["mutable"]])
-    return sorted(result),header
+    return canonical_rows(result),header
 
 # Independently specified shared declarations; not generated from one backend.
 FIXTURES=[
@@ -91,14 +90,18 @@ def main():
                     raise RuntimeError("fact stream exceeds fixture profile budget")
                 data=path.read_bytes()
                 actual,header=projection(data,source,logical,"atto-source."+kind)
-                if actual!=sorted(expected):
+                if actual!=canonical_rows(expected):
                     raise RuntimeError(f"{name}/{kind}: declaration inventory differs from independent oracle")
                 declarations[kind]={"fact_sha256":sha(data),"declared_version":header["compiler_version"],
                                     "declared_revision":header.get("compiler_git_sha"),"rows":len(actual)}
             for left,right in itertools.combinations(paths,2):
-                report=json.loads(run([index,"parity-declarations",str(src),str(paths[left]),str(paths[right])],root))
-                if report.get("equal") is not True or report.get("full_fact_parity") is not False:
-                    raise RuntimeError(f"{name}/{left}/{right}: invalid comparator report")
+                report=strict_json(run([index,"parity-declarations",str(src),str(paths[left]),str(paths[right])],root))
+                require_report(report,source,logical,left,right,sum(row[0]=="function" for row in expected))
+            if src.read_bytes()!=source:
+                raise RuntimeError("fixture source changed during comparison")
+            for kind,path in paths.items():
+                if sha(path.read_bytes())!=declarations[kind]["fact_sha256"]:
+                    raise RuntimeError("fact stream changed during comparison")
             evidence.append({"case":name,"source_sha256":sha(source),"producers":declarations,"pairs":3})
     for key,entry in identities.items():
         if sha(Path(entry["path"]).read_bytes())!=entry["sha256"]:

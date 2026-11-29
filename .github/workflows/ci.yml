@@ -5,6 +5,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Strict triad receipt admission
+        run: python3 tests/parity/triad_admission.py
       - uses: dtolnay/rust-toolchain@stable
       - name: Web boundary model and browser asset
         run: |
