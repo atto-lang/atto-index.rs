@@ -125,6 +125,15 @@ fn required_string<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("missing declaration field {field}"))
 }
 
+// Restricted portable scalar profile, not the language's general Unicode
+// identifier grammar. Match the scalar declaration producer pilots.
+fn portable_declaration_name(s: &str) -> bool {
+    let mut b = s.bytes();
+    s.len() <= 128
+        && b.next().is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+        && b.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
 fn declarations(unit: &crate::facts::Unit) -> Result<BTreeMap<String, Declaration>> {
     if unit.outcome != "accepted" || unit.diagnostic.is_some() {
         return Err("declaration parity requires accepted units".into());
@@ -142,7 +151,7 @@ fn declarations(unit: &crate::facts::Unit) -> Result<BTreeMap<String, Declaratio
         if record["owner"] != "top" || record["suspends"] != false
             || !matches!(ret, "int" | "bool" | "void")
             || id != format!("{qname}/{arity}")
-            || qname.contains("::") || qname.contains('#') || qname.contains('/')
+            || !portable_declaration_name(qname)
             || !record.get("rejected").is_some_and(Value::is_null)
         {
             return Err(format!("unsupported declaration {id}"));
@@ -158,8 +167,15 @@ fn declarations(unit: &crate::facts::Unit) -> Result<BTreeMap<String, Declaratio
         return Err("empty declaration inventory".into());
     }
     for record in &unit.records {
-        if record["kind"] != "binding" || record["role"] != "param" {
+        if record["kind"] != "binding" {
             continue;
+        }
+        // A non-parameter cannot conceal a parameter index from the
+        // projection. Local bindings are allowed in fuller producers.
+        match record["role"].as_str() {
+            Some("param") => {}
+            Some("local") if record.get("param_index").is_some_and(Value::is_null) => continue,
+            _ => return Err("invalid binding role or parameter index in scalar declaration profile".into()),
         }
         let f = required_string(record, "fn")?;
         let declaration = out.get_mut(f).ok_or("parameter owner is missing")?;
@@ -167,7 +183,7 @@ fn declarations(unit: &crate::facts::Unit) -> Result<BTreeMap<String, Declaratio
         let ty = required_string(record, "type")?;
         let idx = record["param_index"].as_u64().filter(|n| *n < declaration.arity)
             .ok_or("parameter index outside arity")?;
-        if record["mutable"] != false || !matches!(ty, "int" | "bool")
+        if !portable_declaration_name(name) || record["mutable"] != false || !matches!(ty, "int" | "bool")
             || required_string(record, "id")? != format!("{f}#{name}@0")
             || declaration.parameters.values().any(|(prior, _)| prior == name)
         {
