@@ -5,6 +5,7 @@ import hashlib
 import json
 import sys
 from pr_snapshot import snapshot, git, oid, DIGEST
+from pr_resolution import resolved_snapshot
 
 MAX_UNITS = 10000
 MAX_BLOB = 16 * 1024 * 1024
@@ -49,13 +50,15 @@ def sha(value):
     return isinstance(value, str) and DIGEST.fullmatch(value) is not None
 
 
-def bind(root, repo, number, base, head, static, coverage, expected):
+def bind(root, repo, number, base, head, static, coverage, expected, resolution=None):
     """Compare independently supplied expected identities to trusted tool reports."""
-    snap = snapshot(root, repo, number, base, head)
+    snap = (snapshot(root, repo, number, base, head) if resolution is None else
+            resolved_snapshot(root, repo, number, base, head, resolution))
     tree = snap['snapshot']['candidate_tree']
     out = dict(schema='atto-pr-binding-v1', snapshot_id=snap['snapshot_id'],
                candidate_tree=tree, static_status='UNKNOWN', coverage_status='UNKNOWN',
-               merge_authorized=False, qualification='NOT_ESTABLISHED')
+               merge_authorized=False, qualification='NOT_ESTABLISHED',
+               resolution_commit=resolution, requires_resolution_review=resolution is not None)
     if tree is None:
         return dict(out, reason='unresolved_conflict')
     keys = {'snapshot_id', 'static_snapshot_id', 'static_manifest_sha256',
@@ -116,10 +119,12 @@ def main():
         p.add_argument('--' + key, required=True)
     p.add_argument('--pr', type=int, required=True)
     p.add_argument('--coverage')
+    p.add_argument('--resolution-commit')
     a = p.parse_args()
     try:
         print(json.dumps(bind(a.root, a.repository, a.pr, a.base, a.head, load(a.static),
-                              load(a.coverage) if a.coverage else None, load(a.expected)), sort_keys=True))
+                              load(a.coverage) if a.coverage else None, load(a.expected),
+                              a.resolution_commit), sort_keys=True))
     except (ValueError, OSError, UnicodeError) as e:
         print(str(e), file=sys.stderr)
         return 1
