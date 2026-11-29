@@ -44,13 +44,13 @@ Keys are **unit-local**. The consumer qualifies them as `<unit>::<key>`. `builti
 | `COPIED_FROM` | `dst` is a copy of `src` (scalar `x = y`, `copy!`) |
 | `MOVED_FROM` | ownership moved (`take!`, an owned aggregate `x = y`) |
 | `BORROWED_FROM` | `dst` is a loan of `src` |
-| `DERIVED_FROM` | `dst` is computed from `src` and is not equal to it |
+| `DERIVED_FROM` | `dst` is computed from `src`; equality is unknown |
 | `RETURNED_FROM` | `dst` receives the callee's `#return` |
 | `PASSED_AS` / `PASSED_DERIVED` | an argument (exactly a binding / a computed value) flows into `callee#paramN` |
 | `SENT_AS` | an actor message payload flows into the receiver's `#param0` (asynchronous) |
 | `BINDS_PARAM` | added by the consumer: `fn#paramN` → that parameter's binding |
 
-`guard.negates` lists the earlier sibling conditions that must be false for this arm to be reached. A record's `guard` is the innermost guard dominating it. `null` means it is reached whenever the function is.
+`guard.negates` lists the earlier sibling conditions that must be false for this arm to be reached. A record's `guard` is the innermost guard dominating it. `null` means no enclosing guard was recorded; it does not establish reachability.
 
 ## Coverage
 

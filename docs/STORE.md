@@ -19,3 +19,5 @@ The store is a single SQLite file, `.atto/index/static.sqlite` (WAL, `foreign_ke
 ## Cross-unit edges
 
 Today the producer indexes single source files, so every call resolves inside its unit. For linked packages, producers will emit callee keys qualified by the *defining* unit. Because edges are keys, a callee unit can be re-indexed without touching its callers' rows.
+
+A receipt table stores the SHA-256 of canonical sorted serialized fact records (multiplicity retained), outcome, diagnostic and line count. Same source/compiler/schema identity with divergent receipt rejects the transaction. Identical receipts with identical stored source are no-ops. Legacy rows without receipts must be replaced once. Changing the workspace/compiler executable identity deliberately bypasses receipt reuse for the whole configuration. This is current-state integrity, not authentication or historical proof.

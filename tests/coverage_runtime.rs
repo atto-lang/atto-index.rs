@@ -55,6 +55,9 @@ fn exact_manifest_and_assertion_gap_queries() {
     let store = Store::open_readonly(&static_path).unwrap();
     store.attach_readonly("runtime", &runtime_path).unwrap();
     let v = coverage::gaps(&store, &map, -1, 100).unwrap();
+    let mcp=atto_index::mcp::call_tool(&store,None,"atto_index_coverage_gaps",&serde_json::json!({"map_id":map})).unwrap();
+    assert_eq!(mcp,v);
+    assert!(atto_index::mcp::call_tool(&store,None,"atto_index_coverage_manifest",&serde_json::json!({})).is_ok());
     assert_eq!(v["gaps"].as_array().unwrap().len(), 1);
     assert_eq!(v["gaps"][0]["mapping"], "matched");
     assert_eq!(v["gaps"][0]["covered"], true);

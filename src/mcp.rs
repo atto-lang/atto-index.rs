@@ -88,6 +88,10 @@ pub fn call_tool(
     name: &str,
     a: &Value,
 ) -> Result<Value> {
+    // Coverage helpers already own their complete multi-database read transaction.
+    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps") {
+        return call_tool_snapshot(store,root,name,a);
+    }
     let tx=store.conn.unchecked_transaction().map_err(crate::err)?;
     let result=call_tool_snapshot(store,root,name,a)?;
     tx.commit().map_err(crate::err)?;

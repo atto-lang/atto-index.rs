@@ -20,7 +20,7 @@ The compiler already resolves names, overloads, scopes, calls, branches, ownersh
 Every answer reports its own uncertainty:
 - the coverage gaps of the functions involved;
 - edge certainty (`EXACT` / `MAY` / `UNKNOWN`);
-- path feasibility (`structural` / `contradictory`, never "proven");
+- path feasibility (`structural`; opposite-text hints are not proof);
 - rejected units;
 - a store snapshot.
 
@@ -88,3 +88,7 @@ the identical digest in its coverage map. This profile differs from the older
 graph-store profile; neither is silently substituted. The digest binds declared
 unit metadata only, not independently authenticated compiler flags or source bytes.
 Unmapped or ambiguous semantic keys remain explicit; no line-based guessing.
+
+## Release-blocking consolidation
+
+AttoIndex is mandatory for AttoLang 1.0, alongside [AttoCoverage G8](https://github.com/atto-lang/atto-coverage.rs). #5/#6 are the canonical JSONL/store candidate; #1/#2 remain open until their unique reverse dependency, idempotence, graph slice and parity invariants are ported and tested. No second database engine is required. A canonical record multiset digest detects divergent facts for the same currently stored source/compiler identity; an exact retransmission with the same source snippet is write-free. Compiler identity changes invalidate prior refresh results. Linked packages, function-level updates, SSA value versions, proof certificates and independently executed Tier 1 producers remain release blockers. No guest runtime dependency; no release certification.

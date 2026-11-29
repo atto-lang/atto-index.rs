@@ -33,7 +33,9 @@ fn explicit_keys_ingest_and_duplicates_fail() {
     assert!(facts::parse(&format!("{input}\n{one}")).is_err());
     let bad = one.replace("/site/", "/foreign/");
     assert!(facts::parse(&input.replacen(one, &bad, 1)).is_err());
-    let legacy = facts::parse(include_str!("fixtures/pay.jsonl")).unwrap();
+    let mut legacy = facts::parse(include_str!("fixtures/pay.jsonl")).unwrap();
+    // A different exporter revision is required to change the fact schema/profile.
+    legacy.compiler_version.push_str("-legacy");
     ingest::replace_unit(&mut db, &legacy, None, 0, 0).unwrap();
     let n: i64 = db
         .conn
