@@ -111,3 +111,37 @@ equal abstract tuple material cannot differ in a modeled field; omitting
 order can lose distinctions; body and configuration equality do not follow
 from interface equality; a matching full state is possible. No SHA-256
 injectivity or implementation refinement proof is claimed.
+
+## Conservative implementation and analysis input identities
+
+The host helper `tools/revision_inputs.py::bind` builds a scoped input
+receipt from independently pinned source and facts bytes, logical unit,
+declared producer/version, toolchain digest, configuration digest, backend
+and target. It reuses the portable declared interface projection.
+
+The implementation input SHA-256 hashes compact UTF-8 JSON of
+["atto-unit-source-input-v1", unit, source_sha256]. It deliberately
+invalidates on every source-byte change, including comments; it is not
+a function-body fingerprint. The analysis input SHA-256 hashes
+["atto-unit-analysis-input-v1", implementation_input_sha256, producer,
+version, facts_sha256, toolchain_sha256, config_sha256, backend, target].
+The toolchain/configuration digest pins must come from independent
+trusted provenance. This helper does not measure or attest those
+inputs, linked dependency closure or actual compiler execution.
+
+Equal declared interface projections need not imply equal implementation
+or analysis input identities. Neither input digest can substitute for
+compiler-issued dimension fingerprints. All completion, manifest,
+reuse, test exclusion and merge authorization fields are false.
+
+Actual local tests: seven regression tests in both normal and optimized
+Python, including all 256 combinations of eight modeled input changes
+per mode, with 256 distinct observed analysis digests per mode. Exact
+helper/test blobs 9a599a5587d994b32da0be10813d8e9a31327d44 and
+69368d49d6264146c136cadc202fc1553bc6a675. The actual libz3 model
+formal/revision_inputs.smt2 (49b2f6a192d703d82eadb674173888ff42f35cf1)
+returned one UNSAT counterexample query and ten SAT witnesses. The
+eight omission witnesses illustrate why omitting any of the modeled
+inputs loses a distinction. This is an abstract bit-vector material
+model, not a proof of SHA-256 injectivity, source-to-IR equivalence,
+or native implementation refinement. Native CI remains unqualified.
