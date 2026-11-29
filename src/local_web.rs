@@ -118,3 +118,42 @@ pub fn serve(port:u16,title:&str,schema:Value,query:impl Fn(&str)->Result<Value,
         }}}}}
     }
 }
+
+#[cfg(test)]
+mod socket_tests {
+    use super::*;
+    use std::net::Shutdown;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[test]
+    fn actual_loopback_socket_enforces_dispatch_boundary() {
+        let listener=TcpListener::bind((std::net::Ipv4Addr::LOCALHOST,0)).unwrap();
+        let port=listener.local_addr().unwrap().port();
+        let token="x".repeat(40);
+        let worker_token=token.clone();
+        let worker=std::thread::spawn(move||{
+            let calls=AtomicUsize::new(0);
+            for _ in 0..4{
+                let (mut socket,_)=listener.accept().unwrap();
+                handle(&mut socket,port,&worker_token,"Atto",&json!({}),&|q|{
+                    calls.fetch_add(1,Ordering::Relaxed);
+                    assert_eq!(q,"FROM coverage.maps");Ok(json!([{"ok":true}]))
+                }).unwrap();
+            }
+            assert_eq!(calls.load(Ordering::Relaxed),1);
+        });
+        let exchange=|origin:&str,bearer:&str,body:&str|{
+            let mut s=TcpStream::connect((std::net::Ipv4Addr::LOCALHOST,port)).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(s,"POST /api/query HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+            s.shutdown(Shutdown::Write).unwrap();
+            let mut out=String::new();s.read_to_string(&mut out).unwrap();out
+        };
+        let origin=format!("http://127.0.0.1:{port}");
+        assert!(exchange("http://evil.test",&token,r#""FROM coverage.maps""#).starts_with("HTTP/1.1 403"));
+        assert!(exchange(&origin,"wrong",r#""FROM coverage.maps""#).starts_with("HTTP/1.1 403"));
+        assert!(exchange(&origin,&token,r#"{"query":"FROM coverage.maps"}"#).starts_with("HTTP/1.1 400"));
+        let out=exchange(&origin,&token,r#""FROM coverage.maps""#);
+        assert!(out.starts_with("HTTP/1.1 200"));assert!(out.contains(r#"{"data":[{"ok":true}]}"#));
+        worker.join().unwrap();
+    }
+}
