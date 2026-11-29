@@ -76,14 +76,23 @@ INT_ORDER=("int_order",b"fnc choose(int first, int second): int { return first -
   ["param","choose/2#first@0","choose/2","first","int",0,False],
   ["param","choose/2#second@0","choose/2","second","int",1,False]])
 
-def plan(with_js):
+MAIN_ONLY=[
+ ("main_literal",b"fnc main(): int { return 42; }\n",[["function","main/0","main",0,"top","int",False]]),
+ ("main_arithmetic",b"fnc main(): int { return (2 + 3) * 4; }\n",[["function","main/0","main",0,"top","int",False]])
+]
+
+def plan(with_js, with_net=False):
+    if with_net:
+        if not with_js: raise RuntimeError("five-producer profile requires JS")
+        return ("rs","java","llvm","js","net"), MAIN_ONLY
     return (("rs","java","llvm","js"),[FIXTURES[1],INT_ORDER]) if with_js else (("rs","java","llvm"),FIXTURES)
 
 def main():
-    if sys.argv[1:] not in ([],["--with-js"]):
-        raise RuntimeError("usage: triad.py [--with-js]")
-    with_js=sys.argv[1:]==["--with-js"]
-    producers,fixtures=plan(with_js)
+    if sys.argv[1:] not in ([],["--with-js"],["--with-net"]):
+        raise RuntimeError("usage: triad.py [--with-js | --with-net]")
+    with_net=sys.argv[1:]==["--with-net"]
+    with_js=with_net or sys.argv[1:]==["--with-js"]
+    producers,fixtures=plan(with_js,with_net)
     rs=executable("ATTOC")
     llvm=executable("LLVM_ATTOC")
     java=executable("JAVA","java")
@@ -97,6 +106,9 @@ def main():
         js=str(Path(os.environ["JS_ATTOC"]).resolve(strict=True))
         if not Path(js).is_file(): raise RuntimeError("JS_ATTOC must be a local compiler entrypoint")
         identities.update({k:{"path":p,"sha256":sha(Path(p).read_bytes())} for k,p in [("node",node),("js_entrypoint",js)]})
+    if with_net:
+        net=executable("NET_ATTOC")
+        identities["net"]={"path":net,"sha256":sha(Path(net).read_bytes())}
     evidence=[]
     with tempfile.TemporaryDirectory(prefix="atto-triad-") as temp:
         root=Path(temp)
@@ -104,7 +116,7 @@ def main():
             src=root/(name+".atto")
             src.write_bytes(source)
             # Exercise the shared logical identity contract through every CLI.
-            logical=('src/日本語/é 😀 "quoted"/scalar_chain' if name=="scalar_chain" else "src/"+src.name)
+            logical=('src/日本語/é 😀 "quoted"/scalar_chain.atto' if name=="scalar_chain" else "src/"+src.name)
             paths={k:root/(name+"."+k+".jsonl") for k in producers}
             frozen={src:sha(source)}
             commands={
@@ -114,6 +126,8 @@ def main():
             }
             if with_js:
                 commands["js"]=[node,js,"--index-facts-v1",str(src),logical]
+            if with_net:
+                commands["net"]=[net,"--index-facts-v1",str(src),logical]
             declarations={}
             for kind in producers:
                 verify_frozen(frozen)
@@ -147,7 +161,7 @@ def main():
             raise RuntimeError(f"executable changed during test: {key}")
     print(json.dumps({"scope":"closed-scalar-declarations-v1","full_fact_parity":False,
                       "fixtures":evidence,"executables":identities,"required_producers":producers,
-                      "unsupported_profiles": ["JS bool declarations not admitted by quartet"] if with_js else [],
+                      "unsupported_profiles": ["JS bool declarations and .NET multi-function declarations not admitted by quintet"] if with_net else ["JS bool declarations not admitted by quartet"] if with_js else [],
                       "limits":"Launcher and JS entrypoint digests do not attest classpath/import closure; exact builds and dynamic dependencies need independent provenance; no guest execution"},indent=2))
 
 if __name__=="__main__":
