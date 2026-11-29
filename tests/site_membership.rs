@@ -1,4 +1,4 @@
-use atto_index::{coverage::manifest_report, dependency_store::{capture_fact_digest, site_membership}, facts, ingest::{PreparedUnit, apply_refresh_with_identity}, store::Store, update::hex_sha256};
+use atto_index::{coverage::manifest_report, dependency_store::{capture_fact_digest, capture_site_snapshot, site_membership}, facts, ingest::{PreparedUnit, apply_refresh_with_identity}, store::Store, update::hex_sha256};
 
 fn fixture(site: &str) -> Store {
     let mut unit = facts::parse(include_str!("fixtures/pay.jsonl")).unwrap();
@@ -32,4 +32,24 @@ fn membership_requires_exact_facts_not_only_unit_manifest() {
     assert!(site_membership(&a, manifest, &facts_a, &hex_sha256(b"other"), "src/pay.atto", "calculate_tax/1/site/0").is_err());
     assert!(site_membership(&a, manifest, &facts_a, &config, "../pay.atto", "calculate_tax/1/site/0").is_err());
     assert!(site_membership(&a, manifest, &facts_a, &config, "src/pay.atto", "calculate_tax/1/site/00").is_err());
+}
+
+#[test]
+fn exported_manifest_material_preserves_existing_digest_and_pins() {
+    let a = fixture("calculate_tax/1/site/0");
+    let b = fixture("calculate_tax/1/site/1");
+    let pins = capture_site_snapshot(&a).unwrap();
+    let other = capture_site_snapshot(&b).unwrap();
+    let report = manifest_report(&a).unwrap();
+    assert_eq!(pins.manifest_sha256, hex_sha256(&pins.manifest_bytes));
+    assert_eq!(report["static_manifest_sha256"].as_str(), Some(pins.manifest_sha256.as_str()));
+    assert_eq!(pins.facts_sha256, capture_fact_digest(&a).unwrap());
+    assert_eq!(pins.config_sha256, hex_sha256(b"config"));
+    assert_eq!(pins.manifest_bytes, other.manifest_bytes);
+    assert_ne!(pins.facts_sha256, other.facts_sha256);
+    assert!(site_membership(&a, &pins.manifest_sha256, &pins.facts_sha256, &pins.config_sha256,
+        "src/pay.atto", "calculate_tax/1/site/0").unwrap());
+    assert!(site_membership(&b, &pins.manifest_sha256, &pins.facts_sha256, &pins.config_sha256,
+        "src/pay.atto", "calculate_tax/1/site/0").is_err());
+    assert!(capture_site_snapshot(&Store::open_memory().unwrap()).is_err());
 }
