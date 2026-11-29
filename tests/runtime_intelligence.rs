@@ -68,6 +68,29 @@ fn diagnostic_cohort_and_site_receipts() {
         let aql=format!("call atto_index_contract_evidence\nmap_id = \"{map}\"\nsemantic_id = \"{site}\"\ntest_id = \"{test}\"\ncontract_id = \"{contract}\"");
         assert_eq!(atto_index::mcp::call_tool(&store,None,"execute_aql",&json!({"query":aql})).unwrap(),result);
     }
+    let snapshot=coverage::pr_snapshot(&store).unwrap();
+    let mut inventory=json!({"map_id":map,"snapshot_id":snapshot["snapshot_id"],
+        "static_manifest_sha256":digest,"obligations":[
+        {"semantic_id":"site-1","test_id":"pass1","contract_id":"asserted"},
+        {"semantic_id":"site-1","test_id":"pass1","contract_id":"wrong"},
+        {"semantic_id":"unknown","test_id":"pass1","contract_id":"asserted"},
+        {"semantic_id":"site-1","test_id":"absent","contract_id":"asserted"}]});
+    let report=coverage::contract_inventory(&store,&inventory).unwrap();
+    assert_eq!(report["matched_count"],1);
+    assert_eq!(report["unmatched_count"],3);
+    assert_eq!(report["obligations"].as_array().unwrap().len(),4);
+    assert_eq!(report["all_declared_obligations_match"],false);
+    assert_eq!(report["merge_eligible"],false);
+    assert_eq!(atto_index::mcp::call_tool(&store,None,"atto_index_contract_inventory",&inventory).unwrap(),report);
+    inventory["obligations"].as_array_mut().unwrap().reverse();
+    assert_eq!(coverage::contract_inventory(&store,&inventory).unwrap(),report);
+    let duplicate=inventory["obligations"][0].clone();
+    inventory["obligations"].as_array_mut().unwrap().push(duplicate);
+    assert!(coverage::contract_inventory(&store,&inventory).is_err());
+    inventory["obligations"].as_array_mut().unwrap().pop();
+    inventory["snapshot_id"]=json!("0".repeat(64));
+    assert!(coverage::contract_inventory(&store,&inventory).is_err());
+    assert!(store.conn.is_autocommit());
     let page=coverage::site_test_evidence(&store,&map,"site-1","",100).unwrap();
     let receipts=page["receipts"].as_array().unwrap();
     assert_eq!(receipts.len(),9);

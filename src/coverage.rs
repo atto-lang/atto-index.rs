@@ -667,18 +667,7 @@ pub fn compare_runs(store:&Store,map:&str,left:&str,right:&str,after:i64,limit:u
 
 /// Query a specific named test/site/contract obligation. An unrelated passing
 /// assertion cannot discharge it. Historical declarations are not proofs.
-pub fn contract_evidence(store:&Store,map:&str,site:&str,test:&str,contract:&str)->Result<Value>{
-    if !hex64(map)||[site,test,contract].iter().any(|s|s.is_empty()||s.len()>512||s.chars().any(char::is_control)){
-        return Err("invalid contract evidence identity".into());
-    }
-    crate::query_budget::run(&store.conn,5000,std::time::Duration::from_secs(3),||{
-        let tx=store.conn.unchecked_transaction().map_err(err)?;
-        check_runtime(&tx)?;
-        let digest=manifest(&tx)?;
-        let binding:Option<String>=tx.query_row(
-            "SELECT static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
-            [map],|r|r.get(0)).map_err(err)?;
-        if binding.as_deref()!=Some(digest.as_str()){return Err("missing or stale static manifest binding".into());}
+fn contract_evidence_read(tx:&Connection,map:&str,site:&str,test:&str,contract:&str)->Result<Value>{
         let evidence={
             let mut q=tx.prepare(include_str!("contract_evidence.sql")).map_err(err)?;
             let mut rows=q.query(params![map,site,test,contract]).map_err(err)?;
@@ -707,15 +696,34 @@ pub fn contract_evidence(store:&Store,map:&str,site:&str,test:&str,contract:&str
                 (status,Some(o),Some(n))
             }
         };
-        tx.commit().map_err(err)?;
-        Ok(json!({"schema":"atto-contract-evidence-v1","map_id":map,"static_manifest_sha256":digest,
-            "semantic_id":site,"test_id":test,"contract_id":contract,"ordinal":ordinal,
-            "receipt_count":receipts,"status":status,"declared_assertion_match":status=="declared_assertion_match",
-            "can_skip_tests":false,"merge_eligible":false,
-            "scope":"named assertion receipt in a declared historical map; no independent contract authenticity, test-content binding, causal order, reachability or correctness proof"}))
-    })
+
+    Ok(json!({"semantic_id":site,"test_id":test,"contract_id":contract,"ordinal":ordinal,
+        "receipt_count":receipts,"status":status,"declared_assertion_match":status=="declared_assertion_match"}))
 }
 
+pub fn contract_evidence(store:&Store,map:&str,site:&str,test:&str,contract:&str)->Result<Value>{
+    if !hex64(map)||[site,test,contract].iter().any(|s|s.is_empty()||s.len()>512||s.chars().any(char::is_control)){
+        return Err("invalid contract evidence identity".into());
+    }
+    crate::query_budget::run(&store.conn,5000,std::time::Duration::from_secs(3),||{
+        let tx=store.conn.unchecked_transaction().map_err(err)?;
+        check_runtime(&tx)?;
+        let digest=manifest(&tx)?;
+        let binding:Option<String>=tx.query_row(
+            "SELECT static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
+            [map],|r|r.get(0)).map_err(err)?;
+        if binding.as_deref()!=Some(digest.as_str()){return Err("missing or stale static manifest binding".into());}
+        let mut report=contract_evidence_read(&tx,map,site,test,contract)?;
+        report["schema"]=json!("atto-contract-evidence-v1");
+        report["map_id"]=json!(map);
+        report["static_manifest_sha256"]=json!(digest);
+        report["can_skip_tests"]=json!(false);
+        report["merge_eligible"]=json!(false);
+        report["scope"]=json!("named assertion receipt in a declared historical map; no independent contract authenticity, test-content binding, causal order, reachability or correctness proof");
+        tx.commit().map_err(err)?;
+        Ok(report)
+    })
+}
 /// Coverage-informed backward static slice, anchored by an exact compiler site.
 /// Runtime hits annotate co-located explicit keys, not individual flow edges.
 pub fn coverage_slice(store: &Store, map: &str, run: &str, site: &str,
@@ -814,6 +822,69 @@ pub fn coverage_slice(store: &Store, map: &str, run: &str, site: &str,
         if serde_json::to_vec(&report).map_err(err)?.len()>262144 {
             return Err("coverage slice output exceeds byte budget; reduce limit or depth".into());
         }
+        tx.commit().map_err(err)?;
+        Ok(report)
+    })
+}
+
+
+/// Review an independently supplied, nonempty obligation inventory in one
+/// read transaction. No missing/unknown rows are dropped or treated as proof.
+pub fn contract_inventory(store:&Store,request:&Value)->Result<Value>{
+    use std::collections::{BTreeSet,BTreeMap};
+    let obj=request.as_object().ok_or("expected inventory request object")?;
+    if obj.len()!=4||obj.keys().any(|k|!["map_id","snapshot_id","static_manifest_sha256","obligations"].contains(&k.as_str())){
+        return Err("invalid contract inventory fields".into());
+    }
+    let map=request["map_id"].as_str().ok_or("missing map ID")?;
+    let expected_snapshot=request["snapshot_id"].as_str().ok_or("missing snapshot ID")?;
+    let expected_manifest=request["static_manifest_sha256"].as_str().ok_or("missing static manifest")?;
+    if ![map,expected_snapshot,expected_manifest].iter().all(|s|hex64(s)){
+        return Err("invalid pinned contract inventory identity".into());
+    }
+    let entries=request["obligations"].as_array().ok_or("missing obligations array")?;
+    if entries.is_empty()||entries.len()>64{return Err("contract inventory must contain 1..64 obligations".into());}
+    let mut obligations=BTreeSet::new();
+    for entry in entries{
+        let fields=entry.as_object().ok_or("expected obligation object")?;
+        if fields.len()!=3||fields.keys().any(|k|!["semantic_id","test_id","contract_id"].contains(&k.as_str())){
+            return Err("invalid obligation fields".into());
+        }
+        let ids=["semantic_id","test_id","contract_id"].map(|k|entry[k].as_str().unwrap_or(""));
+        if ids.iter().any(|s|s.is_empty()||s.len()>512||s.chars().any(char::is_control)){
+            return Err("invalid obligation identity".into());
+        }
+        if !obligations.insert((ids[0],ids[1],ids[2])){
+            return Err("duplicate obligation".into());
+        }
+    }
+    let canonical:Vec<_>=obligations.iter().map(|(site,test,contract)|json!([site,test,contract])).collect();
+    let inventory_sha256=hash(&json!(["atto-contract-inventory-v1",map,expected_snapshot,expected_manifest,canonical]))?;
+    crate::query_budget::run(&store.conn,5000,std::time::Duration::from_secs(3),||{
+        let tx=store.conn.unchecked_transaction().map_err(err)?;
+        check_runtime(&tx)?;
+        let (snapshot,digest,_,_)=pr_snapshot_read(&tx)?;
+        if snapshot!=expected_snapshot||digest!=expected_manifest{return Err("stale static snapshot or manifest".into());}
+        let binding:Option<String>=tx.query_row(
+            "SELECT static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
+            [map],|r|r.get(0)).map_err(err)?;
+        if binding.as_deref()!=Some(digest.as_str()){return Err("missing or stale runtime manifest binding".into());}
+        let mut rows=Vec::new();
+        let mut counts:BTreeMap<String,usize>=BTreeMap::new();
+        for (site,test,contract) in obligations{
+            let report=contract_evidence_read(&tx,map,site,test,contract)?;
+            let status=report["status"].as_str().ok_or("missing obligation status")?;
+            *counts.entry(status.to_owned()).or_default()+=1;
+            rows.push(report);
+        }
+        let matched=counts.get("declared_assertion_match").copied().unwrap_or(0);
+        let report=json!({"schema":"atto-contract-inventory-review-v1","map_id":map,
+            "snapshot_id":snapshot,"static_manifest_sha256":digest,"inventory_sha256":inventory_sha256,
+            "obligation_count":rows.len(),"matched_count":matched,"unmatched_count":rows.len()-matched,
+            "status_counts":counts,"obligations":rows,"all_declared_obligations_match":matched==entries.len(),
+            "can_skip_tests":false,"merge_eligible":false,
+            "scope":"caller-declared inventory only; no independent obligation completeness, content binding, execution authenticity or reachability proof"});
+        if serde_json::to_vec(&report).map_err(err)?.len()>262144{return Err("contract inventory output budget exceeded".into());}
         tx.commit().map_err(err)?;
         Ok(report)
     })

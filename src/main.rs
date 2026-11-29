@@ -27,7 +27,7 @@ USAGE
         conditions FILE:LINE | related TARGET [up|down|both] | origin TARGET
         descendants TARGET | slice FILE:LINE [backward|forward] | effects TARGET
         actors [NAME] | impact TARGET | context TARGET [TASK] [MAX_TOKENS]
-        coverage-slice MAP_ID RUN_ID SITE_ID | investigate-failure MAP_ID RUN_ID SITE_ID\n        contract-evidence MAP_ID SITE_ID TEST_ID CONTRACT_ID\n        compare-runs MAP_ID LEFT_RUN RIGHT_RUN [AFTER]\n        fault-localization MAP_ID | site-test-evidence MAP_ID SITE_ID [AFTER]\n        status [ROOT] | query SQL | aql QUERY
+        coverage-slice MAP_ID RUN_ID SITE_ID | investigate-failure MAP_ID RUN_ID SITE_ID\n        contract-inventory REQUEST_JSON\n        contract-evidence MAP_ID SITE_ID TEST_ID CONTRACT_ID\n        compare-runs MAP_ID LEFT_RUN RIGHT_RUN [AFTER]\n        fault-localization MAP_ID | site-test-evidence MAP_ID SITE_ID [AFTER]\n        status [ROOT] | query SQL | aql QUERY
   Default DB: ROOT/.atto/index/static.sqlite (ROOT = . for queries).
   ATTOC env var selects the compiler when --attoc is not given.
 ";
@@ -445,6 +445,15 @@ fn run() -> Result<Value, String> {
                 "coverage-slice" | "investigate-failure" => (
                     if cmd=="coverage-slice" {"atto_index_coverage_slice"} else {"atto_index_investigate_failure"},
                     json!({"map_id":need(1,"MAP_ID")?,"run_id":need(2,"RUN_ID")?,"semantic_id":need(3,"SITE_ID")?})),
+                "contract-inventory" => {
+                    use std::io::Read;
+                    let mut bytes=Vec::new();
+                    std::fs::File::open(need(1,"REQUEST_JSON")?).map_err(|e|e.to_string())?
+                        .take(262145).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+                    if bytes.len()>262144{return Err("contract inventory input exceeds byte budget".into());}
+                    let request:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
+                    return mcp::call_tool(&store,None,"atto_index_contract_inventory",&request);
+                }
                 "contract-evidence" => ("atto_index_contract_evidence",json!({"map_id":need(1,"MAP_ID")?,"semantic_id":need(2,"SITE_ID")?,"test_id":need(3,"TEST_ID")?,"contract_id":need(4,"CONTRACT_ID")?})),
                 "compare-runs" => ("atto_index_compare_runs",json!({"map_id":need(1,"MAP_ID")?,"left_run":need(2,"LEFT_RUN")?,"right_run":need(3,"RIGHT_RUN")?,"after":p(4).map(|v|v.parse::<i64>()).transpose().map_err(|e|e.to_string())?.unwrap_or(-1)})),
                 "fault-localization" => ("atto_index_fault_localization",json!({"map_id":need(1,"MAP_ID")?})),
