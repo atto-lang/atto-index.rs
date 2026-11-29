@@ -189,6 +189,32 @@ fn combined_publication_pins_reader_and_rejects_stale_writer() {
         units: &units, removed: &[], identity: "config",
         final_facts_sha256: &after, manifest: &next, reanalyzed: &receipts,
     };
+    // Force a real SQLITE_FULL after facts have been updated, rather than
+    // merely raising an application-level error. The small fixture has far
+    // less than 16 MiB of free pages. Limit the writer's database page count,
+    // then grow a side table inside a late manifest trigger. This is SQLite
+    // capacity exhaustion, not an OS filesystem-full simulation.
+    writer.conn.execute_batch(
+        "CREATE TABLE capacity_probe(payload BLOB);
+         CREATE TRIGGER fail_capacity BEFORE UPDATE ON dep_snapshot_v1
+         BEGIN INSERT INTO capacity_probe VALUES(zeroblob(16777216)); END;"
+    ).unwrap();
+    let pages: i64 = writer.conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+    let original_max: i64 = writer.conn.query_row("PRAGMA max_page_count", [], |r| r.get(0)).unwrap();
+    let limit: i64 = writer.conn.query_row(&format!("PRAGMA max_page_count={pages}"), [], |r| r.get(0)).unwrap();
+    assert_eq!(limit, pages);
+    let failure = apply_combined(&mut writer, &change).expect_err("capacity-limited refresh must fail");
+    assert!(failure.to_string().contains("database or disk is full"), "unexpected failure: {failure}");
+    assert_eq!(writer.generation().unwrap(), 1);
+    assert_eq!(capture_fact_digest(&writer).unwrap(), before);
+    assert_eq!(current(&writer).unwrap().unwrap(), old_snapshot);
+    let count: i64 = writer.conn.query_row("SELECT COUNT(*) FROM capacity_probe", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 0);
+    let integrity: String = writer.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+    assert_eq!(integrity, "ok");
+    writer.conn.query_row(&format!("PRAGMA max_page_count={original_max}"), [], |r| r.get::<_, i64>(0)).unwrap();
+    writer.conn.execute_batch("DROP TRIGGER fail_capacity; DROP TABLE capacity_probe;").unwrap();
+
     // read_snapshot must pin both the facts generation and manifest generation.
     // Read SQL directly here: current() itself opens a read transaction.
     reader.read_snapshot(|s| {
