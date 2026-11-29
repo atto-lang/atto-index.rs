@@ -5,6 +5,8 @@ import math
 
 
 def strict_json(data):
+    if isinstance(data, bytes):
+        data = data.decode('utf-8', errors='strict')
     def unique(pairs):
         out = {}
         for k, v in pairs:
@@ -19,8 +21,19 @@ def strict_json(data):
         if not math.isfinite(number):
             return invalid(value)
         return number
-    return json.loads(data, object_pairs_hook=unique, parse_constant=invalid,
-                      parse_float=finite)
+    value = json.loads(data, object_pairs_hook=unique, parse_constant=invalid,
+                       parse_float=finite)
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            item.encode('utf-8', errors='strict')
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+    return value
 
 
 def same_value(a, b):
@@ -83,8 +96,14 @@ def selftest():
         check(same_value(a, b) == expected)
         check((canonical_rows([[a]]) == canonical_rows([[b]])) == expected)
         cases += 1
-    for bad in ['{"a":1,"a":2}', '{"a":{"b":1,"b":2}}', '[NaN]', '[Infinity]', '[-Infinity]', '[1e400]', '{"x":[-1e400]}']:
+    for bad in ['{"a":1,"a":2}', '{"a":{"b":1,"b":2}}', '[NaN]', '[Infinity]', '[-Infinity]', '[1e400]', '{"x":[-1e400]}',
+                r'"\ud800"', r'{"\udfff":0}', r'{"a":["\ud800"]}',
+                b'\xff', '[]'.encode('utf-16'), '[]'.encode('utf-32')]:
         rejected(lambda: strict_json(bad))
+        cases += 1
+    for raw, expected in [(b'[1e2]', [100.0]), (r'"\ud83d\ude00"', '😀'),
+                          ('{"日本": 1}'.encode(), {'日本': 1})]:
+        check(same_value(strict_json(raw), expected))
         cases += 1
     source = b"fnc main(): int { return 42; }"
     unit = "src/main.atto"
