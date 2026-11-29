@@ -73,3 +73,8 @@ Other compiler producers must implement equivalent checked site enumeration
 and versioned identity; cross-backend identity parity is not established.
 Reopen a legacy store with the writer to install the additive site_keys table,
 then reingest compiler facts carrying IDs.
+
+### Partial declaration/call projection
+The Java closed scalar pilot may declare header precision `unknown`, with zero line/column/end_line and partial function coverage. Zero positions are sentinel unknown, never source locations. Empty call args in this projection are unexported, not a claim of zero arity. This profile is for identity/adjacency comparison only, not source paths or release parity. Full producers retain start-pos or a versioned span precision.
+
+The current closed-unit ingestion profile rejects the reserved `::` separator in emitted local identities and references. Linked qualified keys require a future dependency-manifest admission path. Builtin keys remain global. Producers using namespace names must encode them without the reserved separator until the shared key encoding is specified.

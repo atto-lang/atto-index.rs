@@ -10,6 +10,8 @@
 //! incrementality) and `docs/QUERIES.md` (CLI / MCP tool surface).
 
 pub mod coverage;
+pub mod dependencies;
+pub mod proof_reference;
 pub mod facts;
 pub mod ingest;
 pub mod mcp;

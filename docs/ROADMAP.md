@@ -18,3 +18,6 @@ Done in the first slice:
 | M6 Parity | Java and LLVM producers; normalized-facts differential suite; `compare` tool |
 | M7 Symbolic | Interval/SMT feasibility for `paths` (`feasible`/`infeasible` with assumptions), `proofs.sqlite` |
 | M8 Extras | Semantic fingerprints (`similar`, `duplicates`), semantic diff between snapshots, SCIP export, FTS5 identifier search |
+
+## Consolidation and verification work
+The #5/#6 JSONL engine is the proposed canonical engine; preserve the #1/#2 invariants without merging competing SQLite schemas. The host-only dependency contract now separates interface, implementation and analysis fingerprint domains, validates consumed dependency fingerprints, and computes conservative reverse closure over old and new graphs (including cycles/deletions). The reference proof checker verifies ordinary non-phi def-use dominance and a restricted opposite-Boolean-SSA-literal certificate. Neither reference module is connected to real linked-package/SSA producers, and neither certifies completeness or runtime feasibility. Next: emit exact typed manifests, persist and transactionally validate dependencies, reanalyze the reverse closure, then compare function-level records and retain unchanged rows. Port the Java partial declaration/call projection to full checked producer facts with real spans; LLVM and other backends remain pending.

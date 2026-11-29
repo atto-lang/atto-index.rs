@@ -51,6 +51,19 @@ fn qualify_list(unit: &str, v: &Value, k: &str) -> String {
 // Canonical multiset digest: record ordering is irrelevant, multiplicity is not.
 // This is an integrity receipt, not a compiler proof.
 fn fact_receipt(unit:&Unit)->Result<String>{
+    // The currently supported profile is closed-unit. Qualified external
+    // keys are not safe until manifests and reverse invalidation are wired.
+    fn local(v:&Value)->Result<()> {
+        if let Some(s)=v.as_str(){if s.contains("::"){return Err("qualified key requires linked dependency manifest".into());}}
+        else if let Some(a)=v.as_array(){for item in a{local(item)?;}}
+        Ok(())
+    }
+    for record in &unit.records{
+        for field in ["id","fn","binding","field","callee","src","dst","guard","parent","reads","negates"]{
+            if let Some(v)=record.get(field){local(v)?;}
+        }
+        if let Some(args)=record.get("args").and_then(Value::as_array){for arg in args{if let Some(v)=arg.get("reads"){local(v)?;}}}
+    }
     let mut records=unit.records.iter().map(serde_json::to_string).collect::<serde_json::Result<Vec<_>>>().map_err(err)?;
     records.sort();
     let bytes=serde_json::to_vec(&serde_json::json!([unit.outcome,unit.diagnostic,unit.lines,records])).map_err(err)?;
