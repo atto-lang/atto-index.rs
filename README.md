@@ -34,7 +34,19 @@ cargo test --locked
 export PATH="$PWD/target/release:$PATH"
 ```
 
-From an Atto workspace, select an independently built compiler that supports the facts-v1 protocol. The updater invokes `attoc --check FILE --index FACTS`; not every Atto backend supports this contract.
+For a smoke-test using the checked-in facts (no compiler installation required), run from this repository's root:
+
+```sh
+mkdir -p .atto/index
+atto-index ingest tests/fixtures/pay.jsonl --source tests/fixtures/src/pay.atto
+atto-index paths src/pay.atto:7
+atto-index status
+atto-index parity tests/parity/pay.rs.jsonl tests/parity/pay.java.jsonl
+```
+
+The fixture comparison is not a fresh compiler execution. Use a separate database for fixture experiments and real projects.
+
+From an Atto workspace, select an independently built compiler that supports the facts-v1 protocol. The updater probes `attoc --check FILE --index FACTS` and uses `--index-unit` for project-relative unit identities during refresh; not every Atto backend supports this contract.
 
 ```sh
 export ATTOC=/path/to/attoc
@@ -81,7 +93,7 @@ Without auto-refresh, query an existing database and check freshness with `statu
 └── coverage/{maps,runs,reports}
 ```
 
-Static and runtime databases are physically separate; the proofs database and coverage artifact directories shown above are intended layout, not automatically created here. Rebuilding static facts need not destroy runtime evidence. `atto-index serve --mcp --attach runtime=.atto/index/runtime.sqlite` exposes typed cross-store diagnostics; independent files do not share an atomic snapshot.
+Static and runtime databases are physically separate; the proofs database and coverage artifact directories shown above are intended layout, not automatically created here. No integrated proof-certificate query or qualification workflow is implied. Rebuilding static facts need not destroy runtime evidence. `atto-index serve --mcp --attach runtime=.atto/index/runtime.sqlite` exposes typed cross-store diagnostics; independent files do not share an atomic snapshot.
 
 ## Documents
 
@@ -91,10 +103,12 @@ Static and runtime databases are physically separate; the proofs database and co
 - [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md): 1.0 release acceptance criteria and their tests
 - [docs/PR.md](docs/PR.md): PR-scoped semantic diff, conflict and impact report (`atto index pr`)
 - [docs/ROADMAP.md](docs/ROADMAP.md): milestones
+- [docs/AQL_V0.md](docs/AQL_V0.md): experimental typed-call grammar (distinct from the workbench preview)
+- [docs/PR_SNAPSHOT_V1.md](docs/PR_SNAPSHOT_V1.md): local Git snapshot reference and identity limits
 
 ## Implementation status
 
-The current source includes the incremental facts store, query engine, stdio MCP, dependency-dimension planner, bounded reference proof checks, facts parity comparison, PR evidence snapshots and local web/AQL preview. Compiler-native Rust producer fixtures exist; Java producer work and differential fixtures are tracked separately. This README does not certify any producer's current exact-head execution or Tier 1 parity. See the acceptance criteria and roadmap for open work; older branch-specific statements in linked documents may lag main.
+The current source includes the incremental facts store, query engine, stdio MCP, dependency-dimension planner, bounded reference proof checks, facts parity comparison, PR evidence snapshots and local web/AQL preview. Compiler-native Rust producer fixtures exist; Java producer work and differential fixtures are tracked separately. This README does not certify any producer's current exact-head execution or Tier 1 parity. The dependency-dimension planner and restricted proof checker are host reference components, not live linked-package invalidation or a general SSA proof system. Source-bound parity and the scoped LLVM declaration pilot are tracked in [#16](https://github.com/atto-lang/atto-index.rs/pull/16) and [#15](https://github.com/atto-lang/atto-index.rs/pull/15). See the acceptance criteria and roadmap for open work; older branch-specific statements in linked documents may lag main.
 
 ### MCP trust boundary
 
@@ -136,7 +150,7 @@ export ATTO_WEB_TOKEN="$(openssl rand -hex 32)"
 atto-index serve --db .atto/index/static.sqlite --port 7402
 ```
 
-Open http://127.0.0.1:7402/ and supply the token to the local console. Add `--attach runtime=.atto/index/runtime.sqlite` to query coverage. The server binds IPv4 loopback only, validates Host/Origin and bearer token for query requests, and accepts bounded typed read-only AQL preview queries. It is not an HTTP MCP endpoint; keep the token private and do not expose the server remotely. Socket/authentication tests exist in source; their presence is not evidence of current-head execution.
+Open http://127.0.0.1:7402/ and supply the token to the local console. Add `--attach runtime=.atto/index/runtime.sqlite` to query coverage. The server binds IPv4 loopback only, validates Host/Origin and bearer token for query requests, and accepts bounded typed read-only AQL preview queries. It is not an HTTP MCP endpoint; keep the token private and do not expose the server remotely. Socket/authentication tests exist in source; their presence is not evidence of current-head execution. The cooperative SQLite execution-budget work in [#13](https://github.com/atto-lang/atto-index.rs/pull/13) is a draft, not a guarantee of the main implementation.
 
 ## Release-blocking acceptance
 
@@ -148,7 +162,7 @@ Remaining priorities:
 - Emit independently validated interface/implementation/analysis fingerprints and versioned SSA def-use identities, including ownership, actor and error edges.
 - Extend real compiler-native producers across Tier 1 backends, run differential fixtures on exact commits, and verify index-on/off guest artifact independence.
 - Check proof certificates independently. Structural paths, reference dominance checks and restricted contradiction models are not general feasibility proofs; unknown must remain explicit.
-- Execute exact-head tests, crash-recovery tests and real MCP interoperability tests. A zero-step/no-runner job is NOT_EXECUTED.
+- Execute exact-head tests, crash-recovery tests and real MCP interoperability tests. A queued or zero-step/no-runner job is NOT_EXECUTED. At the time of this audit, the CI transport-equivalence step referred to `tools/test_web_db.py`, absent from the audited main tree; check the [current workflow](.github/workflows/ci.yml) and [actual runs](https://github.com/atto-lang/atto-index.rs/actions) before claiming a pass.
 
 The host index is designed to add no guest GC, runtime linkage or JIT dependency and preserve full AOT compilation. This is a release acceptance requirement, not a claim of verified parity on every target. Keep static, observed, possible, proven and unknown evidence distinct.
 
