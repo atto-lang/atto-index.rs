@@ -7,10 +7,21 @@ fn fixture(name:&str,source:&str)->PreparedUnit{
 }
 fn manifest(s:&Store)->Manifest{
     let mut st=s.conn.prepare("SELECT key FROM functions").unwrap();
-    st.query_map([],|r|r.get::<_,String>(0)).unwrap().map(|r|{
+    let mut result=st.query_map([],|r|r.get::<_,String>(0)).unwrap().map(|r|{
         let id=r.unwrap();let f=Fingerprints::new(id.as_bytes(),b"body",b"analysis");
         (id,Entry{fingerprints:f,dependencies:BTreeSet::new()})
-    }).collect::<Manifest>()
+    }).collect::<Manifest>();
+    add_known_calls(s,&mut result);
+    result
+}
+fn add_known_calls(s:&Store,m:&mut Manifest){
+    let mut st=s.conn.prepare("SELECT DISTINCT c.fn,c.callee FROM calls c JOIN functions f ON f.key=c.callee WHERE c.call_kind='call' AND c.certainty='EXACT'").unwrap();
+    let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).unwrap();
+    for row in rows{
+        let (owner,target)=row.unwrap();
+        let consumed=m[&target].fingerprints.interface.clone();
+        m.get_mut(&owner).unwrap().dependencies.insert(Dependency{target,dimension:Dimension::Interface,consumed});
+    }
 }
 #[test]
 fn persistent_manifest_freshness_and_no_rewrites(){
@@ -35,6 +46,7 @@ fn persistent_manifest_freshness_and_no_rewrites(){
     // The pay_v2 fixture may change inventory; preserve only valid edges.
     let keys:BTreeSet<_>=next.keys().cloned().collect();
     for e in next.values_mut(){e.dependencies.retain(|d|keys.contains(&d.target));}
+    add_known_calls(&s,&mut next);
     assert!(publish(&mut s,1,&cfg,&next,&keys).is_err());
     assert!(publish(&mut s,2,&cfg,&next,&BTreeSet::new()).is_err());
     s.conn.execute_batch("DROP TRIGGER forbid_update; DROP TRIGGER forbid_delete;").unwrap();
@@ -51,4 +63,25 @@ fn rejects_missing_and_stale_dependency_and_wrong_configuration(){
     m.get_mut(&id).unwrap().dependencies.insert(Dependency{target:"src/missing.atto::fn/0".into(),dimension:Dimension::Interface,consumed:"0".repeat(64)});
     assert!(publish(&mut s,1,&cfg,&m,&all).is_err());
     assert!(current(&s).unwrap().is_none());
+}
+
+#[test]
+fn exact_direct_call_cannot_be_omitted_from_manifest(){
+    let mut s=Store::open_memory().unwrap();
+    apply_refresh_with_identity(&mut s,0,&[fixture("pay.jsonl","pay.atto")],&[],Some("config")).unwrap();
+    let m=manifest(&s);
+    let cfg=hex_sha256(b"config");
+    let all=m.keys().cloned().collect();
+    let (owner,dep)=m.iter().find_map(|(owner,e)|e.dependencies.iter().next().map(|d|(owner.clone(),d.clone()))).expect("fixture has exact direct call");
+    let mut missing=m.clone();
+    missing.get_mut(&owner).unwrap().dependencies.remove(&dep);
+    assert!(publish(&mut s,1,&cfg,&missing,&all).is_err());
+    assert!(current(&s).unwrap().is_none());
+    publish(&mut s,1,&cfg,&m,&all).unwrap();
+    assert_eq!(current(&s).unwrap().unwrap().manifest,m);
+    // Simulate a malformed previously persisted manifest. Readers must
+    // detect the omitted edge too, not just trust the generation number.
+    s.conn.execute("DELETE FROM dep_consumed_v1 WHERE owner=?1 AND target=?2 AND dimension='interface'",
+        rusqlite::params![owner,dep.target]).unwrap();
+    assert!(current(&s).is_err());
 }
