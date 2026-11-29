@@ -258,7 +258,7 @@ impl<'a> Index<'a> {
     }
 
     /// Deepest guard governing `unit:line`.
-    fn guard_at(&self, unit: &str, line: i64) -> Result<Option<String>> {
+    pub(crate) fn guard_at(&self, unit: &str, line: i64) -> Result<Option<String>> {
         let mut best: Option<(usize, String)> = None;
         for table in ["sites", "refs", "calls", "flows", "field_refs"] {
             let sql = format!("SELECT DISTINCT t.guard FROM {table} t JOIN units u ON u.id=t.unit_id WHERE u.path=?1 AND t.line=?2 AND t.guard IS NOT NULL");
@@ -278,7 +278,7 @@ impl<'a> Index<'a> {
     }
 
     /// Guards from outermost to innermost.
-    fn guard_chain(&self, key: &str) -> Result<Vec<Row>> {
+    pub(crate) fn guard_chain(&self, key: &str) -> Result<Vec<Row>> {
         let mut chain = Vec::new();
         let mut cur = Some(key.to_string());
         let mut seen = BTreeSet::new();
@@ -369,7 +369,7 @@ impl<'a> Index<'a> {
             .collect())
     }
 
-    fn line_text(&self, unit: &str, line: i64) -> Result<String> {
+    pub(crate) fn line_text(&self, unit: &str, line: i64) -> Result<String> {
         Ok(self
             .source_lines(unit, line, line)?
             .first()

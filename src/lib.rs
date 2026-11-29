@@ -17,6 +17,7 @@ pub mod facts;
 pub mod ingest;
 pub mod mcp;
 pub mod parity;
+pub mod observed;
 pub mod pr;
 pub mod local_aql;
 pub mod web_queries;
