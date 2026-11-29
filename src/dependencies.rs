@@ -74,6 +74,81 @@ pub fn verify_transition(old:&Manifest,new:&Manifest,reanalyzed:&BTreeSet<String
     }
     Ok(dirty)
 }
+/// One incremental planning round over previously validated compiler facts.
+/// A replacement supplies all three freshly computed summary fingerprints;
+/// None denotes deletion. Callers must supply all edited/new/deleted roots,
+/// including synthetic lookup units whose results changed.
+///
+/// Only consumers of a changed dimension are scheduled. Recompute those
+/// consumers and repeat if their summaries change; do not assume transitive
+/// summaries stay unchanged. This is not a whole-program completeness proof.
+pub fn round_frontier(
+    old: &Manifest,
+    replacements: &BTreeMap<String, Option<Fingerprints>>,
+) -> Result<BTreeSet<String>> {
+    validate(old)?;
+    for (id, fingerprints) in replacements {
+        if id.is_empty() || id.contains('\0') {
+            return Err("invalid replacement identity".into());
+        }
+        if let Some(f) = fingerprints {
+            if !hex(&f.interface) || !hex(&f.implementation) || !hex(&f.analysis) {
+                return Err("invalid replacement fingerprint".into());
+            }
+        } else if !old.contains_key(id) {
+            return Err(format!("cannot delete unknown declaration: {id}"));
+        }
+    }
+    let mut pending = BTreeSet::new();
+    for (owner, entry) in old {
+        if replacements.contains_key(owner) {
+            // This owner was already reanalyzed or is being removed.
+            continue;
+        }
+        for dependency in &entry.dependencies {
+            if let Some(replacement) = replacements.get(&dependency.target) {
+                let changed = match replacement {
+                    Some(f) => f.get(dependency.dimension) != dependency.consumed,
+                    None => true,
+                };
+                if changed {
+                    pending.insert(owner.clone());
+                    break;
+                }
+            }
+        }
+    }
+    Ok(pending)
+}
+
+/// Audit a completed dimension-aware refresh against both manifests.
+/// Unchanged consumers may be reused only when their previously recorded
+/// dependency fingerprints still match the final manifest. A changed entry
+/// (including a changed dependency set) needs an actual analysis receipt.
+/// This validates the declared contract, not the truth/completeness of the
+/// producer's summaries or whether an asserted reanalysis really ran.
+pub fn verify_dimension_transition(
+    old: &Manifest,
+    new: &Manifest,
+    reanalyzed: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    validate(old)?;
+    validate(new)?;
+    let changed: BTreeSet<String> = old
+        .keys()
+        .chain(new.keys())
+        .filter(|id| old.get(*id) != new.get(*id))
+        .cloned()
+        .collect();
+    if let Some(id) = changed
+        .iter()
+        .find(|id| new.contains_key(*id) && !reanalyzed.contains(*id))
+    {
+        return Err(format!("changed declaration not reanalyzed: {id}"));
+    }
+    Ok(changed)
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
