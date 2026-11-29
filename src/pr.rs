@@ -372,7 +372,7 @@ fn summarize(unit: &Unit, source: &str) -> BTreeMap<String, FnSummary> {
         }
     }
     for (id, mut recs) in by {
-        // Facts carry no literal values, so the function's whitespace-normalized
+        // Facts carry no literal values, so the function's raw approximate
         // source span is part of its fingerprint (`return 10` -> `return 20`).
         if let Some((a, b)) = spans.get(&id) {
             if *a > 0 && *b >= *a {
@@ -380,14 +380,14 @@ fn summarize(unit: &Unit, source: &str) -> BTreeMap<String, FnSummary> {
                     .iter()
                     .skip(a - 1)
                     .take(b - a + 2)
-                    .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .map(|l| (*l).to_owned())
                     .collect();
                 recs.push(format!("source:{}", body.join("\n")));
             }
         }
         recs.sort();
         if let Some(s) = out.get_mut(&id) {
-            s.fingerprint = hex(recs.join("\n").as_bytes());
+            s.fingerprint = hex(json!(recs).to_string().as_bytes());
         }
     }
     out
@@ -477,6 +477,81 @@ fn keys(v: &Value, field: &str) -> BTreeSet<String> {
         .collect()
 }
 
+// Facts-v1 lacks exact body spans and full dependency inventories; seed all
+// declared functions in edited units, including units removed from either side.
+fn unit_seeds(old: &Side, new: &Side) -> BTreeSet<String> {
+    let mut roots = BTreeSet::new();
+    for path in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
+        let a = old.get(path);
+        let b = new.get(path);
+        if a.map(|x| &x.0) == b.map(|x| &x.0) { continue; }
+        for (_, functions, _) in a.into_iter().chain(b.into_iter()) {
+            for key in functions.keys() {
+                roots.insert(format!("{path}::{key}"));
+            }
+        }
+    }
+    roots
+}
+
+fn reverse_closure(roots: &BTreeSet<String>,
+    reverse: &BTreeMap<String, BTreeSet<String>>, limit: usize) -> Result<BTreeSet<String>> {
+    if roots.len() > limit { return Err("PR impact root budget exceeded".into()); }
+    let mut seen = roots.clone();
+    let mut pending: std::collections::VecDeque<_> = roots.iter().cloned().collect();
+    while let Some(target) = pending.pop_front() {
+        if let Some(callers) = reverse.get(&target) {
+            for caller in callers {
+                if seen.insert(caller.clone()) {
+                    if seen.len() > limit { return Err("PR impact node budget exceeded".into()); }
+                    pending.push_back(caller.clone());
+                }
+            }
+        }
+    }
+    Ok(seen)
+}
+
+fn conservative_impact(ancestor: &Side, base: &Side, head: &Side) -> Result<Value> {
+    let mut roots = unit_seeds(ancestor, base);
+    roots.extend(unit_seeds(ancestor, head));
+    let mut reverse: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut incomplete_units = BTreeSet::new();
+    let mut unresolved_edges = 0usize;
+    let mut edge_count = 0usize;
+    for side in [ancestor, base, head] {
+        for (path, (_, functions, facts)) in side {
+            if facts.unit.outcome != "accepted" || functions.is_empty() ||
+                functions.values().any(|f| f.coverage != "full") {
+                incomplete_units.insert(path.clone());
+            }
+            for record in &facts.unit.records {
+                if record["kind"] != "call" { continue; }
+                if record["certainty"] != "EXACT" {
+                    unresolved_edges += 1;
+                    incomplete_units.insert(path.clone());
+                }
+                let caller = record["fn"].as_str().ok_or("missing call owner")?;
+                let callee = record["callee"].as_str().ok_or("missing callee")?;
+                if callee.starts_with("builtin:") { continue; }
+                let target = if callee.contains("::") { callee.to_owned() }
+                    else { format!("{path}::{callee}") };
+                if !functions.contains_key(caller) { return Err("undeclared call owner".into()); }
+                if !functions.contains_key(callee) { incomplete_units.insert(path.clone()); }
+                if reverse.entry(target).or_default().insert(format!("{path}::{caller}")) {
+                    edge_count += 1;
+                    if edge_count > 200_000 { return Err("PR impact edge budget exceeded".into()); }
+                }
+            }
+        }
+    }
+    let affected = reverse_closure(&roots, &reverse, 100_000)?;
+    Ok(json!({"seed_functions":roots,"affected_functions":affected,
+        "incomplete_units":incomplete_units,"non_exact_call_records":unresolved_edges,
+        "scope":"reverse reachability over declared ancestor/base/head calls; conservative changed-unit seeds",
+        "test_selection":"unknown_full_suite_required","complete":false,"merge_eligible":false}))
+}
+
 fn calls_added(v: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for m in v["modified"]
@@ -547,6 +622,7 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
         }
         let head_changes = diff(&s_mb, &s_head);
         let base_changes = diff(&s_mb, &s_base);
+        let conservative = conservative_impact(&s_mb, &s_base, &s_head)?;
 
         // Impact: transitive callers in the head tree of everything the PR modified.
         let mut store = crate::store::Store::open_memory()?;
@@ -555,9 +631,9 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
         }
         let ix = crate::query::Index::new(&store.conn);
         let mut impact = Vec::new();
-        for k in keys(&head_changes, "modified") {
+        for k in ["added", "modified"].iter().flat_map(|field| keys(&head_changes, field)).collect::<BTreeSet<_>>() {
             if let Ok(t) = ix.call_tree(&k, true, opts.impact_depth, 100) {
-                impact.push(json!({"fn": k, "callers": t["edges"]}));
+                impact.push(json!({"fn": k, "callers": t["edges"], "truncated":t["truncated"], "partial_coverage":t["partial_coverage"]}));
             }
         }
 
@@ -601,8 +677,8 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
         let mut semantic = Vec::new();
         for k in hc.intersection(&bc) {
             let identical = s_head_fp(&s_head, k) == s_head_fp(&s_base, k);
-            semantic.push(json!({"kind": "both_sides_changed", "fn": k, "identical_result": identical,
-                "why": if identical { "both sides made the same change" } else { "the function changed on both sides; a textual merge can silently drop or combine logic" }}));
+            semantic.push(json!({"kind": "both_sides_changed", "fn": k, "same_declared_fingerprint": identical,
+                "requires_review":true,"why": "both sides changed the function; declared fingerprint equality is not semantic equivalence"}));
         }
         let gone = |c: &Value| -> BTreeSet<String> {
             let mut s = keys(c, "removed");
@@ -675,6 +751,8 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
             "base": {"ref": opts.base, "commit": base}, "head": {"ref": opts.head, "commit": head}, "merge_base": mb,
             "compiler_version": identity.compiler_version, "compiler_binary_sha256": binary, "summary": summary,
             "head_changes": head_changes, "base_changes": base_changes, "impact": impact,
+            "conservative_impact":conservative,"merge_eligible":false,
+            "function_diff_scope":"declared facts and approximate raw source spans; unchanged hints do not establish semantic equivalence",
             "textual_conflicts": textual, "semantic_conflicts": semantic,
             "rejected_head_units": rejected, "coverage": coverage,
             "freshness": "facts were compiled from the exact git blobs of these three commits (cache validated against source and compiler identity)",
@@ -793,5 +871,29 @@ mod cache_tests {
         assert!(validate_facts(text, source, "src/other.atto", &identity).is_err());
         identity.compiler_version.push_str("-different");
         assert!(validate_facts(text, source, "src/pay.atto", &identity).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod conservative_impact_tests {
+    use super::*;
+    #[test]
+    fn raw_literal_whitespace_changes_fingerprint() {
+        let unit=crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        let a=summarize(&unit,"fnc f() { return \"a b\"; }");
+        let b=summarize(&unit,"fnc f() { return \"a  b\"; }");
+        assert!(a.iter().any(|(k,v)|b.get(k).is_some_and(|w|v.fingerprint!=w.fingerprint)));
+    }
+    #[test]
+    fn removed_edges_and_cycles_remain_relevant() {
+        let roots=BTreeSet::from(["deleted".to_string()]);
+        let reverse=BTreeMap::from([
+            ("deleted".into(),BTreeSet::from(["caller".into()])),
+            ("caller".into(),BTreeSet::from(["top".into()])),
+            ("top".into(),BTreeSet::from(["caller".into()]))
+        ]);
+        assert_eq!(reverse_closure(&roots,&reverse,3).unwrap(),BTreeSet::from(["deleted".into(),"caller".into(),"top".into()]));
+        assert!(reverse_closure(&roots,&reverse,2).is_err());
     }
 }
