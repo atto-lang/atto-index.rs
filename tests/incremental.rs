@@ -130,3 +130,41 @@ fn delta(base:i64,units:Vec<Unit>,deleted:Vec<&str>)->Delta {
     assert_eq!(f.snapshot.generation,1); assert!(f.truncated); assert_eq!(f.nodes.len(),1);
     assert!(!i.find_snapshot("same",2).unwrap().truncated);
 }
+
+#[test] fn local_mcp_stdio_process_handshake_and_queries() {
+    use std::io::Write;
+    use std::process::{Command,Stdio};
+    use serde_json::{json,Value};
+    let t=Temp::new(); let mut i=Index::initialize(&t.db(),"test").unwrap();
+    i.apply(&delta(0,vec![unit("callee","v1"),dependent("v1")],vec![])).unwrap();
+    let mut child=Command::new(env!("CARGO_BIN_EXE_atto-index"))
+        .arg("mcp").arg(t.db()).stdin(Stdio::piped()).stdout(Stdio::piped())
+        .stderr(Stdio::piped()).spawn().unwrap();
+    let requests=[
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"index_related","arguments":{"root":"callee","kind":"CALLS","reverse":true}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"index_find","arguments":{"name":"callee","limit":0}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"apply","arguments":{}}}),
+    ];
+    {
+        let mut input=child.stdin.take().unwrap();
+        for req in requests {writeln!(input,"{}",req).unwrap();}
+        writeln!(input,"not-json").unwrap();
+    }
+    let output=child.wait_with_output().unwrap();
+    assert!(output.status.success(),"{:?}",output.stderr);
+    let responses:Vec<Value>=String::from_utf8(output.stdout).unwrap().lines()
+        .map(|line|serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(responses.len(),6);
+    assert_eq!(responses[0]["result"]["protocolVersion"],"2025-03-26");
+    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(),5);
+    let payload:Value=serde_json::from_str(responses[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["snapshot"]["generation"],1);
+    assert_eq!(payload["edges"][0]["source"],"caller");
+    assert_eq!(responses[3]["result"]["isError"],true);
+    assert_eq!(responses[4]["result"]["isError"],true);
+    assert_eq!(responses[5]["error"]["code"],-32700);
+    assert_eq!(i.status().unwrap().generation,1);
+}
