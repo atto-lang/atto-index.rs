@@ -208,6 +208,25 @@ impl Index {
                 tx.execute("INSERT INTO edges VALUES(?1,?2,?3,?4,?5,?6)", params![unit.id,e.source,e.target,e.kind,e.certainty,e.evidence])?;
             }
         }
+        // Every cross-unit edge requires a dependency on the owner of each
+        // external endpoint. Check changed edge owners and incoming edges to
+        // changed nodes (including node IDs that moved between units).
+        for id in &touched {
+            let missing: Option<String> = tx.query_row(
+                "WITH incident AS (
+                    SELECT owner,source,target FROM edges WHERE owner=?1
+                    UNION SELECT e.owner,e.source,e.target FROM nodes n JOIN edges e ON e.source=n.id WHERE n.owner=?1
+                    UNION SELECT e.owner,e.source,e.target FROM nodes n JOIN edges e ON e.target=n.id WHERE n.owner=?1
+                 ), endpoints AS (
+                    SELECT i.owner AS owner,n.owner AS target FROM incident i JOIN nodes n ON i.source=n.id
+                    UNION SELECT i.owner,n.owner FROM incident i JOIN nodes n ON i.target=n.id
+                 )
+                 SELECT e.owner FROM endpoints e WHERE e.owner<>e.target
+                 AND NOT EXISTS (SELECT 1 FROM dependencies d WHERE d.owner=e.owner AND d.target=e.target)
+                 LIMIT 1",
+                [*id], |r|r.get(0)).optional()?;
+            if let Some(owner)=missing { return Err(invalid(format!("cross-unit edge lacks dependency: {owner}"))); }
+        }
         // Check only dependency rows incident to changed units. The previous
         // committed generation already satisfied the global invariant.
         for id in touched {
