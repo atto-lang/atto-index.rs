@@ -368,3 +368,25 @@ fn equal_scalar_streams_with_invalid_call_or_flow_endpoints_are_diagnostic_only(
         assert_eq!(report["source_bound_profile_match"], false, "{mutation}");
     }
 }
+
+#[test]
+fn argument_flow_multiplicity_must_match_call_inventory() {
+    use atto_index::parity::compare_source_bound;
+    use serde_json::Value;
+    let source = read("reassign.atto");
+    let left = read("reassign.rs.jsonl");
+    let right = read("reassign.java.jsonl");
+    assert_eq!(compare_source_bound(&left,&right,source.as_bytes()).unwrap()["source_bound_profile_match"],true);
+    for duplicate in [false,true] {
+        let mutate = |text: &str| {
+            let mut rows: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            let i = rows.iter().position(|v| v["kind"]=="flow" && v["rel"]=="PASSED_AS" && v["fn"]=="loop3/1").unwrap();
+            if duplicate { let extra=rows[i].clone(); rows.insert(i,extra); }
+            else { rows.remove(i); }
+            rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")
+        };
+        let report=compare_source_bound(&mutate(&left),&mutate(&right),source.as_bytes()).unwrap();
+        assert_eq!(report["equal"],true);
+        assert_eq!(report["source_bound_profile_match"],false);
+    }
+}
