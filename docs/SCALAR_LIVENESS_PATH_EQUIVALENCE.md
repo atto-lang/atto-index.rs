@@ -1,0 +1,5 @@
+# Scalar liveness path equivalence
+
+Run `node formal/scalar_liveness_path_equivalence.mjs`. For a normal-flow graph, a slot is live before a point exactly when some path encounters a read before a definition kills the old value; live after means such a witness begins at a successor. The finite reference test compares that path search to a least-fixed-point solver starting from the empty solution.
+
+Enumerates every directed three-point graph with at most two outgoing successors per point (343 graphs, including unreachable points and cycles), every assignment of read and kill bits for one slot (21,952 configurations, 92,288 boolean comparisons, 19,712 unreachable point cases). Omitting the read seed, ignoring kills, and including unreachable points are detected. Independent slot transfer equations are separable; this finite test does not prove arbitrary graphs, source/IR refinement, loan liveness, resource conservation, exceptional control flow or implementation equivalence. Rust #909 separately checks actual checked graphs against path witnesses.
