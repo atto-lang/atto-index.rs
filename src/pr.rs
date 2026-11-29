@@ -204,7 +204,7 @@ fn atto_blobs(repo: &Path, commit: &str) -> Result<BTreeMap<String, String>> {
             if parts[1] != "blob" || !matches!(parts[0], "100644" | "100755") {
                 return Err(format!("{path}: unsupported source tree entry"));
             }
-            if !valid_oid(parts[2]) || m.insert(path.to_string(), parts[2].to_string()).is_some() {
+            if m.len() >= UNIT_LIMIT || !valid_oid(parts[2]) || m.insert(path.to_string(), parts[2].to_string()).is_some() {
                 return Err("invalid or duplicate Git blob identity".into());
             }
         }
@@ -212,9 +212,35 @@ fn atto_blobs(repo: &Path, commit: &str) -> Result<BTreeMap<String, String>> {
     Ok(m)
 }
 
+const SOURCE_LIMIT: usize = 16 * 1024 * 1024;
+const FACTS_LIMIT: usize = 64 * 1024 * 1024;
+const SIDE_BYTES_LIMIT: usize = 256 * 1024 * 1024;
+const UNIT_LIMIT: usize = 10_000;
+
+fn checked_budget(used: usize, next: usize, limit: usize) -> Result<usize> {
+    used.checked_add(next).filter(|n| *n <= limit)
+        .ok_or_else(|| "PR input byte budget exceeded".into())
+}
+
+fn read_pr_facts(path: &Path) -> Result<String> {
+    use std::io::Read;
+    if !std::fs::symlink_metadata(path).map_err(err)?.file_type().is_file() {
+        return Err("expected regular non-symlink facts file".into());
+    }
+    let file = std::fs::File::open(path).map_err(err)?;
+    if !file.metadata().map_err(err)?.is_file() {
+        return Err("expected regular facts file".into());
+    }
+    let mut data = Vec::new();
+    file.take((FACTS_LIMIT + 1) as u64).read_to_end(&mut data).map_err(err)?;
+    checked_budget(0, data.len(), FACTS_LIMIT)?;
+    String::from_utf8(data).map_err(err)
+}
+
 struct Facts {
     unit: Unit,
     source: String,
+    fact_bytes: usize,
 }
 
 fn facts_for(
@@ -228,6 +254,9 @@ fn facts_for(
 ) -> Result<Facts> {
     // Read and verify the source even on cache hits. A blob-keyed filename
     // alone is not evidence that its contents belong to this compiler input.
+    let size: usize = git_ok(&opts.repo, &["cat-file", "-s", blob])?
+        .trim().parse().map_err(err)?;
+    checked_budget(0, size, SOURCE_LIMIT)?;
     let o = git_command(&opts.repo)
         .args(["cat-file", "blob", blob])
         .output()
@@ -235,13 +264,16 @@ fn facts_for(
     if !o.status.success() {
         return Err(format!("cannot read blob {blob} ({path})"));
     }
+    if o.stdout.len() != size || o.stdout.starts_with(b"version https://git-lfs.github.com/spec/v1\n") {
+        return Err("source blob size mismatch or unresolved LFS pointer".into());
+    }
     let source = String::from_utf8(o.stdout).map_err(err)?;
     let key = cache_key(blob, path, identity, binary);
     let cached = opts.cache.join(format!("{key}.jsonl"));
     if cached.exists() {
-        let text = std::fs::read_to_string(&cached).map_err(err)?;
+        let text = read_pr_facts(&cached)?;
         let unit = validate_facts(&text, &source, path, identity)?;
-        return Ok(Facts { unit, source });
+        return Ok(Facts { unit, source, fact_bytes: text.len() });
     }
 
     let dir = scratch.join(&key);
@@ -265,7 +297,7 @@ fn facts_for(
             String::from_utf8_lossy(&r.stderr).trim()
         ));
     }
-    let text = std::fs::read_to_string(&out).map_err(err)?;
+    let text = read_pr_facts(&out)?;
     let unit = validate_facts(&text, &source, path, identity)?;
     let expected = if unit.outcome == "accepted" { 0 } else { 1 };
     if r.status.code() != Some(expected) {
@@ -298,7 +330,7 @@ fn facts_for(
         let _ = std::fs::remove_file(&tmp);
     }
     published?;
-    Ok(Facts { unit, source })
+    Ok(Facts { unit, source, fact_bytes: text.len() })
 }
 
 /// Git uses exit 1 for conflicts and for some errors. A conflict is only
@@ -423,8 +455,11 @@ fn side(
     scratch: &Path,
 ) -> Result<Side> {
     let mut s = Side::new();
+    let mut bytes = 0usize;
     for (path, blob) in atto_blobs(&opts.repo, commit)? {
         let f = facts_for(opts, compiler, identity, binary, &path, &blob, scratch)?;
+        bytes = checked_budget(bytes, f.source.len(), SIDE_BYTES_LIMIT)?;
+        bytes = checked_budget(bytes, f.fact_bytes, SIDE_BYTES_LIMIT)?;
         s.insert(path, (blob, summarize(&f.unit, &f.source), f));
     }
     Ok(s)
@@ -909,6 +944,15 @@ mod cache_tests {
         assert!(unique_merge_base("", 40).is_err());
         assert!(unique_merge_base(&"A".repeat(40), 40).is_err());
         assert!(unique_merge_base(&"a".repeat(64), 40).is_err());
+    }
+
+    #[test]
+    fn checked_input_budget_boundaries() {
+        assert_eq!(checked_budget(2, 3, 5).unwrap(), 5);
+        assert!(checked_budget(2, 4, 5).is_err());
+        assert!(checked_budget(usize::MAX, 1, usize::MAX).is_err());
+        assert!(checked_budget(0, SOURCE_LIMIT+1, SOURCE_LIMIT).is_err());
+        assert!(checked_budget(0, FACTS_LIMIT+1, FACTS_LIMIT).is_err());
     }
 
     #[test]
