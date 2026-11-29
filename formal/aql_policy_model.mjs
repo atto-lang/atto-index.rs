@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 function check(source) {
   const expected = {
     Coverage: {list_coverage_maps:{after:"Cursor?",limit:"Limit?"},coverage_summary:{map_id:"Digest!"},find_uncovered_sites:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"},find_tests_covering:{map_id:"Digest!",semantic_id:"Text!",after:"Cursor?",limit:"Limit?"}},
-    Index:{atto_index_resolve:{target:"Text!",limit:"Limit?"},atto_index_references:{target:"Text!",limit:"Limit?"},atto_index_callers:{target:"Text!",depth:"Depth?",limit:"Limit?"},atto_index_callees:{target:"Text!",depth:"Depth?",limit:"Limit?"},atto_index_coverage_maps:{after:"Cursor?",limit:"Limit?"},atto_index_coverage_gaps:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"}}
+    Index:{atto_index_resolve:{target:"Text!",limit:"Limit?"},atto_index_references:{target:"Text!",limit:"Limit?"},atto_index_callers:{target:"Text!",depth:"Depth?",limit:"Limit?"},atto_index_callees:{target:"Text!",depth:"Depth?",limit:"Limit?"},atto_index_coverage_maps:{after:"Cursor?",limit:"Limit?"},atto_index_coverage_gaps:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"},atto_index_coverage_links:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"}}
   };
   const extracted={Coverage:{},Index:{}};
   for(const m of source.matchAll(/\(Service::(Coverage|Index), (.*?)\) => &\[(.*?)\],/g)){

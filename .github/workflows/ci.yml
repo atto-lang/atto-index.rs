@@ -9,6 +9,8 @@ jobs:
       - name: Web boundary model and browser asset
         run: |
           python3 formal/web_policy_model.py
+          node formal/aql_policy_model.mjs
+          node formal/coverage_link_model.mjs
           node tests/web_browser.test.js
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence

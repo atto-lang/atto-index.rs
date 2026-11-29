@@ -61,6 +61,19 @@ fn exact_manifest_and_assertion_gap_queries() {
             [&map],
         )
         .unwrap();
+    // Separate map: inspect every site, even a successfully observed site.
+    let audit_map = "b".repeat(64);
+    runtime.execute("INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux','tree',4)",params![audit_map,payload]).unwrap();
+    for (ordinal,key,kind,file) in [
+        (0,"src/pay.atto::calculate_tax/1/site/0","region","src/pay.atto"),
+        (1,"src/pay.atto::calculate_tax/1@1:5#region","region","src/pay.atto"),
+        (2,"src/pay.atto::calculate_tax/1","function","other.atto"),
+        (3,"src/pay.atto::process/1","region","src/pay.atto"),
+    ] {
+        runtime.execute("INSERT INTO cov_sites VALUES (?1,?2,?3,?4,'f',?5,1,5)",params![audit_map,ordinal,key,kind,file]).unwrap();
+    }
+    runtime.execute("INSERT INTO cov_runs VALUES ('audit-run',?1,'test',1,1,'0','fp')",[&audit_map]).unwrap();
+    runtime.execute("INSERT INTO cov_hits VALUES ('audit-run',?1,0,1)",[&audit_map]).unwrap();
     drop(runtime);
     drop(store);
     let store = Store::open_readonly(&static_path).unwrap();
@@ -98,6 +111,25 @@ fn exact_manifest_and_assertion_gap_queries() {
         coverage::maps(&store, "", 100).unwrap()["maps"][0]["matches_manifest"],
         true
     );
+    let first=coverage::links(&store,&audit_map,-1,2).unwrap();
+    assert_eq!(first["truncated"],true);
+    assert_eq!(first["next_after"],1);
+    assert_eq!(first["links"][0]["mapping"],"matched");
+    assert_eq!(first["links"][0]["covered"],true);
+    assert_eq!(first["links"][1]["mapping"],"unmapped");
+    assert_eq!(first["links"][1]["mapping_reason"],"no_exact_key_in_declared_unit");
+    let second=coverage::links(&store,&audit_map,1,2).unwrap();
+    assert_eq!(second["truncated"],false);
+    assert_eq!(second["links"][0]["mapping"],"unmapped");
+    assert_eq!(second["links"][1]["mapping_reason"],"incompatible_static_kind");
+    let full=coverage::links(&store,&audit_map,-1,30).unwrap();
+    let args=serde_json::json!({"map_id":audit_map,"limit":30});
+    assert_eq!(atto_index::mcp::call_tool(&store,None,"atto_index_coverage_links",&args).unwrap(),full);
+    assert_eq!(atto_index::web_queries::query(&store,&format!("FROM coverage.links WHERE map_id eq \"{audit_map}\" LIMIT 30")).unwrap(),full);
+    assert_eq!(atto_index::mcp::call_tool(&store,None,"execute_aql",&serde_json::json!({"query":format!("call atto_index_coverage_links\nmap_id = \"{audit_map}\"\nlimit = 30")})).unwrap(),full);
+    assert!(coverage::links(&store,&audit_map,-1,0).is_err());
+    assert!(coverage::links(&store,&"c".repeat(64),-1,30).is_err());
+    assert!(store.conn.is_autocommit());
     drop(store);
     let writer = Store::open(&static_path).unwrap();
     writer
@@ -108,6 +140,7 @@ fn exact_manifest_and_assertion_gap_queries() {
     let store = Store::open_readonly(&static_path).unwrap();
     store.attach_readonly("runtime", &runtime_path).unwrap();
     assert!(coverage::gaps(&store, &map, -1, 100).is_err());
+    assert!(coverage::links(&store, &audit_map, -1, 100).is_err());
     drop(store);
     std::fs::remove_dir_all(root).unwrap();
 }
