@@ -94,7 +94,10 @@ pub fn call_tool(
     // Coverage services own their read transaction because they query both
     // static and runtime databases. Starting another transaction here would
     // fail with SQLITE_ERROR before any of those queries can run.
-    if matches!(name, "atto_index_coverage_manifest" | "atto_index_coverage_maps" | "atto_index_coverage_gaps") {
+    if matches!(
+        name,
+        "atto_index_coverage_manifest" | "atto_index_coverage_maps" | "atto_index_coverage_gaps"
+    ) {
         return call_tool_in_snapshot(store, root, name, a);
     }
     store.read_snapshot(|store| call_tool_in_snapshot(store, root, name, a))
