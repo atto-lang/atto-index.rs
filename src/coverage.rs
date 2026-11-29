@@ -839,7 +839,7 @@ fn coverage_slice_read(tx:&Connection,map:&str,run:&str,site:&str,
 pub fn contract_inventory(store:&Store,request:&Value)->Result<Value>{
     use std::collections::{BTreeSet,BTreeMap};
     let obj=request.as_object().ok_or("expected inventory request object")?;
-    if obj.len()!=4||obj.keys().any(|k|!["map_id","snapshot_id","static_manifest_sha256","obligations"].contains(&k.as_str())){
+    if !(4..=5).contains(&obj.len())||obj.keys().any(|k|!["map_id","snapshot_id","static_manifest_sha256","obligations","content_binding"].contains(&k.as_str())){
         return Err("invalid contract inventory fields".into());
     }
     let map=request["map_id"].as_str().ok_or("missing map ID")?;
@@ -864,8 +864,41 @@ pub fn contract_inventory(store:&Store,request:&Value)->Result<Value>{
             return Err("duplicate obligation".into());
         }
     }
+    let content=if let Some(v)=obj.get("content_binding"){
+        let o=v.as_object().ok_or("invalid content binding object")?;
+        if o.len()!=4||o.keys().any(|k|!["source_tree","artifact_sha256","inventory_sha256","tests"].contains(&k.as_str())){
+            return Err("invalid content binding fields".into());
+        }
+        let tree=v["source_tree"].as_str().ok_or("missing source tree")?;
+        let artifact=v["artifact_sha256"].as_str().ok_or("missing artifact digest")?;
+        let inventory=v["inventory_sha256"].as_str().ok_or("missing test inventory digest")?;
+        if !matches!(tree.len(),40|64)||!tree.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))||
+           tree.bytes().all(|b|b==b'0')||!hex64(artifact)||!hex64(inventory){
+            return Err("invalid content binding identity".into());
+        }
+        let tests=v["tests"].as_array().ok_or("missing expected test digests")?;
+        if tests.is_empty()||tests.len()>64{return Err("invalid scoped test digest count".into());}
+        let mut expected=BTreeMap::new();
+        for t in tests{
+            if t.as_object().is_none_or(|o|o.len()!=2||!o.contains_key("test_id")||!o.contains_key("test_sha256")){
+                return Err("invalid expected test digest fields".into());
+            }
+            let id=t["test_id"].as_str().ok_or("missing test identity")?;
+            let h=t["test_sha256"].as_str().ok_or("missing test digest")?;
+            if id.is_empty()||id.len()>512||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b"_.:/-".contains(&b))||
+                !hex64(h)||expected.insert(id,h).is_some(){return Err("invalid or duplicate expected test digest".into());}
+        }
+        let needed:BTreeSet<_>=obligations.iter().map(|(_,t,_)|*t).collect();
+        if expected.keys().copied().collect::<BTreeSet<_>>()!=needed{
+            return Err("scoped test digest inventory does not equal obligation test set".into());
+        }
+        Some((tree,artifact,inventory,expected))
+    }else{None};
     let canonical:Vec<_>=obligations.iter().map(|(site,test,contract)|json!([site,test,contract])).collect();
-    let inventory_sha256=hash(&json!(["atto-contract-inventory-v1",map,expected_snapshot,expected_manifest,canonical]))?;
+    let inventory_sha256=match &content {
+        None=>hash(&json!(["atto-contract-inventory-v1",map,expected_snapshot,expected_manifest,canonical]))?,
+        Some((tree,artifact,inventory,expected))=>hash(&json!(["atto-bound-contract-inventory-v1",map,expected_snapshot,expected_manifest,canonical,tree,artifact,inventory,expected]))?
+    };
     crate::query_budget::run(&store.conn,5000,std::time::Duration::from_secs(3),||{
         let tx=store.conn.unchecked_transaction().map_err(err)?;
         check_runtime(&tx)?;
@@ -875,10 +908,39 @@ pub fn contract_inventory(store:&Store,request:&Value)->Result<Value>{
             "SELECT static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
             [map],|r|r.get(0)).map_err(err)?;
         if binding.as_deref()!=Some(digest.as_str()){return Err("missing or stale runtime manifest binding".into());}
+        if let Some((tree,artifact,_,_))=&content{
+            let (actual_tree,actual_artifact):(String,Option<String>)=tx.query_row(
+                "SELECT source_tree,json_extract(payload,'$.build.artifact_sha256') FROM runtime.cov_maps WHERE map_id=?1",
+                [map],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+            if actual_tree!=*tree||actual_artifact.as_deref()!=Some(*artifact){
+                return Err("bound inventory map tree/artifact mismatch".into());
+            }
+        }
         let mut rows=Vec::new();
         let mut counts:BTreeMap<String,usize>=BTreeMap::new();
         for (site,test,contract) in obligations{
-            let report=contract_evidence_read(&tx,map,site,test,contract)?;
+            let mut report=contract_evidence_read(&tx,map,site,test,contract)?;
+            if let Some((_,artifact,inventory,expected))=&content{
+                let want=*expected.get(test).ok_or("missing scoped test hash")?;
+                let binding={
+                    let mut q=tx.prepare(include_str!("contract_content_binding.sql")).map_err(err)?;
+                    let rows=q.query_map(params![map,test],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?)))
+                        .map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+                    match rows.as_slice(){
+                        []=>"missing_test_receipt",
+                        [(_,a,b,c)] if a.is_none()||b.is_none()||c.is_none()=>"unbound",
+                        [(_,a,b,c)] if a.as_deref()==Some(want)&&b.as_deref()==Some(*inventory)&&c.as_deref()==Some(*artifact)=>"declared_match",
+                        [_]=>"identity_mismatch",
+                        _=>"duplicate_test_receipts"
+                    }
+                };
+                report["content_binding_status"]=json!(binding);
+                report["expected_test_sha256"]=json!(want);
+                if report["declared_assertion_match"]==true && binding!="declared_match"{
+                    report["status"]=json!(if binding=="unbound"{"unbound_receipt"}else{"content_binding_mismatch"});
+                    report["declared_assertion_match"]=json!(false);
+                }
+            }
             let status=report["status"].as_str().ok_or("missing obligation status")?;
             *counts.entry(status.to_owned()).or_default()+=1;
             rows.push(report);
@@ -889,7 +951,8 @@ pub fn contract_inventory(store:&Store,request:&Value)->Result<Value>{
             "obligation_count":rows.len(),"matched_count":matched,"unmatched_count":rows.len()-matched,
             "status_counts":counts,"obligations":rows,"all_declared_obligations_match":matched==entries.len(),
             "can_skip_tests":false,"merge_eligible":false,
-            "scope":"caller-declared inventory only; no independent obligation completeness, content binding, execution authenticity or reachability proof"});
+            "content_binding_required":content.is_some(),
+            "scope":"caller-declared scoped obligations only; optional content binding is a structural declaration match, not whole-inventory qualification, independent completeness, execution authenticity or reachability proof"});
         if serde_json::to_vec(&report).map_err(err)?.len()>262144{return Err("contract inventory output budget exceeded".into());}
         tx.commit().map_err(err)?;
         Ok(report)
