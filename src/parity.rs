@@ -278,7 +278,7 @@ fn closed_scalar_edges(unit: &crate::facts::Unit) -> bool {
         }
     }
     let mut returns = BTreeSet::new();
-    let mut arguments = BTreeSet::new();
+    let mut arguments = BTreeMap::new();
     for v in unit.records.iter().filter(|v| v["kind"] == "call") {
         let owner = v["fn"].as_str().unwrap();
         let callee = v["callee"].as_str().unwrap();
@@ -299,7 +299,7 @@ fn closed_scalar_edges(unit: &crate::facts::Unit) -> bool {
             for r in reads {
                 let src = r.as_str().unwrap();
                 if !unique.insert(src) { return false; }
-                arguments.insert((owner, guard, format!("{callee}#param{i}"), src, direct));
+                *arguments.entry((owner, guard, format!("{callee}#param{i}"), src, direct)).or_insert(0usize) += 1;
             }
         }
     }
@@ -313,13 +313,21 @@ fn closed_scalar_edges(unit: &crate::facts::Unit) -> bool {
         let valid = match v["rel"].as_str() {
             Some("COPIED_FROM" | "DERIVED_FROM") => local(src) && local_dst,
             Some("RETURNED_FROM") => local_dst && returns.contains(&(owner, guard, src.to_owned())),
-            Some("PASSED_AS" | "PASSED_DERIVED") => local(src) && arguments.contains(&(
-                owner, guard, dst.to_owned(), src, v["rel"] == "PASSED_AS")),
+            Some("PASSED_AS" | "PASSED_DERIVED") => {
+                let key = (owner, guard, dst.to_owned(), src, v["rel"] == "PASSED_AS");
+                local(src) && arguments.get_mut(&key).is_some_and(|remaining| {
+                    if *remaining == 0 { return false; }
+                    *remaining -= 1;
+                    true
+                })
+            },
             _ => false,
         };
         if !valid { return false; }
     }
-    true
+    // Every recorded argument read requires exactly one matching flow, even
+    // when identical calls share the same position-free caller/guard key.
+    arguments.values().all(|n| *n == 0)
 }
 
 fn full_profile_shape(unit: &crate::facts::Unit) -> bool {
