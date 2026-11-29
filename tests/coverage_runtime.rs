@@ -72,7 +72,7 @@ fn exact_manifest_and_assertion_gap_queries() {
     }
     // Separate map: inspect every site, even a successfully observed site.
     let audit_map = "b".repeat(64);
-    runtime.execute("INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux','tree',8)",params![audit_map,payload]).unwrap();
+    runtime.execute("INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux',?3,8)",params![audit_map,payload,"d".repeat(40)]).unwrap();
     for (ordinal,key,kind,file,line,col) in [
         (0,"src/pay.atto::calculate_tax/1/site/0","region","src/pay.atto",2,3),
         (1,"src/pay.atto::calculate_tax/1@2:3#region","region","src/pay.atto",2,3),
@@ -155,6 +155,28 @@ fn exact_manifest_and_assertion_gap_queries() {
     assert_eq!(atto_index::mcp::call_tool(&store,None,"atto_index_coverage_links",&args).unwrap(),full);
     assert_eq!(atto_index::web_queries::query(&store,&format!("FROM coverage.links WHERE map_id eq \"{audit_map}\" LIMIT 30")).unwrap(),full);
     assert_eq!(atto_index::mcp::call_tool(&store,None,"execute_aql",&serde_json::json!({"query":format!("call atto_index_coverage_links\nmap_id = \"{audit_map}\"\nlimit = 30")})).unwrap(),full);
+    let snapshot=coverage::pr_snapshot(&store).unwrap();
+    let mut request=serde_json::json!({"map_id":audit_map,"source_tree":"d".repeat(40),
+        "static_manifest_sha256":snapshot["static_manifest_sha256"],
+        "snapshot_id":snapshot["snapshot_id"],
+        "affected_functions":["src/pay.atto::calculate_tax/1","src/pay.atto::missing/0"],
+        "expected_tests":["unobserved","test"]});
+    let priority=coverage::pr_affected_sites(&store,&request).unwrap();
+    assert_eq!(priority["priority_request"]["affected_sites"],serde_json::json!(["src/pay.atto::calculate_tax/1/site/0"]));
+    assert_eq!(priority["priority_request"]["expected_tests"],serde_json::json!(["test","unobserved"]));
+    assert_eq!(priority["unknown_affected_functions"],serde_json::json!(["src/pay.atto::missing/0"]));
+    assert_eq!(priority["unmapped_or_unsupported_map_sites"],6);
+    assert_eq!(priority["can_skip_tests"],false);
+    assert!(store.conn.is_autocommit());
+    request["snapshot_id"]=serde_json::json!("0".repeat(64));
+    assert!(coverage::pr_affected_sites(&store,&request).is_err());
+    request["snapshot_id"]=snapshot["snapshot_id"].clone();
+    request["source_tree"]=serde_json::json!("e".repeat(40));
+    assert!(coverage::pr_affected_sites(&store,&request).is_err());
+    request["source_tree"]=serde_json::json!("d".repeat(40));
+    request["expected_tests"]=serde_json::json!(["test","test"]);
+    assert!(coverage::pr_affected_sites(&store,&request).is_err());
+    assert!(store.conn.is_autocommit());
     assert!(coverage::links(&store,&audit_map,-1,0).is_err());
     assert!(coverage::links(&store,&"c".repeat(64),-1,30).is_err());
     assert!(store.conn.is_autocommit());
