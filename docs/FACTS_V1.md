@@ -178,3 +178,15 @@ authenticated compiler parity. Optimized equivalent programs may differ.
 The Cranelift pilot in #291 projects checked scalar expressions into this
 format, including conditional branch/phi joins. Its actual native execution
 and cross-producer qualification require separate exact-head receipts.
+
+### Checked arithmetic and verified CFG block arguments
+The typed SSA structural validator additionally admits checked_add,
+checked_sub and checked_mul with two int operands and an int result.
+These are distinct from add/sub/mul: the structural comparator must not
+erase the producer's checked arithmetic opcode. This is still not an
+overflow/exception translation proof. Explicit exceptional successors
+require a future profile. The .NET #449 producer maps verified block
+parameter slots to predecessor-indexed phi inputs and maps entry Argument
+definitions to formal parameters. Duplicate predecessor edges reject
+rather than collapsing potentially different argument payloads. Native
+.NET execution and source-to-artifact correspondence remain unqualified.
