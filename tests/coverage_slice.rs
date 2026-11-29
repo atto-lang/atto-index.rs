@@ -74,6 +74,56 @@ fn seeded_failure_preserves_unknown_and_unobserved_static_dependencies() {
     assert!(coverage::coverage_slice(&store,&map,"failed",&seed,8,51,true).is_err());
     let unobserved=coverage::coverage_slice(&store,&map,"failed",&key(16),8,50,false).unwrap();
     assert!(unobserved["seed"]["hit_count"].is_null());
+    let auto=coverage::investigate_failure_auto(&store,&map,"failed",3,8,50,262144).unwrap();
+    assert_eq!(auto["status"],"ranked");
+    assert_eq!(auto["candidate_count"],1);
+    assert_eq!(auto["selected_count"],1);
+    assert_eq!(auto["seeds"][0]["seed"]["semantic_id"],seed);
+    assert_eq!(auto["seeds"][0]["ranking"]["ochiai"],1.0);
+    let locations=auto["seeds"][0]["static_slice"]["statement_locations"].as_array().unwrap();
+    assert!(!locations.is_empty());
+    assert_eq!(auto["statements"].as_object().unwrap().len(),locations.len());
+    for loc in locations { assert!(auto["statements"].get(loc.as_str().unwrap()).is_some()); }
+    assert!(auto["seeds"][0]["static_slice"].get("statements").is_none());
+    let args=json!({"map_id":map,"run_id":"failed","max_seeds":3,"depth":8,"limit":50,"max_bytes":262144});
+    assert_eq!(mcp::call_tool(&store,None,"atto_index_investigate_failure_auto",&args).unwrap(),auto);
+    let aql=format!("call atto_index_investigate_failure_auto\nmap_id = \"{map}\"\nrun_id = \"failed\"\nmax_seeds = 3\ndepth = 8\nlimit = 50\nmax_bytes = 262144");
+    assert_eq!(mcp::call_tool(&store,None,"execute_aql",&json!({"query":aql})).unwrap(),auto);
+    let small=coverage::investigate_failure_auto(&store,&map,"failed",3,8,50,4096).unwrap();
+    assert!(serde_json::to_vec(&small).unwrap().len()<=4096);
+    assert_eq!(small["candidate_count"],1);
+    if small["selected_count"]==0 {
+        assert_eq!(small["budget_truncated"],true);
+        assert_eq!(small["omitted_candidates"],1);
+        assert_eq!(small["statements"],json!({}));
+    }
+    for run in ["partial","lost","sat"] {
+        let excluded=coverage::investigate_failure_auto(&store,&map,run,3,8,50,262144).unwrap();
+        assert_eq!(excluded["status"],"target_not_in_diagnostic_cohort");
+        assert_eq!(excluded["selected_count"],0);
+    }
+    assert!(coverage::investigate_failure_auto(&store,&map,"pass",3,8,50,262144).is_err());
+    assert!(coverage::investigate_failure_auto(&store,&map,"failed",6,8,50,262144).is_err());
+    assert!(coverage::investigate_failure_auto(&store,&map,"failed",3,8,50,4095).is_err());
+    // Add a second observed mapped candidate with passing hits. Reopen the
+    // runtime attachment through a new read transaction; the static digest is unchanged.
+    let writer=rusqlite::Connection::open(root.join("runtime.sqlite")).unwrap();
+    writer.execute("INSERT INTO cov_hits VALUES ('failed',?1,1,1)",[&map]).unwrap();
+    drop(writer);
+    let multi=coverage::investigate_failure_auto(&store,&map,"failed",3,8,50,262144).unwrap();
+    assert_eq!(multi["candidate_count"],2);
+    assert_eq!(multi["selected_count"],2);
+    assert_eq!(multi["seeds"][0]["seed"]["semantic_id"],seed);
+    assert_eq!(multi["seeds"][1]["seed"]["semantic_id"],key(16));
+    assert!(multi["seeds"][0]["ranking"]["ochiai"].as_f64().unwrap()>multi["seeds"][1]["ranking"]["ochiai"].as_f64().unwrap());
+    let all_locations:std::collections::BTreeSet<&str>=multi["seeds"].as_array().unwrap().iter()
+        .flat_map(|s|s["static_slice"]["statement_locations"].as_array().unwrap())
+        .map(|v|v.as_str().unwrap()).collect();
+    assert_eq!(multi["statements"].as_object().unwrap().len(),all_locations.len());
+    let one=coverage::investigate_failure_auto(&store,&map,"failed",1,8,50,262144).unwrap();
+    assert_eq!(one["selected_count"],1);
+    assert_eq!(one["omitted_candidates"],1);
+    assert_eq!(one["budget_truncated"],false);
     assert!(store.conn.is_autocommit());
     drop(store);
     std::fs::remove_dir_all(root).unwrap();
