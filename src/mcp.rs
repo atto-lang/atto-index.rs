@@ -27,6 +27,7 @@ fn boolean(a:&Value,name:&str)->Result<bool> {
 fn tools()->Value {
     json!({"tools":[
         {"name":"index_status","description":"Committed index configuration and generation; not a source freshness proof.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+        {"name":"index_freshness","description":"Compare the index to a complete caller-supplied compiler manifest. Does not independently scan source.","inputSchema":{"type":"object","properties":{"config":{"type":"string"},"units":{"type":"array","maxItems":10000,"items":{"type":"object","properties":{"target":{"type":"string"},"fingerprint":{"type":"string"}},"required":["target","fingerprint"],"additionalProperties":false}}},"required":["config","units"],"additionalProperties":false}},
         {"name":"index_find","description":"Resolve exact name to candidate semantic IDs; names may be ambiguous.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["name"],"additionalProperties":false}},
         {"name":"index_related","description":"Discover transitive relationships and evidence, independent of names; reverse follows incoming edges.","inputSchema":{"type":"object","properties":{"root":{"type":"string"},"kind":{"type":"string","description":"Edge kind or empty for all"},"depth":{"type":"integer","minimum":1,"maximum":16},"limit":{"type":"integer","minimum":1,"maximum":500},"reverse":{"type":"boolean"}},"required":["root","kind"],"additionalProperties":false}},
         {"name":"index_paths","description":"Bounded structural paths, not feasibility proofs. Empty results do not prove unreachability.","inputSchema":{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"},"kind":{"type":"string"},"depth":{"type":"integer","minimum":1,"maximum":16},"budget":{"type":"integer","minimum":1,"maximum":5000},"reverse":{"type":"boolean"}},"required":["from","to","kind"],"additionalProperties":false}}
@@ -36,6 +37,7 @@ fn call(index:&mut Index, name:&str, a:&Value)->Result<Value> {
     if !a.is_object() {return Err(io::Error::new(io::ErrorKind::InvalidInput,"arguments must be object").into());}
     let allowed:&[&str]=match name {
         "index_status"=>&[],
+        "index_freshness"=>&["config","units"],
         "index_find"=>&["name","limit"],
         "index_related"=>&["root","kind","depth","limit","reverse"],
         "index_paths"=>&["from","to","kind","depth","budget","reverse"],
@@ -46,7 +48,12 @@ fn call(index:&mut Index, name:&str, a:&Value)->Result<Value> {
     }
     Ok(match name {
         "index_status"=>serde_json::to_value(index.status()?)?,
-        "index_find"=>serde_json::to_value(index.find(strarg(a,"name")?,num(a,"limit",30,100)? as u32)?)?,
+        "index_freshness"=>{
+            let manifest:crate::Manifest=serde_json::from_value(a.clone())?;
+            if manifest.units.len()>10000 { return Err(io::Error::new(io::ErrorKind::InvalidInput,"manifest budget exceeded").into()); }
+            serde_json::to_value(index.freshness(&manifest)?)?
+        },
+        "index_find"=>serde_json::to_value(index.find_snapshot(strarg(a,"name")?,num(a,"limit",30,100)? as u32)?)?,
         "index_related"=>serde_json::to_value(index.related(strarg(a,"root")?,strarg(a,"kind")?,num(a,"depth",4,16)?,num(a,"limit",100,500)?,boolean(a,"reverse")?)?)?,
         "index_paths"=>serde_json::to_value(index.paths(strarg(a,"from")?,strarg(a,"to")?,strarg(a,"kind")?,num(a,"depth",8,16)?,num(a,"budget",1000,5000)?,boolean(a,"reverse")?)?)?,
         _=>unreachable!(),
@@ -58,6 +65,7 @@ pub fn dispatch(index:&mut Index, request:Value)->Option<Value> {
         return Some(error(id.unwrap_or(Value::Null),-32600,"invalid request"));
     }
     let id=id?; // notifications have no response
+    if !id.is_string() && !id.is_number() { return Some(error(Value::Null,-32600,"invalid request id")); }
     let method=request["method"].as_str().unwrap();
     Some(match method {
         "initialize"=>ok(id,json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"atto-index","version":env!("CARGO_PKG_VERSION")}})),

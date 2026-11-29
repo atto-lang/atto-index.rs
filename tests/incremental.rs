@@ -105,3 +105,28 @@ fn delta(base:i64,units:Vec<Unit>,deleted:Vec<&str>)->Delta {
     assert_eq!(denied["result"]["isError"],true);
     assert!(atto_index::mcp::dispatch(&mut reader,json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
 }
+
+#[test] fn freshness_uses_complete_manifest_and_never_writes() {
+    let t=Temp::new(); let mut i=Index::initialize(&t.db(),"test").unwrap();
+    i.apply(&delta(0,vec![unit("a","a1"),unit("b","b1")],vec![])).unwrap();
+    let mut reader=Index::open(&t.db(),false).unwrap();
+    let dep=|id:&str,h:&str|Dependency{target:id.into(),fingerprint:h.into()};
+    let mut m=Manifest{config:"test".into(),units:vec![dep("a","a1"),dep("b","b1")]};
+    assert!(reader.freshness(&m).unwrap().matches_manifest);
+    m.units=vec![dep("a","a2"),dep("c","c1")];
+    let f=reader.freshness(&m).unwrap();
+    assert!(!f.matches_manifest); assert!(f.config_matches);
+    assert_eq!(f.changed,vec!["a"]); assert_eq!(f.added,vec!["c"]); assert_eq!(f.removed,vec!["b"]);
+    assert_eq!(f.snapshot.generation,1);
+    m.units.push(dep("c","c2")); assert!(reader.freshness(&m).is_err());
+    assert_eq!(reader.status().unwrap().generation,1);
+}
+#[test] fn exact_name_snapshot_reports_truncation() {
+    let t=Temp::new(); let mut i=Index::initialize(&t.db(),"test").unwrap();
+    let mut a=unit("a","a1"); let mut b=unit("b","b1");
+    a.nodes[0].name="same".into(); b.nodes[0].name="same".into();
+    i.apply(&delta(0,vec![a,b],vec![])).unwrap();
+    let f=i.find_snapshot("same",1).unwrap();
+    assert_eq!(f.snapshot.generation,1); assert!(f.truncated); assert_eq!(f.nodes.len(),1);
+    assert!(!i.find_snapshot("same",2).unwrap().truncated);
+}
