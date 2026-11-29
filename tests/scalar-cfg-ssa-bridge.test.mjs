@@ -37,7 +37,7 @@ for(const [source,mutate] of [
  [loop,d=>d.functions[0].blocks[0].term.edge.args=[5,1]],
  [loop,d=>d.functions[0].blocks[0].term.edge.args=[0]],
  [loop,d=>d.functions[0].blocks[2].ops[1].left=7],
- [loop,d=>d.functions[0].blocks[2].ops[1].op='CheckedDivide'],
+ [loop,d=>d.functions[0].blocks[2].ops[1].op='UnsupportedOpcode'],
  [loop,d=>d.functions[0].blocks[2].term=jump('entry')],
  [call,d=>d.functions[0].blocks[0].ops[0].integer='1'],
  [call,d=>d.functions[1].blocks[0].ops[1].target='missing'],
@@ -95,3 +95,26 @@ primaryExpect(single(),true);
 const minusZeroConstant=single();minusZeroConstant.functions[0].blocks[0].ops[0].integer='-0';
 primaryExpect(minusZeroConstant,true); // existing decimal normalization contract
 console.log(JSON.stringify({lexicalCases,lexicalAdmitted,lexicalRejected:lexicalCases-lexicalAdmitted}));
+
+// Exhaustive binary operation type admission across the canonical opcode set.
+// For each case both independent checkers must agree with the signature table.
+const opSignatures=[
+ ['CheckedAdd','int','int'],['CheckedSubtract','int','int'],
+ ['CheckedMultiply','int','int'],['CheckedDivide','int','int'],
+ ['EqualI64','int','bool'],['NotEqualI64','int','bool'],
+ ['LessThanI64','int','bool'],['LessThanOrEqualI64','int','bool'],
+ ['GreaterThanI64','int','bool'],['GreaterThanOrEqualI64','int','bool'],
+ ['EqualBool','bool','bool'],['NotEqualBool','bool','bool'],['XorBool','bool','bool']
+];
+let opcodeCases=0,opcodeAdmitted=0;
+for(const [opcode,operand,result] of opSignatures)
+for(const l of ['int','bool'])for(const r of ['int','bool'])for(const out of ['int','bool']){
+ const value=(id,t)=>t==='int'?c(id,id+1):{id,type:'bool',op:'ConstantBool',boolean:true};
+ const d=doc([fn('helper',[],out,[b('entry',[],[
+  value(0,l),value(1,r),{id:2,type:out,op:opcode,left:0,right:1}
+ ],ret(2))]),fn('main',[],'int',[b('entry',[],[c(0,42)],ret(0))])]);
+ const valid=l===operand&&r===operand&&out===result;
+ expect(d,valid);primaryExpect(d,valid);
+ opcodeCases++;opcodeAdmitted+=Number(valid);
+}
+console.log(JSON.stringify({opcodeCases,opcodeAdmitted,opcodeRejected:opcodeCases-opcodeAdmitted}));
