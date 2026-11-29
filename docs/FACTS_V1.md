@@ -99,3 +99,16 @@ top-level callables. Diagnostic equality may still hold for malformed streams,
 but such a match cannot be a parity candidate. Actor/class receiver conventions
 are outside this top-level inventory check; neither profile attests producer
 execution or establishes semantic completeness.
+
+### Closed scalar call and flow endpoint consistency
+For full-profile admission on closed top-level int/bool/void callables with
+scalar bindings and no field references, exact calls must resolve to declared
+callables with matching arity or use a nonempty builtin key. Direct arguments
+must have exactly one lexical read; repeated argument reads are rejected.
+Local copy/derivation edges require a local binding source and local binding
+or return destination. Passed-argument and returned-value edges must have a
+recorded call witness in the same function and guard context, including the
+argument index, source binding and direct/computed classification where
+applicable. Other owner/type profiles require separate endpoint rules.
+This checks existence of witnesses, not per-call occurrence multiplicity,
+SSA definitions, dynamic reachability or dominance.
