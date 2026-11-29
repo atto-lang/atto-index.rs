@@ -188,7 +188,7 @@ impl VectorStore {
         // Compare the entire inventory, not just the count or a claimed digest.
         let mut expected = BTreeMap::new();
         for e in entries {
-            if expected.insert((e.kind.as_str(), e.key.as_str()), e).is_some() {
+            if expected.insert((e.kind.clone(), e.key.clone()), e).is_some() {
                 return Err("duplicate vector entity".into());
             }
         }
@@ -205,7 +205,7 @@ impl VectorStore {
                 let key: String = row.get(1).map_err(err)?;
                 let digest: String = row.get(2).map_err(err)?;
                 let bytes: Vec<u8> = row.get(3).map_err(err)?;
-                let e = expected.remove(&(k.as_str(),key.as_str())).ok_or("conflicting vector snapshot inventory")?;
+                let e = expected.remove(&(k,key)).ok_or("conflicting vector snapshot inventory")?;
                 if digest != e.input_sha256 || bytes != encode(&e.vector) {
                     return Err("conflicting vector snapshot content".into());
                 }
@@ -315,9 +315,32 @@ impl VectorStore {
         if !(1..=MAX_K).contains(&k) {
             return Err("invalid vector result limit".into());
         }
-        let qnorm = norm(query, p.dimensions)?;
-        // One read transaction pins presence and all rows to the same SQLite snapshot.
         let tx = self.db.unchecked_transaction().map_err(err)?;
+        let hits = Self::search_tx(&tx, s, p, query, k, None)?;
+        tx.commit().map_err(err)?;
+        Ok(hits)
+    }
+
+    /// Similarity is a suggestion, not a compiler-certified edge.
+    pub fn related(&self, s: &Scope<'_>, p: &Profile<'_>, entity_kind: &str, key: &str, k: usize) -> Result<Vec<Hit>> {
+        validate(s, p)?;
+        if !kind(entity_kind) || !valid_text(key) || !(1..=MAX_K).contains(&k) {
+            return Err("invalid vector anchor or result limit".into());
+        }
+        let tx = self.db.unchecked_transaction().map_err(err)?;
+        let anchor: Vec<u8> = tx.query_row(
+            "SELECT embedding FROM vector_entries_v1 WHERE repository=?1 AND commit_id=?2 AND model=?3 AND revision=?4 AND template=?5 AND dimensions=?6 AND kind=?7 AND entity_key=?8",
+            params![s.repository,s.commit,p.model,p.revision,p.template,p.dimensions as i64,entity_kind,key],
+            |r| r.get(0),
+        ).map_err(err)?;
+        let vector = decode(&anchor, p.dimensions)?;
+        let hits = Self::search_tx(&tx, s, p, &vector, k, Some((entity_kind,key)))?;
+        tx.commit().map_err(err)?;
+        Ok(hits)
+    }
+
+    fn search_tx(tx: &Transaction<'_>, s: &Scope<'_>, p: &Profile<'_>, query: &[f32], k: usize, exclude: Option<(&str,&str)>) -> Result<Vec<Hit>> {
+        let qnorm = norm(query, p.dimensions)?;
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM vector_snapshots_v1 WHERE repository=?1 AND commit_id=?2 AND model=?3 AND revision=?4 AND template=?5 AND dimensions=?6)",
             params![s.repository,s.commit,p.model,p.revision,p.template,p.dimensions as i64],
@@ -331,10 +354,12 @@ impl VectorStore {
             let mut stmt = tx.prepare("SELECT kind,entity_key,input_sha256,embedding FROM vector_entries_v1 WHERE repository=?1 AND commit_id=?2 AND model=?3 AND revision=?4 AND template=?5 AND dimensions=?6 LIMIT ?7").map_err(err)?;
             let limit = row_limit(p.dimensions);
             let mut rows = stmt.query(params![s.repository,s.commit,p.model,p.revision,p.template,p.dimensions as i64,(limit+1) as i64]).map_err(err)?;
+            let mut scanned = 0;
             while let Some(row) = rows.next().map_err(err)? {
-                if hits.len() == limit {
+                if scanned == limit {
                     return Err("stored vector snapshot exceeds exact-search budget".into());
                 }
+                scanned += 1;
                 let entity_kind: String = row.get(0).map_err(err)?;
                 let key: String = row.get(1).map_err(err)?;
                 let input_sha256: String = row.get(2).map_err(err)?;
@@ -345,10 +370,11 @@ impl VectorStore {
                 let v = decode(&bytes, p.dimensions)?;
                 let vnorm = norm(&v, p.dimensions)?;
                 let dot: f64 = query.iter().zip(&v).map(|(&a,&b)| f64::from(a)*f64::from(b)).sum();
-                hits.push(Hit { kind: entity_kind, key, input_sha256, cosine: (dot / (qnorm * vnorm)).clamp(-1.0, 1.0) });
+                if exclude != Some((entity_kind.as_str(), key.as_str())) {
+                    hits.push(Hit { kind: entity_kind, key, input_sha256, cosine: (dot / (qnorm * vnorm)).clamp(-1.0, 1.0) });
+                }
             }
         }
-        tx.commit().map_err(err)?;
         hits.sort_by(|a,b| b.cosine.total_cmp(&a.cosine).then_with(|| a.kind.cmp(&b.kind)).then_with(|| a.key.cmp(&b.key)));
         hits.truncate(k);
         Ok(hits)
@@ -476,6 +502,23 @@ mod tests {
         assert!(db.publish(&s,&p,&[a.clone()]).is_err());
         assert!(db.publish(&s,&p,&[a.clone(),a]).is_err());
         assert_eq!(db.search(&s,&p,&[1.,0.],2).unwrap().len(),2);
+    }
+
+    #[test]
+    fn related_crosses_entity_kinds_without_self_or_revision_leaks() {
+        let mut db = VectorStore::open(Path::new(":memory:")).unwrap();
+        let s = scope();
+        let p = profile();
+        let mut concept = entry("ownership", [1.,0.]);
+        concept.kind = "concept".into();
+        let mut commit = entry("change", [1.,1.]);
+        commit.kind = "commit".into();
+        db.publish(&s,&p,&[concept,entry("heap.atto",[1.,0.]),commit]).unwrap();
+        let hits = db.related(&s,&p,"concept","ownership",2).unwrap();
+        assert_eq!(hits.iter().map(|h| h.kind.as_str()).collect::<Vec<_>>(),vec!["file","commit"]);
+        assert!(db.related(&s,&p,"concept","missing",2).is_err());
+        let other = Scope { commit:"2222222222222222222222222222222222222222",..s.clone() };
+        assert!(db.related(&other,&p,"concept","ownership",2).is_err());
     }
 
 }

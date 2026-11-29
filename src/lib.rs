@@ -34,3 +34,5 @@ pub mod aql;
 mod query_budget;
 
 pub mod vector;
+
+pub mod vector_entities;

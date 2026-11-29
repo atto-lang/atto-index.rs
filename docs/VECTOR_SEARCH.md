@@ -68,3 +68,14 @@ publication. Input bytes are not stored. The caller must pin provider identity. 
 divergent retries for a pinned commit/profile reject instead of rewriting history. No remote provider is built in.
 Cache retention/eviction, explicit rebuild/retirement IDs, verified Git extraction and
 model manifest verification remain open. The cache is not globally size-bounded.
+
+## Declaration projection and suggested links
+
+`vector_entities::declarations` checks supplied source bytes against the facts-v1
+source digest and projects signatures and ordered parameters into a versioned
+backend-neutral input. Producer identity, spans and bodies are not part of this
+narrow template. This is not whole-function semantic parity; compiler and Git
+provenance remain caller obligations. Use the template constant in the embedding
+profile. The related-entity API reads an anchor and candidates in one SQLite
+snapshot, returns cosine neighbors across entity kinds, excludes self, and never
+implies a verified graph edge. No CLI or model adapter yet.
