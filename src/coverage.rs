@@ -527,18 +527,31 @@ pub fn site_test_evidence(store: &Store, map: &str, site: &str, after: &str, lim
             "SELECT static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
             [map],|r|r.get(0)).map_err(err)?;
         if binding.as_deref()!=Some(digest.as_str()) { return Err("missing or stale static manifest binding".into()); }
-        let ordinal:i64=tx.query_row("SELECT ordinal FROM runtime.cov_sites WHERE map_id=?1 AND semantic_id=?2",
-            params![map,site],|r|r.get(0)).map_err(err)?;
+        let (ordinal,kind,file,line,col):(i64,String,String,i64,i64)=tx.query_row(
+            "SELECT ordinal,kind,file,line,column_no FROM runtime.cov_sites WHERE map_id=?1 AND semantic_id=?2",
+            params![map,site],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(err)?;
+        if kind.len()>128 || file.len()>1024 {return Err("oversized site metadata".into());}
+        let candidates={
+            let mut q=tx.prepare(include_str!("coverage_site_candidates.sql")).map_err(err)?;
+            let rows=q.query_map(params![site,&file,line,col,&kind],|r|
+                Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?})))
+                .map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+            rows
+        };
+        let mapping=match candidates.len(){0=>"unmapped",1=>"matched",_=>"ambiguous"};
         let mut receipts={
             let mut q=tx.prepare("SELECT r.run_id,r.test_id,r.complete,r.passed,r.lost_events,h.count,
-              EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=r.map_id AND a.run_id=r.run_id AND a.ordinal=?2)
+              EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=r.map_id AND a.run_id=r.run_id AND a.ordinal=?2),
+              EXISTS(SELECT 1 FROM runtime.cov_hits sat WHERE sat.map_id=r.map_id AND sat.run_id=r.run_id AND sat.count>=4294967295),
+              EXISTS(SELECT 1 FROM runtime.cov_runs duplicate WHERE duplicate.map_id=r.map_id AND duplicate.test_id=r.test_id COLLATE BINARY AND duplicate.run_id<>r.run_id)
               FROM runtime.cov_runs r LEFT JOIN runtime.cov_hits h ON h.map_id=r.map_id AND h.run_id=r.run_id AND h.ordinal=?2
               WHERE r.map_id=?1 AND r.run_id COLLATE BINARY>?3 ORDER BY r.run_id COLLATE BINARY LIMIT ?4").map_err(err)?;
             let values=q.query_map(params![map,ordinal,after,limit+1],|r|Ok(json!({
                 "run_id":r.get::<_,String>(0)?,"test_id":r.get::<_,String>(1)?,
                 "complete":r.get::<_,bool>(2)?,"passed":r.get::<_,bool>(3)?,
                 "lost_events":r.get::<_,String>(4)?,"hit_count":r.get::<_,Option<i64>>(5)?,
-                "has_eligible_assertion":r.get::<_,bool>(6)?
+                "has_eligible_assertion":r.get::<_,bool>(6)?,
+                "saturated_anywhere":r.get::<_,bool>(7)?,"duplicate_test_receipts":r.get::<_,bool>(8)?
             }))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
             values
         };
@@ -547,9 +560,39 @@ pub fn site_test_evidence(store: &Store, map: &str, site: &str, after: &str, lim
         }
         let truncated=receipts.len()>limit as usize;
         receipts.truncate(limit as usize);
+        // Preserve every raw receipt; distinguish eligibility for this diagnostic
+        // cohort from the existing assertion view and from release qualification.
+        let mut contracts=tx.prepare("SELECT a.contract_id,a.passed,
+            EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 e
+                   WHERE e.map_id=a.map_id AND e.run_id=a.run_id AND e.ordinal=a.ordinal AND e.contract_id=a.contract_id)
+            FROM runtime.cov_assertions a WHERE a.map_id=?1 AND a.run_id=?2 AND a.ordinal=?3
+            ORDER BY a.contract_id COLLATE BINARY LIMIT 33").map_err(err)?;
+        for receipt in &mut receipts {
+            let mut reasons=Vec::new();
+            if receipt["complete"]!=true {reasons.push("incomplete");}
+            if receipt["lost_events"]!="0" {reasons.push("lost_events");}
+            if receipt["saturated_anywhere"]==true {reasons.push("saturated_counter");}
+            if receipt["duplicate_test_receipts"]==true {reasons.push("duplicate_test_id");}
+            let run=receipt["run_id"].as_str().ok_or("invalid run ID")?;
+            let mut entries=contracts.query_map(params![map,run,ordinal],|r|
+                Ok(json!({"contract_id":r.get::<_,String>(0)?,"passed":r.get::<_,bool>(1)?,
+                    "eligible_assertion_receipt":r.get::<_,bool>(2)?})))
+                .map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+            if entries.iter().any(|v|v["contract_id"].as_str().is_none_or(|s|s.is_empty()||s.len()>512||s.chars().any(char::is_control))){
+                return Err("invalid assertion contract identity".into());
+            }
+            let more=entries.len()>32;
+            entries.truncate(32);
+            receipt["diagnostic_cohort_eligible"]=json!(reasons.is_empty());
+            receipt["diagnostic_exclusions"]=json!(reasons);
+            receipt["assertion_contracts"]=json!(entries);
+            receipt["assertion_contracts_truncated"]=json!(more);
+        }
+        drop(contracts);
         let next=receipts.last().map(|r|r["run_id"].clone());
         tx.commit().map_err(err)?;
         Ok(json!({"map_id":map,"semantic_id":site,"ordinal":ordinal,"static_manifest_sha256":digest,
+            "kind":kind,"file":file,"line":line,"column":col,"mapping":mapping,"static_candidates":candidates,
             "receipts":receipts,"truncated":truncated,"next_after":next,
             "scope":"raw per-run observations; null hit_count means no recorded hit, not proof of non-execution; assertions are eligible receipts, not proof of correctness",
             "can_skip_tests":false}))

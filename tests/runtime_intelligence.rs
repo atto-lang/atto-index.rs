@@ -56,6 +56,17 @@ fn diagnostic_cohort_and_site_receipts() {
     assert!(receipts.iter().any(|r|r["run_id"]=="f1" && r["passed"]==false && r["hit_count"]==1));
     assert!(receipts.iter().any(|r|r["run_id"]=="p1" && r["has_eligible_assertion"]==true));
     assert!(receipts.iter().any(|r|r["run_id"]=="f2" && r["hit_count"].is_null()));
+    assert_eq!(page["mapping"],"unmapped");
+    let lookup=|id:&str|receipts.iter().find(|r|r["run_id"]==id).unwrap();
+    assert_eq!(lookup("f1")["diagnostic_cohort_eligible"],true);
+    assert_eq!(lookup("sat")["diagnostic_exclusions"],json!(["saturated_counter"]));
+    assert_eq!(lookup("d1")["diagnostic_exclusions"],json!(["duplicate_test_id"]));
+    assert_eq!(lookup("d2")["diagnostic_exclusions"],json!(["duplicate_test_id"]));
+    assert_eq!(lookup("lost")["diagnostic_exclusions"],json!(["lost_events"]));
+    assert_eq!(lookup("partial")["diagnostic_exclusions"],json!(["incomplete"]));
+    assert_eq!(lookup("p1")["assertion_contracts"],json!([{"contract_id":"asserted","passed":true,"eligible_assertion_receipt":true}]));
+    assert_eq!(lookup("f1")["assertion_contracts"],json!([]));
+    assert_eq!(lookup("p1")["assertion_contracts_truncated"],false);
     let diff=coverage::compare_runs(&store,&map,"f1","p2",-1,2).unwrap();
     assert_eq!(diff["changes"][0]["change"],"left_only_hit");
     assert_eq!(diff["changes"][1]["change"],"left_only_hit");
