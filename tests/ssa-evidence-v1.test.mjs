@@ -1,0 +1,97 @@
+import {verifySsaEvidence} from '../tools/ssa-evidence-v1.mjs';
+const digest='a'.repeat(64),unit='src/μ.atto';
+const c=(id,type,value)=>({id,type,op:'const',value});
+const op=(id,type,kind,...args)=>({id,type,op:kind,args});
+const phi=(id,type,...inputs)=>({id,type,inputs});
+const i=(from,id)=>({from,id});
+const ret=value=>({op:'return',value});
+const jump=to=>({op:'jump',to});
+const branch=(cond,yes,no)=>({op:'branch',cond,yes,no});
+const b=(term,ops=[],phis=[])=>({phis,ops,term});
+const fn=(id,params,result,blocks)=>({id,params,result,blocks});
+const param=(id,type)=>({id,type});
+const doc=functions=>({schema:'atto-ssa-evidence-v1',unit,source_sha256:digest,compiler:'atto-source.js',compiler_version:'test-v1',functions});
+const diamond=doc([fn('main/1',[param('p','bool')],'int',[
+  b(branch('p',1,2)),
+  b(jump(3),[c('left','int','1')]),
+  b(jump(3),[c('right','int','2')]),
+  b(ret('join'),[],[phi('join','int',i(1,'left'),i(2,'right'))])
+])]);
+const loop=doc([fn('main/1',[param('p','bool')],'int',[
+  b(jump(1),[c('init','int','0')]),
+  b(branch('p',2,3),[],[phi('x','int',i(0,'init'),i(2,'next'))]),
+  b(jump(1),[c('one','int','1'),op('next','int','add','x','one')]),
+  b(ret('x'))
+])]);
+const call=doc([fn('identity/1',[param('p','int')],'int',[b(ret('p'))]),
+  fn('main/0',[],'int',[b(ret('second'),[c('arg','int','42'),
+    {id:'first',type:'int',op:'call',callee:'identity/1',args:['arg']},
+    {id:'second',type:'int',op:'call',callee:'identity/1',args:['first']}])])]);
+let checks=0,valid=0,invalid=0;
+function expect(text,ok,u=unit,h=digest){
+  let got=false,result;
+  try{result=verifySsaEvidence(text,u,h);got=true;}catch(e){if(ok)throw e;}
+  if(got!==ok)throw Error('unexpected admission: '+text.slice(0,250));
+  checks++;if(ok)valid++;else invalid++;
+  return result;
+}
+for(const d of [diamond,loop,call])expect(JSON.stringify(d),true);
+const receipt=expect(JSON.stringify(call)+'\n',true);
+if(receipt.calls!==2||receipt.producer_attested||receipt.semantic_equivalence_proved||receipt.g8_certified)throw Error('incorrect receipt claims');
+function mutate(d,fn){let clone=JSON.parse(JSON.stringify(d));fn(clone.functions,clone);expect(JSON.stringify(clone),false);}
+mutate(diamond,f=>f[0].blocks[3].term.value='left');
+mutate(diamond,f=>f[0].blocks[3].phis[0].inputs[0].id='right');
+mutate(diamond,f=>f[0].blocks[3].phis[0].inputs.pop());
+mutate(diamond,f=>f[0].blocks[3].phis[0].inputs[1].from=1);
+mutate(diamond,f=>f[0].blocks[3].phis[0].type='bool');
+mutate(diamond,f=>f[0].blocks[0].term.cond='left');
+mutate(diamond,f=>f[0].blocks[0].term.no=1);
+mutate(diamond,f=>f[0].blocks[1].term.to=0);
+mutate(diamond,f=>f[0].blocks[2].ops[0].id='left');
+mutate(diamond,f=>f[0].blocks[2].ops[0].value='-0');
+mutate(diamond,f=>f[0].blocks[2].ops[0].value='9223372036854775808');
+mutate(diamond,f=>f[0].blocks[2].ops[0].value=1);
+mutate(diamond,f=>f[0].blocks[2].ops[0].id='a\n');
+mutate(diamond,f=>f[0].blocks[1].ops[0].op='unknown');
+mutate(diamond,f=>f[0].blocks[3].term.value='missing');
+mutate(diamond,f=>f[0].blocks[0].phis.push(phi('bad','bool')));
+mutate(loop,f=>f[0].blocks[1].phis[0].inputs[0].id='next');
+mutate(loop,f=>f[0].blocks[2].ops[1].args[0]='next');
+mutate(loop,f=>f[0].blocks[2].ops[1].type='bool');
+mutate(call,f=>f[1].blocks[0].ops[2].args=[]);
+mutate(call,f=>f[1].blocks[0].ops[2].callee='unknown/1');
+mutate(call,f=>f[1].blocks[0].ops[2].type='bool');
+mutate(call,f=>f[1].blocks[0].ops[2].args=['second']);
+mutate(call,f=>f[1].id='identity/1');
+mutate(call,f=>f[1].id='main/1');
+mutate(call,f=>f[0].params[0].type='bool');
+mutate(call,f=>f[0].blocks[0].term.extra=true);
+mutate(call,(f,d)=>d.compiler='atto-source.JS');
+mutate(call,(f,d)=>d.compiler_version='');
+mutate(call,(f,d)=>d.schema='other');
+mutate(call,(f,d)=>d.source_sha256='b'.repeat(64));
+mutate(call,(f,d)=>d.functions=[]);
+const serialized=JSON.stringify(call);
+expect(serialized.replace('"schema":','"schema":"discarded","schema":'),false);
+expect(' '+serialized,false);
+expect(serialized+'\n\n',false);
+expect(serialized,false,'../x.atto');
+expect(serialized,false,unit,'b'.repeat(64));
+expect(' '.repeat(1048577),false);
+// Exhaustive 1--4 block graphs with 0,1,2 successors, no entry edges;
+// all block terminators are well typed. Independent reachability oracle.
+let graphCases=0;
+for(let n=1;n<=4;n++){
+  const opts=[[]];
+  for(let a=1;a<n;a++){opts.push([a]);for(let b=a+1;b<n;b++)opts.push([a,b]);}
+  function enumerate(succ){
+    if(succ.length<n){for(const s of opts)enumerate([...succ,s]);return;}
+    const reachable=new Set(),work=[0];
+    while(work.length){const v=work.pop();if(reachable.has(v))continue;reachable.add(v);work.push(...succ[v]);}
+    const blocks=succ.map(s=>b(s.length===0?ret('p'):s.length===1?jump(s[0]):branch('p',...s)));
+    expect(JSON.stringify(doc([fn('main/1',[param('p','bool')],'bool',blocks)])),reachable.size===n);
+    graphCases++;
+  }
+  enumerate([]);
+}
+console.log(JSON.stringify({checks,valid,invalid,graphCases}));
