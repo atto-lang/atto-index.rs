@@ -79,3 +79,16 @@ provenance remain caller obligations. Use the template constant in the embedding
 profile. The related-entity API reads an anchor and candidates in one SQLite
 snapshot, returns cosine neighbors across entity kinds, excludes self, and never
 implies a verified graph edge. No CLI or model adapter yet.
+
+## Qualification inventory
+
+The Rust integration test `tests/vector_projection.rs` compares the five
+checked-in Rust/Java fixture pairs (16 declarations) and checks actual source
+bytes, rejects wrong source, and enumerates 324 two-publication histories against
+the real VectorStore. These tests are pending exact-head execution. An independent
+synthetic SQLite model executed 5,832 length-three histories (17,496 transitions,
+6,480 divergent rejects, 810 identical retries, 10,206 first publications).
+This reference model is not proof of Rust execution, full compiler parity, or
+arbitrary concurrent schedules. The checked-in pair comparison is not a new
+compiler run. The seven-backend gate remains separate; extend its declaration
+projection with this template once the relevant integration branches land.

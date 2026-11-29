@@ -264,7 +264,7 @@ impl VectorStore {
         let mut entries = Vec::with_capacity(inputs.len());
         for input in inputs {
             let digest = format!("{:x}", Sha256::digest(input.bytes));
-            if !vectors.contains_key(&digest) {
+            if let std::collections::btree_map::Entry::Vacant(slot) = vectors.entry(digest.clone()) {
                 let cached: Option<Vec<u8>> = self.db.query_row(
                     "SELECT embedding FROM vector_cache_v1 WHERE repository=?1 AND model=?2 AND revision=?3 AND template=?4 AND dimensions=?5 AND input_sha256=?6",
                     params![s.repository,p.model,p.revision,p.template,p.dimensions as i64,digest],
@@ -278,7 +278,7 @@ impl VectorStore {
                     }
                 };
                 norm(&vector, p.dimensions)?;
-                vectors.insert(digest.clone(), vector);
+                slot.insert(vector);
             }
             entries.push(Entry {
                 kind: input.kind.into(),

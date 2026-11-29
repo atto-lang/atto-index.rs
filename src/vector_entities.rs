@@ -66,12 +66,15 @@ pub fn declarations(facts_text: &str, source: &[u8]) -> Result<Vec<SymbolInput>>
         }
     }
     let mut out = Vec::with_capacity(fns.len());
+    let mut total_bytes = 0usize;
     for (id,decl) in fns {
         if decl.params.len() as u64 != decl.arity { return Err("incomplete parameter inventory".into()); }
         let key = serde_json::to_string(&[unit.path.as_str(),id]).map_err(err)?;
         if key.len() > 1024 { return Err("declaration key exceeds budget".into()); }
         let bytes = serde_json::to_vec(&json!([TEMPLATE,string(decl.row,"qname")?,string(decl.row,"owner")?,string(decl.row,"ret")?,boolean(decl.row,"suspends")?,decl.params.into_values().collect::<Vec<_>>()])).map_err(err)?;
         if bytes.len() > 1024*1024 { return Err("declaration input exceeds budget".into()); }
+        total_bytes += bytes.len();
+        if total_bytes > 32*1024*1024 { return Err("declaration output budget exceeded".into()); }
         out.push(SymbolInput {key,bytes});
     }
     Ok(out)
