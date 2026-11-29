@@ -159,3 +159,17 @@ parameter slots to predecessor-indexed phi inputs and maps entry Argument
 definitions to formal parameters. Duplicate predecessor edges reject
 rather than collapsing potentially different argument payloads. Native
 .NET execution and source-to-artifact correspondence remain unqualified.
+
+### Canonical compiler CFG interoperability
+The primary producer format remains atto-index-scalar-cfg-v1 (the existing
+--index-cfg-v1 command in LLVM and .NET). The independent secondary verifier
+tools/scalar-cfg-ssa-bridge.mjs transposes the overlapping checked normal-flow
+scalar CFG into the experimental phi representation and checks the function,
+block, definition and operand-use inventories against the primary checker.
+It requires one entry Argument definition per formal slot, no incoming
+entry edges or parallel predecessor edges, and the narrow secondary unit,
+opcode and resource budgets. A valid primary document can therefore be
+outside the secondary profile. This is not a replacement wire format,
+producer attestation, raw receipt parser or translation equivalence proof.
+It consumes an already parsed document and independently supplied source
+unit/digest; exact raw-byte pins belong to the existing receipt pipeline.
