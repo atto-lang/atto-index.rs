@@ -43,6 +43,8 @@ jobs:
           printf '%s\n' unsat sat sat sat sat | diff - /tmp/interface-projection-results
           z3 -smt2 formal/revision_inputs.smt2 > /tmp/revision-input-results
           printf '%s\n' unsat sat sat sat sat sat sat sat sat sat sat | diff - /tmp/revision-input-results
+          z3 -smt2 formal/site_snapshot_pins.smt2 > /tmp/site-snapshot-pins
+          printf '%s\n' unsat unsat unsat unsat sat sat sat sat sat | diff - /tmp/site-snapshot-pins
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
