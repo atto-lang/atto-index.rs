@@ -23,3 +23,20 @@ for l,r in itertools.product(streams,repeat=2):
         expected=not any(not x for x in flags) and oracle_match
         assert candidate==expected;c+=1
 print(f'{c:,}/{c:,} finite parity-admission cases')
+
+# Independent finite grammar oracle: all sequences of the four mode flags
+# of length zero through five, including duplicate and mixed-mode forms.
+from itertools import product, permutations
+flags = ['--pr', '--base', '--head', '--remote']
+legal = {seq for group in [('--pr',), ('--pr', '--remote'), ('--base', '--head')]
+         for seq in permutations(group)}
+checked = 0
+for length in range(6):
+    for seq in product(flags, repeat=length):
+        seen = set(seq)
+        admit = len(seq) == len(seen) and (
+            ('--pr' in seen and not {'--base', '--head'} & seen)
+            or ('--pr' not in seen and {'--base', '--head'} <= seen and '--remote' not in seen))
+        assert admit == (seq in legal), seq
+        checked += 1
+print(f'PR flag grammar model: {checked} cases')
