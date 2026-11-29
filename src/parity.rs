@@ -229,6 +229,55 @@ pub fn compare_declarations(source: &[u8], left: &str, right: &str) -> Result<Va
     }))
 }
 
+// The legacy reader accepts some missing fields for diagnostic imports.
+// Such streams cannot establish declared full-profile parity merely by
+// matching one another. This is shape validation, not semantic completeness.
+fn full_profile_shape(unit: &crate::facts::Unit) -> bool {
+    fn nonempty(v: &Value, key: &str) -> bool {
+        v.get(key).and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+    }
+    fn nullable_string(v: &Value, key: &str) -> bool {
+        v.get(key).is_some_and(|x| x.is_null() || x.as_str().is_some_and(|s| !s.is_empty()))
+    }
+    fn strings(v: &Value, key: &str) -> bool {
+        v.get(key).and_then(Value::as_array).is_some_and(|a|
+            a.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty())))
+    }
+    fn unsigned(v: &Value, key: &str) -> bool {
+        v.get(key).and_then(Value::as_u64).is_some()
+    }
+    fn boolean(v: &Value, key: &str) -> bool {
+        v.get(key).and_then(Value::as_bool).is_some()
+    }
+    let mut bindings = std::collections::BTreeSet::new();
+    let mut guards = std::collections::BTreeSet::new();
+    for v in &unit.records {
+        if !unsigned(v, "line") || !unsigned(v, "col") { return false; }
+        let ok = match v["kind"].as_str() {
+            Some("function") => ["id","qname","owner","ret"].iter().all(|k| nonempty(v,k))
+                && unsigned(v,"arity") && unsigned(v,"end_line") && boolean(v,"suspends"),
+            Some("binding") => ["id","fn","name","type","role"].iter().all(|k| nonempty(v,k))
+                && boolean(v,"mutable") && v.get("param_index").is_some_and(|x| x.is_null() || x.as_u64().is_some())
+                && bindings.insert(v["id"].as_str().unwrap_or_default()),
+            Some("guard") => ["id","fn","form"].iter().all(|k| nonempty(v,k))
+                && nullable_string(v,"parent") && unsigned(v,"arm") && v.get("text").and_then(Value::as_str).is_some()
+                && strings(v,"reads") && strings(v,"negates") && guards.insert(v["id"].as_str().unwrap_or_default()),
+            Some("ref") | Some("field_ref") => nonempty(v,"fn") && nonempty(v, if v["kind"]=="ref" {"binding"} else {"field"})
+                && matches!(v["access"].as_str(),Some("read"|"write")) && nullable_string(v,"guard"),
+            Some("call") => nonempty(v,"fn") && nonempty(v,"callee")
+                && matches!(v["call_kind"].as_str(),Some("call"|"builtin"|"spawn"|"send"))
+                && matches!(v["certainty"].as_str(),Some("EXACT"|"MAY"|"UNKNOWN"))
+                && nullable_string(v,"guard") && v.get("args").and_then(Value::as_array)
+                    .is_some_and(|a| a.iter().all(|x| strings(x,"reads") && boolean(x,"direct"))),
+            Some("flow") => ["fn","src","dst","rel"].iter().all(|k| nonempty(v,k)) && nullable_string(v,"guard"),
+            Some("site") => nonempty(v,"fn") && nullable_string(v,"guard"),
+            _ => false,
+        };
+        if !ok { return false; }
+    }
+    true
+}
+
 /// Evidence admission for the *declared position-free profile*, not compiler
 /// attestation. The caller supplies independently acquired exact source bytes.
 /// A match between two rejected, empty, partial, or same-producer streams is
@@ -247,6 +296,9 @@ pub fn compare_source_bound(left:&str,right:&str,source:&[u8])->Result<Value>{
         blockers.push("producer_version_required");
     }
     for (unit,label) in [(&l,"left"),(&r,"right")] {
+        if !full_profile_shape(unit) {
+            blockers.push(if label=="left"{"left_invalid_record_shape"}else{"right_invalid_record_shape"});
+        }
         if unit.outcome!="accepted" || unit.diagnostic.is_some(){
             blockers.push(if label=="left"{"left_not_accepted"}else{"right_not_accepted"});
         }
