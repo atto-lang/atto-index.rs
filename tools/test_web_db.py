@@ -18,7 +18,8 @@ FIXTURES = ROOT / "tests" / "fixtures"
 
 def run(*args):
     p = subprocess.run([EXE, *map(str, args)], cwd=ROOT, text=True,
-                       capture_output=True, timeout=30, check=True)
+                       capture_output=True, timeout=30, check=False)
+    assert p.returncode == 0, (args, p.returncode, p.stderr, p.stdout)
     return p.stdout.strip()
 
 def mcp(db, query):
@@ -37,7 +38,7 @@ def mcp(db, query):
     return json.loads(result["content"][0]["text"])
 
 def query_cli(db, query):
-    args = ["query",db,query] if SERVICE=="coverage" else ["aql",query,"--db",db]
+    args = ["query",db,query] if SERVICE=="coverage" else ["aql-preview",query,"--db",db]
     return json.loads(run(*args))
 
 def main():
