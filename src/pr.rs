@@ -19,10 +19,8 @@
 //!   both sides; one side changes a signature or removes a function the other
 //!   side newly calls; one side changes a function's behavior while the other
 //!   adds callers that may rely on the old behavior.
-//! * `coverage` (with `--runtime runtime.sqlite`): for changed head
-//!   functions, the uncovered sites from an atto-coverage map whose
-//!   `static_manifest_sha256` equals the head unit's facts digest. Evidence
-//!   from another build is reported as stale and never counted.
+//! * `coverage`: legacy runtime path is unverified; use the exact-map
+//!   candidate binding API. Never infer coverage from a path alone.
 //!
 //! Every function key is `unit::qname/arity`. Units the compiler rejected
 //! are listed; their functions are `partial`, never silently skipped.
@@ -58,10 +56,24 @@ pub fn valid_ref(r: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._/~^-@".contains(c))
 }
 
+// Trusted isolated object store only: local Git configuration, custom merge
+// drivers, alternates and grafts are not a sandbox boundary.
+fn git_command(repo: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") { cmd.env_remove(key); }
+    }
+    cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .arg("-C").arg(repo);
+    cmd
+}
+
 fn git(repo: &Path, args: &[&str]) -> Result<(i32, String)> {
-    let o = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let o = git_command(repo)
         .args(args)
         .output()
         .map_err(|e| format!("git: {e}"))?;
@@ -170,21 +182,31 @@ fn validate_facts(text: &str, source: &str, path: &str, identity: &Unit) -> Resu
 /// `.atto` files of a commit: path -> blob sha.
 fn atto_blobs(repo: &Path, commit: &str) -> Result<BTreeMap<String, String>> {
     let out = git_ok(repo, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
+    if !out.is_empty() && !out.ends_with('\0') {
+        return Err("unterminated Git tree inventory".into());
+    }
     let mut m = BTreeMap::new();
     for line in out.split_terminator('\0') {
         // <mode> SP <type> SP <sha> TAB <path>
         let Some((meta, path)) = line.split_once('\t') else {
-            continue;
+            return Err("malformed Git tree inventory".into());
         };
         let parts: Vec<&str> = meta.split(' ').collect();
         if parts.len() != 3 {
             return Err("invalid git tree record".into());
         }
+        if matches!(parts[0], "120000" | "160000") || parts[1] == "commit" {
+            return Err("closed PR profile rejects symlinks and gitlinks".into());
+        }
         if path.ends_with(".atto") {
+            crate::facts::validate_unit_path(path)?;
+            if path.starts_with('-') { return Err("option-like source path unsupported".into()); }
             if parts[1] != "blob" || !matches!(parts[0], "100644" | "100755") {
                 return Err(format!("{path}: unsupported source tree entry"));
             }
-            m.insert(path.to_string(), parts[2].to_string());
+            if !valid_oid(parts[2]) || m.insert(path.to_string(), parts[2].to_string()).is_some() {
+                return Err("invalid or duplicate Git blob identity".into());
+            }
         }
     }
     Ok(m)
@@ -206,9 +228,7 @@ fn facts_for(
 ) -> Result<Facts> {
     // Read and verify the source even on cache hits. A blob-keyed filename
     // alone is not evidence that its contents belong to this compiler input.
-    let o = Command::new("git")
-        .arg("-C")
-        .arg(&opts.repo)
+    let o = git_command(&opts.repo)
         .args(["cat-file", "blob", blob])
         .output()
         .map_err(err)?;
@@ -289,7 +309,7 @@ fn merge_paths(code: i32, output: &str) -> Result<Vec<String>> {
     }
     let mut fields = output.split_terminator('\0');
     let oid = fields.next().unwrap_or_default();
-    if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !valid_oid(oid) {
         return Err("git merge-tree did not return a tree identity".into());
     }
     let paths: Vec<String> = fields.map(str::to_owned).collect();
@@ -579,7 +599,24 @@ fn calls_added(v: &Value) -> Vec<(String, String)> {
     out
 }
 
+fn valid_oid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64)
+        && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn unique_merge_base(output: &str, size: usize) -> Result<String> {
+    let mut lines = output.lines();
+    let value = lines.next().ok_or("no merge base")?;
+    if lines.next().is_some() || value.len() != size || !valid_oid(value) {
+        return Err("ambiguous or invalid merge base; PR analysis unsupported".into());
+    }
+    Ok(value.to_owned())
+}
+
 pub fn analyze(opts: &PrOptions) -> Result<Value> {
+    if git_ok(&opts.repo, &["rev-parse", "--is-shallow-repository"])?.trim() != "false" {
+        return Err("shallow Git history is insufficient for PR analysis".into());
+    }
     for r in [&opts.base, &opts.head] {
         if !valid_ref(r) {
             return Err(format!("invalid git ref '{r}'"));
@@ -605,9 +642,11 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
     )?
     .trim()
     .to_string();
-    let mb = git_ok(&opts.repo, &["merge-base", &base, &head])?
-        .trim()
-        .to_string();
+    if !valid_oid(&base) || !valid_oid(&head) || base.len() != head.len() {
+        return Err("invalid resolved commit identity".into());
+    }
+    let mb = unique_merge_base(
+        &git_ok(&opts.repo, &["merge-base", "--all", &base, &head])?, base.len())?;
     let scratch = Scratch::new()?;
     let compiler = resolve_compiler(&opts.attoc)?;
     let binary = compiler_digest(&compiler)?;
@@ -792,6 +831,17 @@ mod cache_tests {
             merge_paths(1, &format!("{oid}\0file\nname.atto\0")).unwrap(),
             vec!["file\nname.atto"]
         );
+    }
+
+    #[test]
+    fn ambiguous_or_invalid_merge_bases_are_rejected() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        assert_eq!(unique_merge_base(&format!("{a}\n"), 40).unwrap(), a);
+        assert!(unique_merge_base(&format!("{a}\n{b}\n"), 40).is_err());
+        assert!(unique_merge_base("", 40).is_err());
+        assert!(unique_merge_base(&"A".repeat(40), 40).is_err());
+        assert!(unique_merge_base(&"a".repeat(64), 40).is_err());
     }
 
     #[test]
