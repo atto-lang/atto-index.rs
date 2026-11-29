@@ -13,6 +13,7 @@ jobs:
           node formal/source_bound_model.mjs
           node formal/guard_dependency_model.mjs
           node formal/parameter_inventory_model.mjs
+          node formal/scalar_edge_model.mjs
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
