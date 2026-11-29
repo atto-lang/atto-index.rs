@@ -1,0 +1,80 @@
+use atto_index::{coverage, ingest, mcp, store::Store};
+use rusqlite::params;
+use serde_json::{json, Value};
+
+#[test]
+fn seeded_failure_preserves_unknown_and_unobserved_static_dependencies() {
+    let root=std::env::temp_dir().join(format!("atto-coverage-slice-{}",std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let mut store=Store::open(&root.join("static.sqlite")).unwrap();
+    let mut text=String::new();
+    for raw in include_str!("fixtures/pay.jsonl").lines() {
+        let mut row:Value=serde_json::from_str(raw).unwrap();
+        if row["kind"]=="site" && row["fn"]=="process/1" {
+            if let Some(line)=row["line"].as_i64() {
+                row["id"]=json!(format!("process/1/site/{line}"));
+            }
+        }
+        text.push_str(&row.to_string());
+        text.push('\n');
+    }
+    let facts=atto_index::facts::parse(&text).unwrap();
+    ingest::replace_unit(&mut store,&facts,None,0,0).unwrap();
+    let digest=coverage::manifest_report(&store).unwrap()["static_manifest_sha256"].clone();
+    let runtime=rusqlite::Connection::open(root.join("runtime.sqlite")).unwrap();
+    runtime.execute_batch(include_str!("fixtures/coverage_v1.sql")).unwrap();
+    let map="a".repeat(64);
+    runtime.execute("INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux','tree',5)",
+        params![map,json!({"build":{"static_manifest_sha256":digest}}).to_string()]).unwrap();
+    let key=|line:i64|format!("src/pay.atto::process/1/site/{line}");
+    for (ordinal,id,line,column,kind) in [
+        (0,key(18),18,3,"region"),(1,key(16),16,3,"region"),
+        (2,key(17),17,99,"region"),(3,key(15),15,3,"branch"),
+        (4,"unrelated".to_owned(),14,3,"region")
+    ] {
+        runtime.execute("INSERT INTO cov_sites VALUES (?1,?2,?3,?4,'process','src/pay.atto',?5,?6)",
+            params![map,ordinal,id,kind,line,column]).unwrap();
+    }
+    for (run,passed,complete,lost) in [("failed",0,1,"0"),("pass",1,1,"0"),("partial",0,0,"0"),("lost",0,1,"1"),("sat",0,1,"0")] {
+        runtime.execute("INSERT INTO cov_runs VALUES (?1,?2,?1,?3,?4,?5,'fp')",
+            params![run,map,complete,passed,lost]).unwrap();
+    }
+    for (run,ordinal,count) in [("failed",0,3_i64),("failed",2,9),("failed",3,1),("failed",4,2),("pass",1,5),("sat",0,1),("sat",4,4294967295)] {
+        runtime.execute("INSERT INTO cov_hits VALUES (?1,?2,?3,?4)",params![run,map,ordinal,count]).unwrap();
+    }
+    runtime.execute("INSERT INTO cov_assertions VALUES ('failed',?1,0,'cleanup-obligation',0)",[&map]).unwrap();
+    drop(runtime);
+    store.attach_readonly("runtime",&root.join("runtime.sqlite")).unwrap();
+    let seed=key(18);
+    let report=coverage::coverage_slice(&store,&map,"failed",&seed,8,50,true).unwrap();
+    assert_eq!(report["schema"],"atto-failure-investigation-seed-v1");
+    assert_eq!(report["seed"]["hit_count"],3);
+    assert_eq!(report["seed_assertions"],json!([{"contract_id":"cleanup-obligation","passed":false}]));
+    assert_eq!(report["static_slice"],atto_index::query::Index::new(&store.conn).slice("src/pay.atto:18",true,8,50).unwrap());
+    let rows=report["runtime_annotations"].as_array().unwrap();
+    let site=|line| rows.iter().flat_map(|r|r["sites"].as_array().unwrap()).find(|s|s["semantic_id"]==key(line)).unwrap();
+    assert_eq!(site(18)["observation"],"observed_hit");
+    assert_eq!(site(16)["observation"],"no_recorded_hit");
+    assert_eq!(site(17)["observation"],"unknown_unmapped");
+    assert_eq!(site(15)["observation"],"unknown_unmapped");
+    assert_eq!(site(14)["observation"],"unknown_unmapped");
+    assert_eq!(report["merge_eligible"],false);
+    let args=json!({"map_id":map,"run_id":"failed","semantic_id":seed,"depth":8,"limit":50});
+    assert_eq!(mcp::call_tool(&store,None,"atto_index_investigate_failure",&args).unwrap(),report);
+    let aql=format!("call atto_index_investigate_failure\nmap_id = \"{map}\"\nrun_id = \"failed\"\nsemantic_id = \"{seed}\"\ndepth = 8\nlimit = 50");
+    assert_eq!(mcp::call_tool(&store,None,"execute_aql",&json!({"query":aql})).unwrap(),report);
+    for run in ["partial","lost","sat","pass"] {
+        assert!(coverage::coverage_slice(&store,&map,run,&seed,8,50,true).is_err());
+    }
+    assert!(coverage::coverage_slice(&store,&map,"failed",&key(16),8,50,true).is_err());
+    assert!(coverage::coverage_slice(&store,&map,"failed",&key(17),8,50,false).is_err());
+    assert!(coverage::coverage_slice(&store,&map,"failed","unrelated",8,50,false).is_err());
+    assert!(coverage::coverage_slice(&store,&"b".repeat(64),"failed",&seed,8,50,true).is_err());
+    assert!(coverage::coverage_slice(&store,&map,"failed",&seed,9,50,true).is_err());
+    assert!(coverage::coverage_slice(&store,&map,"failed",&seed,8,51,true).is_err());
+    let unobserved=coverage::coverage_slice(&store,&map,"failed",&key(16),8,50,false).unwrap();
+    assert!(unobserved["seed"]["hit_count"].is_null());
+    assert!(store.conn.is_autocommit());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
