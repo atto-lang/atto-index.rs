@@ -16,6 +16,7 @@ jobs:
           node formal/scalar_edge_model.mjs
           node formal/argument_multiplicity_model.mjs
           node formal/ssa_dominance_model.mjs
+          node tests/ssa-evidence-v1.test.mjs
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
