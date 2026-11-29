@@ -764,14 +764,19 @@ fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&
         let base_changes = diff(&s_mb, &s_base);
         let conservative = conservative_impact(&s_mb, &s_base, &s_head, s_candidate.as_ref())?;
         let candidate = match (&candidate_tree, &s_candidate) {
-            (Some(tree), Some(m)) => json!({
+            (Some(tree), Some(m)) => {
+                // Reuse native ingestion and snapshot receipt algorithms; do not
+                // independently reimplement canonical fact/manifest hashing.
+                let receipt = candidate_static_receipt(m)?;
+                json!({
                 "status":"analyzed_declared_facts", "tree":tree, "resolution_commit":resolution,
-                "requires_resolution_review":resolution.is_some(), "base_to_candidate":diff(&s_base,m),
+                "requires_resolution_review":resolution.is_some(), "static_receipt":receipt,
+                "base_to_candidate":diff(&s_base,m),
                 "head_to_candidate":diff(&s_head,m), "ancestor_to_candidate":diff(&s_mb,m),
                 "rejected_units":m.iter().filter(|(_,(_,_,f))|f.unit.outcome=="rejected")
                     .map(|(p,(_,_,f))|json!({"unit":p,"diagnostic":f.unit.diagnostic})).collect::<Vec<_>>(),
                 "merge_eligible":false
-            }),
+            })},
             _ => json!({"status":if include_candidate {"unresolved_conflict"} else {"not_requested"},
                 "tree":null,"merge_eligible":false})
         };
@@ -900,6 +905,19 @@ fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&
     })()
 }
 
+// Rejected or empty candidate inventories cannot produce a static snapshot
+// usable by the coverage bridge. Preserve diagnostic analysis without a receipt.
+fn candidate_static_receipt(side: &Side) -> Result<Value> {
+    if side.is_empty() || side.values().any(|(_,_,f)| f.unit.outcome != "accepted") {
+        return Ok(Value::Null);
+    }
+    let mut store = crate::store::Store::open_memory()?;
+    for (_,_,f) in side.values() {
+        crate::ingest::replace_unit(&mut store, &f.unit, None, 0, 0)?;
+    }
+    crate::coverage::pr_snapshot(&store)
+}
+
 fn s_head_fp(s: &Side, key: &str) -> Option<String> {
     let (unit, f) = key.split_once("::")?;
     s.get(unit)
@@ -1025,5 +1043,24 @@ mod resolution_impact_tests {
         assert_eq!(reverse_closure(&root,&prior,10).unwrap().len(),2);
         assert_eq!(reverse_closure(&root,&union,10).unwrap(),
             BTreeSet::from(["changed".into(),"old".into(),"candidate".into(),"top".into()]));
+    }
+}
+
+#[cfg(test)]
+mod candidate_receipt_tests {
+    use super::*;
+    #[test]
+    fn candidate_receipt_matches_persisted_native_snapshot() {
+        let unit=crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        let source=include_str!("../tests/fixtures/src/pay.atto").to_owned();
+        let mut side=Side::new();
+        side.insert(unit.path.clone(),("blob".into(),summarize(&unit,&source),
+            Facts{unit:unit.clone(),source:source.clone(),fact_bytes:0}));
+        let mut store=crate::store::Store::open_memory().unwrap();
+        crate::ingest::replace_unit(&mut store,&unit,Some(&source),0,0).unwrap();
+        assert_eq!(candidate_static_receipt(&side).unwrap(),crate::coverage::pr_snapshot(&store).unwrap());
+        assert!(candidate_static_receipt(&Side::new()).unwrap().is_null());
+        side.values_mut().next().unwrap().2.unit.outcome="rejected".into();
+        assert!(candidate_static_receipt(&side).unwrap().is_null());
     }
 }
