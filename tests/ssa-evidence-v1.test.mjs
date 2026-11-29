@@ -1,4 +1,4 @@
-import {verifySsaEvidence} from '../tools/ssa-evidence-v1.mjs';
+import {verifySsaEvidence,compareSsaEvidence} from '../tools/ssa-evidence-v1.mjs';
 const digest='a'.repeat(64),unit='src/μ.atto';
 const c=(id,type,value)=>({id,type,op:'const',value});
 const op=(id,type,kind,...args)=>({id,type,op:kind,args});
@@ -95,3 +95,52 @@ for(let n=1;n<=4;n++){
   enumerate([]);
 }
 console.log(JSON.stringify({checks,valid,invalid,graphCases}));
+
+
+// These are constructed interoperability fixtures, not native compiler receipts.
+function compareFixture(a,b,expected,distinct=true){
+  const r=compareSsaEvidence(JSON.stringify(a),JSON.stringify(b),unit,digest);
+  if(r.equal!==expected||r.structural_candidate!==(expected&&distinct)||
+    r.distinct_declared_producers!==distinct||r.producer_attested||r.semantic_equivalence_proved||r.g8_certified)
+    throw Error('incorrect structural comparison');
+  comparisons++;
+}
+let comparisons=0;
+const clone=x=>JSON.parse(JSON.stringify(x));
+function rename(doc,prefix){
+  const d=clone(doc);
+  d.compiler='atto-source.cranelift';
+  for(const f of d.functions){
+    const ref=id=>prefix+id;
+    f.params.forEach(p=>p.id=ref(p.id));
+    for(const b of f.blocks){
+      for(const p of b.phis){p.id=ref(p.id);p.inputs.reverse();p.inputs.forEach(i=>i.id=ref(i.id));}
+      for(const o of b.ops){o.id=ref(o.id);if(o.args)o.args=o.args.map(ref);}
+      if(b.term.op==='return')b.term.value=ref(b.term.value);
+      if(b.term.op==='branch')b.term.cond=ref(b.term.cond);
+    }
+  }
+  d.functions.reverse();
+  return d;
+}
+for(const d of [diamond,loop,call]){
+  for(let n=0;n<64;n++)compareFixture(d,rename(d,'r'+n+'_'),true);
+  compareFixture(d,d,true,false);
+}
+let changed=rename(call,'r_');
+changed.functions.find(f=>f.id==='main/0').blocks[0].ops[0].value='43';
+compareFixture(call,changed,false);
+changed=rename(diamond,'r_');
+[changed.functions[0].blocks[0].term.yes,changed.functions[0].blocks[0].term.no]=
+  [changed.functions[0].blocks[0].term.no,changed.functions[0].blocks[0].term.yes];
+compareFixture(diamond,changed,false);
+changed=rename(call,'r_');
+changed.functions.find(f=>f.id==='main/0').blocks[0].ops[2].args=['r_arg'];
+compareFixture(call,changed,false);
+changed=rename(call,'r_');
+changed.source_sha256='b'.repeat(64);
+let refused=false;
+try{compareSsaEvidence(JSON.stringify(call),JSON.stringify(changed),unit,digest);}catch{refused=true;}
+if(!refused)throw Error('source mismatch admitted');
+comparisons++;
+console.log(JSON.stringify({comparisons}));
