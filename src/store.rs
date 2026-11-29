@@ -119,10 +119,31 @@ impl Store {
             return Err(format!("{}: no index (run `atto-index update <root>` first)", path.display()));
         }
         let conn = Connection::open_with_flags(path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX | rusqlite::OpenFlags::SQLITE_OPEN_URI)
             .map_err(err)?;
-        conn.execute_batch("PRAGMA query_only=ON;").map_err(err)?;
+        conn.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;").map_err(err)?;
         Ok(Store { conn })
+    }
+
+    /// Attach an operator-selected existing file. Bind both filename and alias;
+    /// restrict alias names and percent-encode URI components to force mode=ro.
+    pub fn attach_readonly(&self,alias:&str,path:&std::path::Path)->Result<()> {
+        if alias.is_empty() || alias.len()>32 || !alias.bytes().next().is_some_and(|b|b.is_ascii_alphabetic())
+            || !alias.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')
+            || ["main","temp"].iter().any(|n|alias.eq_ignore_ascii_case(n)) {
+            return Err("invalid attachment alias".into());
+        }
+        let path=path.canonicalize().map_err(err)?;
+        if !path.is_file(){return Err("attachment must be an existing regular file".into());}
+        let path=path.to_str().ok_or("attachment path must be UTF-8")?;
+        let mut uri=String::from("file:");
+        for b in path.bytes(){
+            if b.is_ascii_alphanumeric() || b"/-_.~:".contains(&b){uri.push(b as char);}
+            else{uri.push_str(&format!("%{b:02X}"));}
+        }
+        uri.push_str("?mode=ro");
+        self.conn.execute("ATTACH DATABASE ?1 AS ?2",params![uri,alias]).map_err(err)?;
+        Ok(())
     }
 
     pub fn open_memory() -> Result<Store> {

@@ -62,8 +62,6 @@ pub fn tools() -> Value {
          "inputSchema": s(&[("target","string",T),("task","string","bug | refactor | memory | perf | general"),("max_tokens","integer","default 6000")], &["target"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
-        {"name":"atto_index_query","description":"Read-only SQL over the index (tables: units, functions, bindings, refs, field_refs, calls, flows, guards, sites; attached runtime DBs as runtime.*). WITH RECURSIVE works for custom reachability rules.",
-         "inputSchema": s(&[("sql","string","SELECT or WITH query"),("limit","integer","default 200")], &["sql"])}
     ])
 }
 
@@ -100,7 +98,7 @@ pub fn call_tool(store: &Store, root: Option<&std::path::Path>, name: &str, a: &
             if let Some(r) = root { v["freshness"] = crate::update::staleness(store, r)?; }
             Ok(v)
         }
-        "atto_index_query" => ix.sql(text(a, "sql")?, num(a, "limit", 200)),
+        "atto_index_query" => Err("arbitrary SQL is disabled in MCP; use typed index tools".into()),
         _ => Err(format!("unknown tool '{name}'")),
     }
 }
@@ -117,8 +115,22 @@ fn reply(out: &mut impl Write, id: &Value, result: std::result::Result<Value, (i
 pub fn serve(opts: ServeOptions) -> Result<()> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let line = line.map_err(crate::err)?;
+    let mut input=stdin.lock();
+    loop {
+        let mut line=Vec::new();
+        loop {
+            let buf=input.fill_buf().map_err(crate::err)?;
+            if buf.is_empty() {
+                if line.is_empty(){return Ok(());}
+                return Err("unterminated MCP message".into());
+            }
+            let end=buf.iter().position(|b|*b==b'\n');
+            let n=end.map_or(buf.len(),|i|i+1);
+            if line.len()+n>65536{return Err("MCP message exceeds 64 KiB".into());}
+            line.extend_from_slice(&buf[..n]);input.consume(n);
+            if end.is_some(){break;}
+        }
+        let line=std::str::from_utf8(&line).map_err(crate::err)?;
         if line.trim().is_empty() { continue; }
         let req: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
@@ -149,12 +161,13 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     }
                     let store = Store::open_readonly(&opts.db)?;
                     for (alias, path) in &opts.attach {
-                        store.conn.execute(&format!("ATTACH DATABASE ?1 AS {alias}"), [path.to_string_lossy()]).map_err(crate::err)?;
+                        store.attach_readonly(alias,path)?;
                     }
                     call_tool(&store, opts.root.as_deref(), &name, &args)
                 })();
                 Ok(match r {
-                    Ok(v) => json!({"content":[{"type":"text","text": v.to_string()}], "structuredContent": v, "isError": false}),
+                    Ok(v) if v.to_string().len()<=262144 => json!({"content":[{"type":"text","text": v.to_string()}], "structuredContent": v, "isError": false}),
+                    Ok(_) => json!({"content":[{"type":"text","text":"response exceeds 256 KiB; reduce query budget"}],"isError":true}),
                     Err(e) => json!({"content":[{"type":"text","text": e}], "isError": true}),
                 })
             }

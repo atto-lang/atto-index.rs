@@ -66,3 +66,7 @@ The three databases are physically separate. Rebuilding the static index never d
 ## Status
 
 This is the first vertical slice. One compiler emits facts (atto-source.rs, single source files). See [docs/ROADMAP.md](docs/ROADMAP.md) for what is not yet indexed. Gaps are reported per function rather than hidden.
+
+### MCP trust boundary
+
+MCP exposes typed queries only; arbitrary SQL remains a local developer CLI operation. Attachments are operator-selected existing files opened with `mode=ro`, with validated aliases. MCP input and output have explicit size limits. No guest runtime or JIT dependency.

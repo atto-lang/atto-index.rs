@@ -842,27 +842,28 @@ pub fn shrink(mut v: Value, tokens: usize) -> Value {
 }
 
 fn halve_longest(v: &mut Value) -> bool {
-    fn find(v: &mut Value, best: &mut Option<(usize, *mut Vec<Value>)>) {
+    fn max_len(v:&Value)->usize {
         match v {
-            Value::Array(a) => {
-                if a.len() > 1 && best.as_ref().is_none_or(|(n, _)| a.len() > *n) { *best = Some((a.len(), a as *mut _)); }
-                for x in a.iter_mut() { find(x, best); }
+            Value::Array(a)=>a.len().max(a.iter().map(max_len).max().unwrap_or(0)),
+            Value::Object(m)=>m.values().map(max_len).max().unwrap_or(0),
+            _=>0,
+        }
+    }
+    fn truncate_first(v:&mut Value,n:usize)->bool {
+        match v {
+            Value::Array(a) if a.len()==n => {
+                a.truncate(n/2);
+                // Preserve the truncation marker without keeping the same
+                // number of entries for a two-element array.
+                if n>2 {a.push(json!({"truncated":n-n/2}));}
+                else {a[0]=json!({"truncated":n});}
+                true
             }
-            Value::Object(m) => for x in m.values_mut() { find(x, best) },
-            _ => {}
+            Value::Array(a)=>a.iter_mut().any(|x|truncate_first(x,n)),
+            Value::Object(m)=>m.values_mut().any(|x|truncate_first(x,n)),
+            _=>false,
         }
     }
-    let mut best = None;
-    find(v, &mut best);
-    match best {
-        Some((n, p)) => {
-            // SAFETY: `p` points into `v`, which is exclusively borrowed here
-            // and not otherwise accessed while the pointer is used.
-            let a = unsafe { &mut *p };
-            a.truncate(n / 2);
-            a.push(json!({"truncated": n - n / 2}));
-            true
-        }
-        None => false,
-    }
+    let n=max_len(v);
+    n>1 && truncate_first(v,n)
 }
