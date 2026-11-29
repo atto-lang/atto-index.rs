@@ -47,8 +47,7 @@ pub(crate) fn canonical(v: &Value) -> String {
     v.to_string() // serde_json maps are sorted: canonical key order
 }
 
-fn multiset(text: &str) -> Result<BTreeMap<String, i64>> {
-    let unit = crate::facts::parse(text)?;
+fn multiset(unit: &crate::facts::Unit) -> Result<BTreeMap<String, i64>> {
     let mut m = BTreeMap::new();
     let header = json!({"kind": "unit", "unit": unit.path, "source_sha256": unit.sha256, "outcome": unit.outcome});
     *m.entry(canonical(&header)).or_insert(0) += 1;
@@ -59,7 +58,20 @@ fn multiset(text: &str) -> Result<BTreeMap<String, i64>> {
 }
 
 pub fn compare(left: &str, right: &str) -> Result<Value> {
-    let (a, b) = (multiset(left)?, multiset(right)?);
+    let left = crate::facts::parse(left)?;
+    let right = crate::facts::parse(right)?;
+    let declared_full = |u: &crate::facts::Unit| {
+        let functions: Vec<_> = u.records.iter().filter(|r| r["kind"] == "function").collect();
+        u.outcome == "accepted" && !functions.is_empty()
+            && functions.iter().all(|r| r["coverage"] == "full"
+                && r["gaps"].as_array().is_some_and(Vec::is_empty))
+    };
+    let distinct_producer_labels = !left.compiler.is_empty() && !right.compiler.is_empty()
+        && left.compiler != right.compiler;
+    let matching_source_claim = left.path == right.path && left.sha256 == right.sha256
+        && left.sha256.len() == 64 && left.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let full_declared_profile = declared_full(&left) && declared_full(&right);
+    let (a, b) = (multiset(&left)?, multiset(&right)?);
     let mut only_left = Vec::new();
     let mut only_right = Vec::new();
     let mut by_kind: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new(); // (left, right, matched)
@@ -88,6 +100,11 @@ pub fn compare(left: &str, right: &str) -> Result<Value> {
     let equal = only_left.is_empty() && only_right.is_empty();
     Ok(json!({
         "equal": equal,
+        "distinct_producer_labels": distinct_producer_labels,
+        "matching_source_claim": matching_source_claim,
+        "full_declared_profile": full_declared_profile,
+        "parity_candidate": equal && distinct_producer_labels && matching_source_claim && full_declared_profile,
+        "parity_certified": false,
         "by_kind": by_kind.iter().map(|(k, (l, r, m))| json!({"kind": k, "left": l, "right": r, "matched": m})).collect::<Vec<_>>(),
         "only_left": only_left, "only_right": only_right,
         "scope": "position-free facts; spans, condition text and producer identity are not compared",
