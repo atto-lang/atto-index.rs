@@ -11,6 +11,7 @@ jobs:
           python3 formal/web_policy_model.py
           node tests/web_browser.test.js
           node formal/source_bound_model.mjs
+          python3 formal/coverage_join_model.py
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |

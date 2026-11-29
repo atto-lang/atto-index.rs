@@ -133,9 +133,9 @@ pub fn gaps(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
     let next = rows.last().map(|r| r.0);
     let mut gaps = Vec::new();
     for (ordinal, id, kind, symbol, file, line, col, covered, asserted) in rows {
-        // Only explicit compiler-issued keys can join, and the declared unit and start position must agree. Never guess from positions alone.
+        // Require explicit typed keys, declared unit and start position. Coverage-only events remain unlinked; never guess from positions alone.
         let mut q=tx.prepare(include_str!("coverage_site_candidates.sql")).map_err(err)?;
-        let candidates=q.query_map(params![&id,&file,line,col],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+        let candidates=q.query_map(params![&id,&file,line,col,&kind],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
         let mapping = if candidates.len() == 1 {
             "matched"
         } else if candidates.is_empty() {

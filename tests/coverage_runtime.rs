@@ -32,7 +32,7 @@ fn exact_manifest_and_assertion_gap_queries() {
     let payload = serde_json::json!({"build":{"static_manifest_sha256":digest}}).to_string();
     runtime
         .execute(
-            "INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux','tree',5)",
+            "INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux','tree',7)",
             params![map, payload],
         )
         .unwrap();
@@ -70,16 +70,21 @@ fn exact_manifest_and_assertion_gap_queries() {
         runtime.execute("INSERT INTO cov_sites VALUES (?1,?2,?3,'region','f',?4,?5,?6)",
             params![map,ordinal,id,file,line,col]).unwrap();
     }
+    // Correct key and position, but the wrong obligation category.
+    runtime.execute("INSERT INTO cov_sites VALUES (?1,5,'src/pay.atto::charge/2','region','charge','src/pay.atto',21,5)",[&map]).unwrap();
+    runtime.execute("INSERT INTO cov_sites VALUES (?1,6,'src/pay.atto::main/0','function','main','src/pay.atto',32,5)",[&map]).unwrap();
     drop(runtime);
     drop(store);
     let store = Store::open_readonly(&static_path).unwrap();
     store.attach_readonly("runtime", &runtime_path).unwrap();
     let v = coverage::gaps(&store, &map, -1, 100).unwrap();
-    assert_eq!(v["gaps"].as_array().unwrap().len(), 4);
-    for gap in &v["gaps"].as_array().unwrap()[1..] {
+    assert_eq!(v["gaps"].as_array().unwrap().len(), 6);
+    for gap in &v["gaps"].as_array().unwrap()[1..5] {
         assert_eq!(gap["mapping"], "unmapped");
         assert_eq!(gap["static_candidates"], serde_json::json!([]));
     }
+    assert_eq!(v["gaps"][5]["mapping"], "matched");
+    assert_eq!(v["gaps"][5]["static_candidates"][0]["kind"], "function");
     assert_eq!(v["gaps"][0]["mapping"], "matched");
     assert_eq!(v["gaps"][0]["static_candidates"][0]["kind"], "site");
     assert_eq!(v["gaps"][0]["covered"], true);
