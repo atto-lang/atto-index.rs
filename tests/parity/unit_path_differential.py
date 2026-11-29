@@ -1,6 +1,6 @@
-"""Run exact JS and LLVM logical-path helpers against a Python UTF-8 oracle.
+"""Run exact JS, LLVM and optional Java logical-path helpers against a Python UTF-8 oracle.
 Trusted local toolchain files only; no downloads, compiler or guest parity claim.
-Usage: python3 unit_path_differential.py LLVM_HEADER JS_MODULE
+Usage: python3 unit_path_differential.py LLVM_HEADER JS_MODULE [JAVA_SOURCE]
 """
 import hashlib
 import itertools
@@ -40,14 +40,49 @@ for(const line of readFileSync(0,'ascii').split('\n').slice(0,-1)){
 process.stdout.write(result);
 '''
 
+JAVA = r'''
+import java.io.*;
+import java.nio.*;
+import java.nio.charset.*;
+import java.util.HexFormat;
+public class Driver {
+    // METHOD
+    public static void main(String[] args) throws Exception {
+        var reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.US_ASCII));
+        var decoder = StandardCharsets.UTF_8.newDecoder();
+        var out = new BufferedOutputStream(System.out);
+        for (String line; (line=reader.readLine())!=null;) {
+            boolean valid=false;
+            try {
+                String s=decoder.decode(ByteBuffer.wrap(HexFormat.of().parseHex(line))).toString();
+                valid=validUnitPath(s);
+            } catch (CharacterCodingException ignored) {}
+            out.write(valid?'1':'0');
+        }
+        out.flush();
+    }
+}
+'''
+
+def java_method(source):
+    # The isolated method has no nested braced blocks in the current producer.
+    start=source.index('public static boolean validUnitPath(String path) {')
+    end=source.index('\n    }',start)+len('\n    }')
+    method=source[start:end]
+    if method.count('{')!=1 or method.count('}')!=1:
+        raise ValueError('review changed Java helper extraction')
+    return method
+
 def reference(raw):
     try: s=raw.decode('utf-8','strict')
     except UnicodeError: return False
     return bool(s) and not any(ord(c)<32 or 127<=ord(c)<=159 or c in ':\\' for c in s) and all(p not in ('','.','..') for p in s.split('/'))
 
 def main():
-    header, module = [pathlib.Path(p).resolve(strict=True) for p in sys.argv[1:]]
-    before = [hashlib.sha256(p.read_bytes()).hexdigest() for p in (header,module)]
+    paths = [pathlib.Path(p).resolve(strict=True) for p in sys.argv[1:]]
+    if len(paths) not in (2,3): raise ValueError("expected LLVM_HEADER JS_MODULE [JAVA_SOURCE]")
+    header, module = paths[:2]
+    before = [hashlib.sha256(p.read_bytes()).hexdigest() for p in paths]
     parts = ['', '.', '..', 'a', 'é', 'a b', 'a"b', 'a:b', 'a\\b', '\x00', '🙂']
     raw = [b'src/x'+chr(cp).encode('utf-8','surrogatepass')+b'y.atto' for cp in range(0x110000)]
     raw.extend(b'src/x'+bytes((a,b))+b'y.atto' for a,b in itertools.product(range(256),repeat=2))
@@ -65,11 +100,18 @@ def main():
         subprocess.run([env.get('CXX','g++'),'-std=c++17','-O2','-Wall','-Wextra','-Werror',str(root/'driver.cpp'),'-o',str(root/'driver')],check=True,timeout=60)
         cpp=subprocess.run([str(root/'driver')],input=payload,capture_output=True,check=True,timeout=60).stdout
         js=subprocess.run([env.get('NODE','node'),str(root/'driver.mjs'),str(module)],input=payload,capture_output=True,check=True,timeout=60).stdout
-    for name,observed in [('LLVM helper',cpp),('JS helper',js)]:
+        results=[('LLVM helper',cpp),('JS helper',js)]
+        if len(paths)==3:
+            method=java_method(paths[2].read_text())
+            (root/'Driver.java').write_text(JAVA.replace('// METHOD',method))
+            subprocess.run([env.get('JAVAC','javac'),str(root/'Driver.java')],check=True,timeout=60)
+            java=subprocess.run([env.get('JAVA','java'),'-cp',str(root),'Driver'],input=payload,capture_output=True,check=True,timeout=60).stdout
+            results.append(('Java helper',java))
+    for name,observed in results:
         if len(observed)!=len(expected) or observed!=expected:
             i=next((i for i,(a,b) in enumerate(zip(observed,expected)) if a!=b),min(len(observed),len(expected)))
             raise RuntimeError(f'{name}: mismatch at {i}')
-    if before!=[hashlib.sha256(p.read_bytes()).hexdigest() for p in (header,module)]: raise RuntimeError('helper changed')
-    print(json.dumps({'cases':len(raw),'mismatches':0,'output_sha256':hashlib.sha256(expected).hexdigest(),'llvm_header_sha256':before[0],'js_module_sha256':before[1],'scope':'isolated helpers, not compiler or guest parity'}))
+    if before!=[hashlib.sha256(p.read_bytes()).hexdigest() for p in paths]: raise RuntimeError('helper changed')
+    print(json.dumps({'cases':len(raw),'mismatches':0,'output_sha256':hashlib.sha256(expected).hexdigest(),'llvm_header_sha256':before[0],'js_module_sha256':before[1],'java_method_sha256':hashlib.sha256(method.encode()).hexdigest() if len(paths)==3 else None,'java_source_sha256':before[2] if len(paths)==3 else None,'scope':'isolated helpers, not compiler or guest parity'}))
 
 if __name__=='__main__': main()
