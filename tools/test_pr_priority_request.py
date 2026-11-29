@@ -3,7 +3,8 @@ import itertools
 import unittest
 import test_pr_snapshot as fixtures
 from pr_bind import source_hashes
-from pr_priority_request import prepare, load
+from pr_priority_request import prepare, load, static_snapshot_id
+from pr_resolution import resolved_snapshot
 
 
 class HandoffTests(unittest.TestCase):
@@ -25,6 +26,7 @@ class HandoffTests(unittest.TestCase):
         receipt = dict(schema='atto-pr-static-snapshot-v1', snapshot_id='1'*64,
                        static_manifest_sha256='2'*64, source_sha256_by_unit=actual.copy(),
                        units={path:'5'*64 for path in actual})
+        receipt['snapshot_id'] = expected['static_snapshot_id'] = static_snapshot_id('2'*64, receipt['units'])
         analysis = dict(base=dict(commit=b), head=dict(commit=h), merge_base=self.o,
                         compiler_binary_sha256='4'*64, merge_eligible=False,
                         candidate=dict(status='analyzed_declared_facts', tree=tree,
@@ -54,7 +56,8 @@ class HandoffTests(unittest.TestCase):
             (['candidate','static_receipt','snapshot_id'],'6'*64),
             (['candidate','static_receipt','static_manifest_sha256'],'7'*64),
             (['candidate','static_receipt','source_sha256_by_unit','a.atto'],'8'*64),
-            (['conservative_impact','candidate_included'],False)]
+            (['conservative_impact','candidate_included'],False),
+            (['candidate','static_receipt','units','a.atto'],'9'*64)]
         for flags in itertools.product((False,True), repeat=len(mutations)):
             changed = copy.deepcopy(analysis)
             for flag,(path,value) in zip(flags,mutations):
@@ -82,9 +85,23 @@ class HandoffTests(unittest.TestCase):
             with self.assertRaises(ValueError): prepare(snap,actual,changed,expected)
         with self.assertRaises(ValueError): prepare(snap,actual,analysis,dict(expected,snapshot_id='9'*64))
 
+    def test_resolution_identity_and_unresolved_candidate(self):
+        snap,actual,analysis,expected=self.reports()
+        b,h=analysis['base']['commit'],analysis['head']['commit']
+        tree=snap['snapshot']['candidate_tree']
+        commit=self.git('commit-tree',tree,'-p',b,'-p',h,'-m','resolution')
+        resolved=resolved_snapshot(str(self.root),'atto-lang/example',1,b,h,commit)
+        expected['snapshot_id']=resolved['snapshot_id']
+        analysis['candidate']['resolution_commit']=commit
+        analysis['candidate']['requires_resolution_review']=True
+        self.assertEqual(prepare(resolved,actual,analysis,expected)['resolution_commit'],commit)
+        with self.assertRaises(ValueError): prepare(snap,actual,analysis,expected)
+        unresolved=copy.deepcopy(resolved);unresolved['snapshot']['candidate_tree']=None
+        with self.assertRaises(ValueError): prepare(unresolved,actual,analysis,expected)
+
     def test_strict_json(self):
         p=self.root/'bad.json'
-        for raw in ('{"a":1,"a":2}', '{"a":NaN}', '{"a":Infinity}', '{"a":-Infinity}'):
+        for raw in ('{"a":1,"a":2}', '{"a":NaN}', '{"a":Infinity}', '{"a":-Infinity}', '{"a":1e999}'):
             p.write_text(raw)
             with self.assertRaises(ValueError): load(p)
 
