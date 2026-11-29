@@ -28,7 +28,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+use std::io::Read;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -212,6 +214,76 @@ fn atto_blobs(repo: &Path, commit: &str) -> Result<BTreeMap<String, String>> {
     Ok(m)
 }
 
+const COMPILER_DEADLINE:Duration=Duration::from_secs(60);
+const DIAGNOSTIC_CAP:usize=64*1024;
+
+/// The trusted compiler writes facts to a sidecar, never stdout. Bound the
+/// diagnostic pipe while waiting for both child exit and EOF. Operational
+/// failure prevents the caller from opening the publication transaction.
+/// Direct-child supervision only: not a descendant or OS memory sandbox.
+fn supervise(cmd:&mut Command, timeout:Duration)->Result<(ExitStatus,Vec<u8>)>{
+    use std::sync::mpsc;
+    let deadline=Instant::now()+timeout;
+    let mut child=cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(err)?;
+    let result=(|| -> Result<(ExitStatus,Vec<u8>)>{
+        let pipe=child.stderr.take().ok_or("missing compiler stderr")?;
+        let (tx,rx)=mpsc::channel();
+        std::thread::Builder::new().spawn(move||{
+            let mut bytes=Vec::new();
+            let result=pipe.take((DIAGNOSTIC_CAP+1) as u64).read_to_end(&mut bytes)
+                .map_err(err).and_then(|_|{
+                    if bytes.len()>DIAGNOSTIC_CAP{Err("compiler diagnostic budget exceeded".into())}
+                    else{Ok(bytes)}
+                });
+            let _=tx.send(result);
+        }).map_err(err)?;
+        let mut status=None;
+        let mut diagnostics=None;
+        loop{
+            if Instant::now()>=deadline{return Err("compiler deadline exceeded; no PR facts admitted".into());}
+            if status.is_none(){status=child.try_wait().map_err(err)?;}
+            if let Some(exit)=status{
+                if !matches!(exit.code(), Some(0 | 1)) {
+                    return Err("compiler operational failure; no PR facts admitted".into());
+                }
+                if let Some(bytes)=diagnostics.take(){return Ok((exit,bytes));}
+            }
+            if diagnostics.is_none(){
+                match rx.recv_timeout(Duration::from_millis(10)){
+                    Ok(r)=>diagnostics=Some(r?),
+                    Err(mpsc::RecvTimeoutError::Timeout)=>{},
+                    Err(mpsc::RecvTimeoutError::Disconnected)=>return Err("compiler diagnostic reader failed".into()),
+                }
+            }else{std::thread::sleep(Duration::from_millis(10));}
+        }
+    })();
+    if result.is_err(){let _=child.kill();let _=child.wait();}
+    result
+}
+
+const PR_PROBE_SOURCE: &str = "fnc main(): int {\n  return 0;\n}\n";
+
+fn pr_compiler_probe(compiler: &Path, scratch: &Path) -> Result<Unit> {
+    let probe = scratch.join("probe.atto");
+    let out = scratch.join("probe.jsonl");
+    std::fs::write(&probe, PR_PROBE_SOURCE).map_err(err)?;
+    let mut cmd = Command::new(compiler);
+    cmd.current_dir(scratch).arg("--check").arg("probe.atto")
+        .arg("--index").arg(&out).arg("--index-unit").arg("probe.atto");
+    let (status, _) = supervise(&mut cmd, COMPILER_DEADLINE)?;
+    if status.code() != Some(0) {
+        return Err("PR compiler identity probe rejected".into());
+    }
+    let unit = crate::facts::parse(&read_pr_facts(&out)?)?;
+    if unit.outcome != "accepted" || unit.diagnostic.is_some()
+        || unit.path != "probe.atto" || unit.sha256 != hex(PR_PROBE_SOURCE.as_bytes())
+        || unit.compiler.trim().is_empty() || unit.compiler_version.trim().is_empty()
+        || !unit.records.iter().any(|r| r["kind"] == "function" && r["qname"] == "main") {
+        return Err("PR compiler identity probe source or declaration mismatch".into());
+    }
+    Ok(unit)
+}
+
 const SOURCE_LIMIT: usize = 16 * 1024 * 1024;
 const FACTS_LIMIT: usize = 64 * 1024 * 1024;
 const SIDE_BYTES_LIMIT: usize = 256 * 1024 * 1024;
@@ -281,26 +353,25 @@ fn facts_for(
     std::fs::create_dir_all(src.parent().unwrap_or(&dir)).map_err(err)?;
     std::fs::write(&src, source.as_bytes()).map_err(err)?;
     let out = dir.join("facts.jsonl");
-    let r = Command::new(compiler)
-        .current_dir(&dir)
+    let mut cmd = Command::new(compiler);
+    cmd.current_dir(&dir)
         .arg("--check")
         .arg(path)
         .arg("--index")
         .arg(&out)
         .arg("--index-unit")
-        .arg(path)
-        .output()
-        .map_err(|e| format!("attoc: {e}"))?;
+        .arg(path);
+    let (status, diagnostics) = supervise(&mut cmd, COMPILER_DEADLINE)?;
     if !out.exists() {
         return Err(format!(
             "{path}: attoc wrote no facts: {}",
-            String::from_utf8_lossy(&r.stderr).trim()
+            String::from_utf8_lossy(&diagnostics).trim()
         ));
     }
     let text = read_pr_facts(&out)?;
     let unit = validate_facts(&text, &source, path, identity)?;
     let expected = if unit.outcome == "accepted" { 0 } else { 1 };
-    if r.status.code() != Some(expected) {
+    if status.code() != Some(expected) {
         return Err(format!("{path}: compiler exit does not match fact outcome"));
     }
     if compiler_digest(compiler)? != binary {
@@ -750,7 +821,7 @@ fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&
     let scratch = Scratch::new()?;
     let compiler = resolve_compiler(&opts.attoc)?;
     let binary = compiler_digest(&compiler)?;
-    let identity = crate::update::attoc_version(&compiler, &scratch.0, None)?;
+    let identity = pr_compiler_probe(&compiler, &scratch.0)?;
     (|| -> Result<Value> {
         let s_mb = side(opts, &compiler, &identity, &binary, &mb, &scratch.0)?;
         let s_base = side(opts, &compiler, &identity, &binary, &base, &scratch.0)?;
