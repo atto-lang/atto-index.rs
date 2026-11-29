@@ -36,13 +36,61 @@ pub struct IngestStats { pub path: String, pub rows: usize, pub generation: i64 
 /// Replace (or insert) `unit` in one transaction. `source` is stored for
 /// snippets; `size`/`mtime_ns` are the stat fast path for `update`.
 pub fn replace_unit(store: &mut Store, unit: &Unit, source: Option<&str>, size: i64, mtime_ns: i64) -> Result<IngestStats> {
+    let base = store.generation()?;
+    let tx = store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let generation = next_generation(&tx, base)?;
+    let rows = insert_unit(&tx, unit, source, size, mtime_ns, generation)?;
+    tx.execute("UPDATE meta SET value=?1 WHERE key='generation'", params![generation.to_string()]).map_err(err)?;
+    tx.commit().map_err(err)?;
+    Ok(IngestStats { path: unit.path.clone(), rows, generation })
+}
+
+fn next_generation(tx: &rusqlite::Transaction<'_>, base: i64) -> Result<i64> {
+    let g: String = tx.query_row("SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)).map_err(err)?;
+    if g.parse::<i64>().map_err(err)? != base { return Err("index changed during refresh; retry".into()); }
+    base.checked_add(1).ok_or_else(|| "index generation overflow".into())
+}
+
+pub struct PreparedUnit {
+    pub unit: Unit,
+    pub source: String,
+    pub size: i64,
+    pub mtime_ns: i64,
+}
+
+/// Publish changed units and deletions in one CAS-guarded transaction.
+pub fn apply_refresh(store: &mut Store, base: i64, units: &[PreparedUnit], removed: &[String]) -> Result<(usize, usize, i64)> {
+    let mut seen = std::collections::BTreeSet::new();
+    for p in units {
+        if !seen.insert(p.unit.path.as_str()) { return Err("duplicate refresh unit".into()); }
+        if crate::update::hex_sha256(p.source.as_bytes()) != p.unit.sha256 {
+            return Err("refresh source hash mismatch".into());
+        }
+    }
+    for p in removed {
+        if !seen.insert(p.as_str()) { return Err("duplicate refresh deletion".into()); }
+    }
+    let tx = store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let generation = next_generation(&tx, base)?;
+    if seen.is_empty() { tx.commit().map_err(err)?; return Ok((0,0,base)); }
+    let mut rows = 0usize;
+    for p in units {
+        rows += insert_unit(&tx, &p.unit, Some(&p.source), p.size, p.mtime_ns, generation)?;
+    }
+    let mut deleted = 0usize;
+    for p in removed {
+        let n = tx.execute("DELETE FROM units WHERE path=?1", params![p]).map_err(err)?;
+        if n != 1 { return Err(format!("refresh deletion missing: {p}")); }
+        deleted += n;
+    }
+    tx.execute("UPDATE meta SET value=?1 WHERE key='generation'", params![generation.to_string()]).map_err(err)?;
+    tx.commit().map_err(err)?;
+    Ok((rows, deleted, generation))
+}
+
+fn insert_unit(tx: &rusqlite::Transaction<'_>, unit: &Unit, source: Option<&str>, size: i64, mtime_ns: i64, generation: i64) -> Result<usize> {
     let u = unit.path.as_str();
-    let tx = store.conn.transaction().map_err(err)?;
     tx.execute("DELETE FROM units WHERE path=?1", params![u]).map_err(err)?;
-    let generation: i64 = {
-        let g: String = tx.query_row("SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)).map_err(err)?;
-        g.parse::<i64>().map_err(err)? + 1
-    };
     tx.execute(
         "INSERT INTO units(path,sha256,size,mtime_ns,compiler,compiler_version,compiler_git_sha,schema,outcome,diagnostic,lines,source,generation)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
@@ -118,9 +166,7 @@ pub fn replace_unit(store: &mut Store, unit: &Unit, source: Option<&str>, size: 
             rows += 1;
         }
     }
-    tx.execute("UPDATE meta SET value=?1 WHERE key='generation'", params![generation.to_string()]).map_err(err)?;
-    tx.commit().map_err(err)?;
-    Ok(IngestStats { path: unit.path.clone(), rows, generation })
+    Ok(rows)
 }
 
 /// Parse and ingest one facts file.

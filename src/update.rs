@@ -5,7 +5,7 @@
 //! 2. Hash every source; size and mtime are advisory, not freshness proof.
 //! 3. Reuse unchanged content without writing stat metadata.
 //! 4. Changed units are compiled by `attoc --check <file> --index <facts>`
-//!    in parallel (`--jobs`), then replaced one transaction each.
+//!    in parallel (`--jobs`), then published in one workspace transaction.
 //! 5. Units whose file disappeared are deleted (cascade).
 //!
 //! Nothing outside the changed units is rewritten.
@@ -97,15 +97,18 @@ pub fn update(store: &mut Store, opts: &UpdateOptions) -> Result<Value> {
 
 fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &Path, t0: Instant) -> Result<Value> {
     let version = attoc_version(&opts.attoc, scratch)?;
+    let base = store.generation()?;
     let files = scan(root)?;
     let known: std::collections::BTreeMap<String, (String, i64, i64, String)> = store.unit_inventory()?
         .into_iter().map(|(p, s, z, m, v)| (p, (s, z, m, v))).collect();
     let mut todo: Vec<(&FileStat, Vec<u8>, String)> = Vec::new();
     let mut unchanged = 0usize;
+    let mut manifest = std::collections::BTreeMap::new();
     for f in &files {
         let prior = known.get(&f.rel);
         let bytes = std::fs::read(&f.abs).map_err(|e| format!("{}: {e}", f.abs.display()))?;
         let sha = hex_sha256(&bytes);
+        manifest.insert(f.rel.clone(), sha.clone());
         if !opts.force {
             if let Some((psha, _, _, v)) = prior {
                 if *psha == sha && *v == version {
@@ -118,9 +121,9 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
     }
     // Compile changed units in parallel; ingest serially (one writer).
     let jobs = opts.jobs.max(1);
-    let results: Vec<std::result::Result<PathBuf, String>> = {
+    let results: Vec<std::result::Result<(PathBuf, bool), String>> = {
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let slots: Vec<std::sync::Mutex<Option<std::result::Result<PathBuf, String>>>> =
+        let slots: Vec<std::sync::Mutex<Option<std::result::Result<(PathBuf, bool), String>>>> =
             todo.iter().map(|_| std::sync::Mutex::new(None)).collect();
         std::thread::scope(|sc| {
             for _ in 0..jobs.min(todo.len().max(1)) {
@@ -134,7 +137,7 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
                         .arg("--index-unit").arg(&f.rel);
                     if let Some(sha) = &opts.compiler_git_sha { cmd.arg("--compiler-git-sha").arg(sha); }
                     let r = match cmd.output() {
-                        Ok(o) if out.exists() => { let _ = o; Ok(out) }
+                        Ok(o) if out.exists() && o.status.code().is_some() => Ok((out, o.status.success()))
                         Ok(o) => Err(format!("{}: attoc wrote no facts (exit {:?}): {}", f.rel, o.status.code(),
                             String::from_utf8_lossy(&o.stderr).trim())),
                         Err(e) => Err(format!("{}: cannot run attoc: {e}", f.rel)),
@@ -145,30 +148,29 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
         });
         slots.into_iter().map(|m| m.into_inner().unwrap().unwrap_or_else(|| Err("not run".into()))).collect()
     };
+    let mut prepared = Vec::new();
     let mut reindexed = Vec::new();
-    let mut failed = Vec::new();
-    let mut rows = 0usize;
     for ((f, bytes, sha), r) in todo.iter().zip(results) {
-        match r.and_then(|facts| {
-            let text = std::fs::read_to_string(&facts).map_err(err)?;
-            let unit = crate::facts::parse(&text)?;
-            if unit.path != f.rel || unit.compiler_version != version || unit.sha256 != *sha {
-                return Err(format!("{}: file changed while indexing (retry)", f.rel));
-            }
-            // Reject a compiler result if the source changed after planning.
-            if hex_sha256(&std::fs::read(&f.abs).map_err(err)?) != *sha {
-                return Err(format!("{}: source changed during refresh (retry)", f.rel));
-            }
-            let src = std::str::from_utf8(bytes).map_err(err)?;
-            crate::ingest::replace_unit(store, &unit, Some(src), f.size, f.mtime_ns)
-        }) {
-            Ok(s) => { rows += s.rows; reindexed.push(json!({"unit": f.rel})); }
-            Err(e) => failed.push(json!({"unit": f.rel, "error": e})),
+        let (facts, success) = r?;
+        let text = std::fs::read_to_string(&facts).map_err(err)?;
+        let unit = crate::facts::parse(&text)?;
+        if unit.path != f.rel || unit.sha256 != *sha || unit.compiler_version != version ||
+            success != (unit.outcome == "accepted") ||
+            (opts.compiler_git_sha.is_some() && unit.compiler_git_sha != opts.compiler_git_sha) {
+            return Err(format!("{}: compiler facts do not match source, identity or exit status (retry)", f.rel));
         }
+        let source = String::from_utf8(bytes.clone()).map_err(err)?;
+        prepared.push(crate::ingest::PreparedUnit { unit, source, size: f.size, mtime_ns: f.mtime_ns });
+        reindexed.push(json!({"unit": f.rel}));
     }
-    let on_disk: std::collections::BTreeSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
-    let gone: Vec<String> = known.keys().filter(|p| !on_disk.contains(p.as_str())).cloned().collect();
-    let removed = store.remove_units(&gone)?;
+    // Recheck the manifest before publication; not an immutable filesystem snapshot.
+    let mut recheck = std::collections::BTreeMap::new();
+    for f in scan(root)? {
+        recheck.insert(f.rel, hex_sha256(&std::fs::read(f.abs).map_err(err)?));
+    }
+    if recheck != manifest { return Err("workspace changed during refresh; retry".into()); }
+    let gone: Vec<String> = known.keys().filter(|p| !manifest.contains_key(*p)).cloned().collect();
+    let (rows, removed, generation) = crate::ingest::apply_refresh(store, base, &prepared, &gone)?;
     Ok(json!({
         "root": root.display().to_string(),
         "compiler_version": version,
@@ -177,9 +179,9 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
         "reindexed": reindexed.len(),
         "rows_written": rows,
         "removed": removed,
-        "failed": failed,
+        "failed": [],
         "units_reindexed": reindexed,
-        "generation": store.generation()?,
+        "generation": generation,
         "elapsed_ms": t0.elapsed().as_millis() as u64,
     }))
 }
