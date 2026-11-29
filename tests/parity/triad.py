@@ -5,6 +5,7 @@ Required environment: ATTOC, JAVA_CP, LLVM_ATTOC, ATTO_INDEX; optional JAVA.
 All are trusted local toolchains. No checkout, network, or fixture overwrite.
 """
 import hashlib
+import sys
 import itertools
 import json
 import os
@@ -64,7 +65,21 @@ FIXTURES=[
   ["param","twice/1#input@0","twice/1","input","int",0,False]])
 ]
 
+# JS currently supports closed int-only callables. Preserve the existing
+# triad's bool case; the opt-in quartet has its own independent int fixtures.
+INT_ORDER=("int_order",b"fnc choose(int first, int second): int { return first - second; }\nfnc main(): int { return choose(42, 21); }\n",
+ [["function","choose/2","choose",2,"top","int",False],["function","main/0","main",0,"top","int",False],
+  ["param","choose/2#first@0","choose/2","first","int",0,False],
+  ["param","choose/2#second@0","choose/2","second","int",1,False]])
+
+def plan(with_js):
+    return (("rs","java","llvm","js"),[FIXTURES[1],INT_ORDER]) if with_js else (("rs","java","llvm"),FIXTURES)
+
 def main():
+    if sys.argv[1:] not in ([],["--with-js"]):
+        raise RuntimeError("usage: triad.py [--with-js]")
+    with_js=sys.argv[1:]==["--with-js"]
+    producers,fixtures=plan(with_js)
     rs=executable("ATTOC")
     llvm=executable("LLVM_ATTOC")
     java=executable("JAVA","java")
@@ -73,17 +88,24 @@ def main():
     cp=os.pathsep.join(str(Path(x).absolute()) for x in os.environ["JAVA_CP"].split(os.pathsep))
     identities={k:{"path":p,"sha256":sha(Path(p).read_bytes())} for k,p in
                 [("rust",rs),("llvm",llvm),("java_launcher",java),("index",index)]}
+    if with_js:
+        node=executable("NODE","node")
+        js=str(Path(os.environ["JS_ATTOC"]).resolve(strict=True))
+        if not Path(js).is_file(): raise RuntimeError("JS_ATTOC must be a local compiler entrypoint")
+        identities.update({k:{"path":p,"sha256":sha(Path(p).read_bytes())} for k,p in [("node",node),("js_entrypoint",js)]})
     evidence=[]
     with tempfile.TemporaryDirectory(prefix="atto-triad-") as temp:
         root=Path(temp)
-        for name,source,expected in FIXTURES:
+        for name,source,expected in fixtures:
             src=root/(name+".atto")
             src.write_bytes(source)
             logical="src/"+src.name
-            paths={k:root/(name+"."+k+".jsonl") for k in ("rs","java","llvm")}
+            paths={k:root/(name+"."+k+".jsonl") for k in producers}
             run([rs,"--check",str(src),"--index",str(paths["rs"]),"--index-unit",logical],root)
             paths["java"].write_bytes(run([java,"-cp",cp,"dev.oreslang.launcher.OresMain","--index-facts-v1",str(src),logical],root))
             paths["llvm"].write_bytes(run([llvm,"--index-facts-v1",str(src),logical],root))
+            if with_js:
+                paths["js"].write_bytes(run([node,js,"--index-facts-v1",str(src),logical],root))
             declarations={}
             for kind,path in paths.items():
                 if path.stat().st_size>16*1024*1024:
@@ -94,21 +116,26 @@ def main():
                     raise RuntimeError(f"{name}/{kind}: declaration inventory differs from independent oracle")
                 declarations[kind]={"fact_sha256":sha(data),"declared_version":header["compiler_version"],
                                     "declared_revision":header.get("compiler_git_sha"),"rows":len(actual)}
+            pairs=0
             for left,right in itertools.combinations(paths,2):
                 report=strict_json(run([index,"parity-declarations",str(src),str(paths[left]),str(paths[right])],root))
                 require_report(report,source,logical,left,right,sum(row[0]=="function" for row in expected))
+                pairs+=1
+            if pairs!=len(producers)*(len(producers)-1)//2:
+                raise RuntimeError("missing pair comparison")
             if src.read_bytes()!=source:
                 raise RuntimeError("fixture source changed during comparison")
             for kind,path in paths.items():
                 if sha(path.read_bytes())!=declarations[kind]["fact_sha256"]:
                     raise RuntimeError("fact stream changed during comparison")
-            evidence.append({"case":name,"source_sha256":sha(source),"producers":declarations,"pairs":3})
+            evidence.append({"case":name,"source_sha256":sha(source),"producers":declarations,"pairs":pairs})
     for key,entry in identities.items():
         if sha(Path(entry["path"]).read_bytes())!=entry["sha256"]:
             raise RuntimeError(f"executable changed during test: {key}")
     print(json.dumps({"scope":"closed-scalar-declarations-v1","full_fact_parity":False,
-                      "fixtures":evidence,"executables":identities,
-                      "limits":"Java launcher digest does not attest classpath; exact builds and dynamic dependencies need independent provenance; no guest execution"},indent=2))
+                      "fixtures":evidence,"executables":identities,"required_producers":producers,
+                      "unsupported_profiles": ["JS bool declarations not admitted by quartet"] if with_js else [],
+                      "limits":"Launcher and JS entrypoint digests do not attest classpath/import closure; exact builds and dynamic dependencies need independent provenance; no guest execution"},indent=2))
 
 if __name__=="__main__":
     main()
