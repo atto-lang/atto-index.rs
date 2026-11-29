@@ -13,6 +13,7 @@ pub mod coverage;
 pub mod facts;
 pub mod ingest;
 pub mod mcp;
+pub mod parity;
 pub mod query;
 pub mod store;
 pub mod update;
