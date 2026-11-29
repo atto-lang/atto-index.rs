@@ -83,3 +83,19 @@ Same-name/arity overloaded Rust functions receive a build-scoped `~<resolved-ind
 
 ### Source-bound parity profile
 `atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto` additionally verifies actual source bytes, distinct canonical declared producers (`atto-source.` followed by a nonempty lowercase ASCII letter/digit/hyphen suffix, shared with the declaration projection), nonempty producer versions, accepted outcomes, nonempty full-function inventories without gaps/rejections, and equality of the canonical position-free multisets. Matching empty/rejected/partial/same-producer streams remain diagnostic only. Full-profile admission additionally checks required typed fields on every record, including nullable fields, nested call arguments and duplicate binding/guard keys. Missing fields on both sides do not establish full-profile parity. The legacy diagnostic parser and comparison remain separate; shape validation cannot prove semantic completeness. Producer metadata is self-reported, not authenticated. This is not cross-backend release qualification or a proof of producer completeness; require independently executed exact compiler/tree receipts and guest tests. Input budgets: 64 MiB per fact stream and 16 MiB source.
+
+### Declaration and top-level parameter inventory admission
+The closed scalar declaration comparison is a restricted pilot, not the general
+AttoLang identifier grammar. Function and parameter names in this projection
+must be ASCII identifiers of 1–128 bytes; the parameter arity is at most 1024.
+Every explicit parameter index must occur exactly once in the range
+0..arity, with unique names and canonical keys. Local bindings may appear in
+fuller producers but must not carry parameter indices. Non-scalar roles are
+not admitted by this restricted projection.
+
+Full position-free parity additionally verifies function-local references,
+acyclic guard dependencies and dense explicit parameter inventories for
+top-level callables. Diagnostic equality may still hold for malformed streams,
+but such a match cannot be a parity candidate. Actor/class receiver conventions
+are outside this top-level inventory check; neither profile attests producer
+execution or establishes semantic completeness.
