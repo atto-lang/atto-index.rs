@@ -12,6 +12,7 @@ jobs:
           node formal/aql_policy_model.mjs
           node formal/coverage_link_model.mjs
           python3 formal/coverage_site_model.py
+          python3 formal/refresh_admission_model.py
           node tests/web_browser.test.js
           node formal/source_bound_model.mjs
       - run: cargo test --release --locked

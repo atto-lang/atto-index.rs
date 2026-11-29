@@ -18,3 +18,6 @@ producer fields are not independent executable attestation.
 The regression suite's reduced LLVM-shaped stream is synthetic, derived
 from the stored Rust fixture; it tests the comparator only. Run the real
 LLVM producer in atto-source.llvm #1193 before claiming LLVM parity.
+
+## Independently executed three-producer gate
+Run `ATTOC=/path/attoc JAVA_CP=/path/classes:/path/deps LLVM_ATTOC=/path/oreslang-llvmc ATTO_INDEX=/path/atto-index python3 tests/parity/triad.py` with pinned local builds. The two portable sources are independently specified against ordered declaration inventories. All three producers must exit successfully, bind their output to the exact source, match the expected inventory and pass all three pairwise comparator checks per fixture. The harness emits fact/executable digests only after all checks succeed; no committed fixture is rewritten. It is opt-in because the index repository cannot build private compiler dependencies automatically. The report covers declaration parity only and does not attest the Java classpath, dynamically loaded dependencies, or guest execution.
