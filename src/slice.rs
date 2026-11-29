@@ -56,7 +56,7 @@ impl Index {
                         let stmt = if rev { &mut backward } else { &mut forward };
                         // One lookahead detects omitted edges at a budget boundary.
                         let remaining = edge_budget - examined_edges;
-                        let mut rows = stmt.query(params![id,kind,(remaining+1) as i64])?;
+                        let mut rows = stmt.query(params![id.as_str(),kind.as_str(),(remaining+1) as i64])?;
                         while let Some(row) = rows.next()? {
                             if examined_edges == edge_budget { truncated=true; break 'walk; }
                             examined_edges += 1;

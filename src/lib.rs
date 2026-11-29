@@ -52,6 +52,12 @@ pub struct Affected {
     pub units: Vec<String>,
     pub truncated: bool,
 }
+#[derive(Debug, Serialize)]
+pub struct Related {
+    pub snapshot: Status,
+    pub edges: Vec<Edge>,
+    pub truncated: bool,
+}
 pub struct Index { db: Connection }
 mod slice;
 pub use slice::{Direction, GraphSlice};
@@ -181,6 +187,43 @@ impl Index {
         }))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
+    /// Bounded transitive relationship discovery. An empty kind matches all
+    /// relationship kinds. Reverse walks retain original edge orientation.
+    pub fn related(&mut self, root: &str, kind: &str, depth: usize, limit: usize, reverse: bool) -> Result<Related> {
+        if !(1..=64).contains(&depth) || !(1..=10000).contains(&limit) {
+            return Err(invalid("invalid relationship budget"));
+        }
+        let tx = self.db.transaction()?;
+        let snapshot = read_status(&tx)?;
+        let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?1)", [root], |r|r.get(0))?;
+        if !exists { return Err(invalid("unknown root")); }
+        let endpoint = if reverse { "target" } else { "source" };
+        let sql = if kind.is_empty() {
+            format!("SELECT source,target,kind,certainty,evidence FROM edges WHERE {endpoint}=?1 AND ?2='' ORDER BY source,target,kind,owner,certainty,evidence LIMIT ?3")
+        } else {
+            format!("SELECT source,target,kind,certainty,evidence FROM edges WHERE {endpoint}=?1 AND kind=?2 ORDER BY source,target,kind,owner,certainty,evidence LIMIT ?3")
+        };
+        let mut seen = HashSet::from([root.to_owned()]);
+        let mut queue = VecDeque::from([(root.to_owned(),0usize)]);
+        let mut edges = Vec::new();
+        let mut truncated = false;
+        {
+            let mut stmt = tx.prepare(&sql)?;
+            'walk: while let Some((node,d)) = queue.pop_front() {
+                if d >= depth { truncated = true; continue; }
+                let mut rows = stmt.query(params![node,kind,(limit-edges.len()+1) as i64])?;
+                while let Some(r) = rows.next()? {
+                    if edges.len() == limit { truncated=true; break 'walk; }
+                    let edge = Edge {source:r.get(0)?,target:r.get(1)?,kind:r.get(2)?,certainty:r.get(3)?,evidence:r.get(4)?};
+                    let next = if reverse { &edge.source } else { &edge.target };
+                    if seen.insert(next.clone()) { queue.push_back((next.clone(),d+1)); }
+                    edges.push(edge);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(Related { snapshot,edges,truncated })
+    }
     pub fn paths(&mut self, from: &str, to: &str, kind: &str, max_depth: usize, budget: usize, reverse: bool) -> Result<Paths> {
         if !(1..=64).contains(&max_depth) || !(1..=100000).contains(&budget) {
             return Err(invalid("invalid path budget"));
@@ -237,3 +280,5 @@ fn read_status(db: &Connection) -> Result<Status> {
     if s.schema != 1 { return Err(invalid("unsupported database schema")); }
     Ok(s)
 }
+
+pub mod mcp;

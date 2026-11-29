@@ -10,11 +10,13 @@ Rust host-side library and JSON CLI. SQLite WAL, generation-checked atomic unit 
 
 ```sh
 cargo test
+mkdir -p .atto/index
 cargo run -- init .atto/index/semantic.db config-fingerprint
 cargo run -- apply .atto/index/semantic.db delta.json
 cargo run -- affected .atto/index/semantic.db 10000 changed-unit
+cargo run -- mcp .atto/index/semantic.db
 cargo run -- status .atto/index/semantic.db
 cargo run -- paths .atto/index/semantic.db entry target CALLS 12 10000
 ```
 
-See [protocol](spec/v1.md). This is a foundation, not a claim that any compiler currently emits these facts or that static paths are feasible. Compiler adapters, MCP, SSA, SMT and runtime tracing remain follow-up work.
+See [protocol](spec/v1.md). This is a foundation, not a claim that any compiler currently emits these facts or that static paths are feasible. Compiler adapters, expanded MCP interoperability, SSA, SMT and runtime tracing remain follow-up work.

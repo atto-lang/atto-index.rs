@@ -54,3 +54,19 @@ fn seed(t:&Temp)->Index {
     assert!(i.graph_slice("missing",&kinds,Direction::Both,8,20,100).is_err());
     assert!(i.graph_slice("raw",&[],Direction::Both,8,20,100).is_err());
 }
+
+#[test] fn mcp_slice_has_bounded_typed_arguments() {
+    use serde_json::json;
+    let t=Temp::new();let mut i=seed(&t);
+    let r=mcp::dispatch(&mut i,json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
+    assert!(r["result"]["tools"].as_array().unwrap().iter().any(|t|t["name"]=="index_slice"));
+    let call=|i:&mut Index,args|mcp::dispatch(i,json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"index_slice","arguments":args}})).unwrap();
+    let r=call(&mut i,json!({"root":"payload","kinds":["DERIVED_FROM","CONTROLLED_BY"],"direction":"forward"}));
+    let data:serde_json::Value=serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(data["nodes"].as_array().unwrap().len(),4);
+    assert_eq!(data["truncated"],false);
+    let bad=call(&mut i,json!({"root":"payload","kinds":[],"direction":"forward"}));
+    assert_eq!(bad["result"]["isError"],true);
+    let bad=call(&mut i,json!({"root":"payload","kinds":["DERIVED_FROM"],"direction":"forward","edge_budget":5001}));
+    assert_eq!(bad["result"]["isError"],true);
+}

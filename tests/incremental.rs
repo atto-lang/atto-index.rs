@@ -88,3 +88,20 @@ fn delta(base:i64,units:Vec<Unit>,deleted:Vec<&str>)->Delta {
     reader.execute_batch("COMMIT").unwrap();
     assert_eq!(read_gen(),2);
 }
+
+#[test] fn related_and_mcp_are_read_only_and_bounded() {
+    let t=Temp::new(); let mut i=Index::initialize(&t.db(),"test").unwrap();
+    i.apply(&delta(0,vec![unit("callee","v1"),dependent("v1")],vec![])).unwrap();
+    let mut reader=Index::open(&t.db(),false).unwrap();
+    let related=reader.related("callee","CALLS",4,100,true).unwrap();
+    assert_eq!(related.edges.len(),1);
+    assert_eq!(related.edges[0].source,"caller");
+    assert!(!related.truncated);
+    use serde_json::json;
+    let result=atto_index::mcp::dispatch(&mut reader,json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"index_related","arguments":{"root":"callee","kind":"CALLS","reverse":true}}})).unwrap();
+    let payload:serde_json::Value=serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["edges"][0]["source"],"caller");
+    let denied=atto_index::mcp::dispatch(&mut reader,json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"apply","arguments":{}}})).unwrap();
+    assert_eq!(denied["result"]["isError"],true);
+    assert!(atto_index::mcp::dispatch(&mut reader,json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
+}
