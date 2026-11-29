@@ -11,7 +11,8 @@
 //! Nothing outside the changed units is rewritten.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::Command;
+use crate::compiler_watchdog::{supervise, COMPILER_DEADLINE};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use std::io::Read;
 use rusqlite::OptionalExtension;
@@ -154,51 +155,6 @@ fn validate_probe(unit:&crate::facts::Unit,code:Option<i32>,git_sha:Option<&str>
     }
     Ok(())
 }
-const COMPILER_DEADLINE:Duration=Duration::from_secs(60);
-const DIAGNOSTIC_CAP:usize=64*1024;
-
-/// The trusted compiler writes facts to a sidecar, never stdout. Bound the
-/// diagnostic pipe while waiting for both child exit and EOF. Operational
-/// failure prevents the caller from opening the publication transaction.
-/// Direct-child supervision only: not a descendant or OS memory sandbox.
-fn supervise(cmd:&mut Command, timeout:Duration)->Result<(ExitStatus,Vec<u8>)>{
-    use std::sync::mpsc;
-    let deadline=Instant::now()+timeout;
-    let mut child=cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(err)?;
-    let result=(|| -> Result<(ExitStatus,Vec<u8>)>{
-        let pipe=child.stderr.take().ok_or("missing compiler stderr")?;
-        let (tx,rx)=mpsc::channel();
-        std::thread::Builder::new().spawn(move||{
-            let mut bytes=Vec::new();
-            let result=pipe.take((DIAGNOSTIC_CAP+1) as u64).read_to_end(&mut bytes)
-                .map_err(err).and_then(|_|{
-                    if bytes.len()>DIAGNOSTIC_CAP{Err("compiler diagnostic budget exceeded".into())}
-                    else{Ok(bytes)}
-                });
-            let _=tx.send(result);
-        }).map_err(err)?;
-        let mut status=None;
-        let mut diagnostics=None;
-        loop{
-            if Instant::now()>=deadline{return Err("compiler deadline exceeded; no refresh published".into());}
-            if status.is_none(){status=child.try_wait().map_err(err)?;}
-            if let Some(exit)=status{
-                compiler_outcome(exit.code())?;
-                if let Some(bytes)=diagnostics.take(){return Ok((exit,bytes));}
-            }
-            if diagnostics.is_none(){
-                match rx.recv_timeout(Duration::from_millis(10)){
-                    Ok(r)=>diagnostics=Some(r?),
-                    Err(mpsc::RecvTimeoutError::Timeout)=>{},
-                    Err(mpsc::RecvTimeoutError::Disconnected)=>return Err("compiler diagnostic reader failed".into()),
-                }
-            }else{std::thread::sleep(Duration::from_millis(10));}
-        }
-    })();
-    if result.is_err(){let _=child.kill();let _=child.wait();}
-    result
-}
-
 /// Version string reported by the facts the given attoc writes, probed once.
 pub(crate) fn attoc_version(
     attoc: &Path,
