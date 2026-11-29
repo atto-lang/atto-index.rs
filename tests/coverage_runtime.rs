@@ -72,13 +72,16 @@ fn exact_manifest_and_assertion_gap_queries() {
     }
     // Separate map: inspect every site, even a successfully observed site.
     let audit_map = "b".repeat(64);
-    runtime.execute("INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux','tree',5)",params![audit_map,payload]).unwrap();
+    runtime.execute("INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux','tree',8)",params![audit_map,payload]).unwrap();
     for (ordinal,key,kind,file,line,col) in [
         (0,"src/pay.atto::calculate_tax/1/site/0","region","src/pay.atto",2,3),
         (1,"src/pay.atto::calculate_tax/1@2:3#region","region","src/pay.atto",2,3),
         (2,"src/pay.atto::calculate_tax/1","function","other.atto",1,5),
         (3,"src/pay.atto::process/1","region","src/pay.atto",12,5),
         (4,"src/pay.atto::apply_discount/1","function","src/pay.atto",5,6),
+        (5,"src/pay.atto::charge/2","function","src/pay.atto",21,5),
+        (6,"src/pay.atto::main/0","cleanup","src/pay.atto",32,5),
+        (7,"src/pay.atto::calculate_tax/1#amount@0","error","src/pay.atto",1,5),
     ] {
         runtime.execute("INSERT INTO cov_sites VALUES (?1,?2,?3,?4,'f',?5,?6,?7)",params![audit_map,ordinal,key,kind,file,line,col]).unwrap();
     }
@@ -135,10 +138,18 @@ fn exact_manifest_and_assertion_gap_queries() {
     let second=coverage::links(&store,&audit_map,1,2).unwrap();
     assert_eq!(second["truncated"],true);
     assert_eq!(second["links"][0]["mapping"],"unmapped");
-    assert_eq!(second["links"][1]["mapping_reason"],"incompatible_static_kind");
+    assert_eq!(second["links"][1]["mapping_reason"],"incompatible_static_kind_or_owner");
     let third=coverage::links(&store,&audit_map,3,2).unwrap();
-    assert_eq!(third["truncated"],false);
+    assert_eq!(third["truncated"],true);
     assert_eq!(third["links"][0]["mapping_reason"],"no_exact_key_unit_and_position");
+    assert_eq!(third["links"][1]["mapping"],"matched");
+    let fourth=coverage::links(&store,&audit_map,5,2).unwrap();
+    assert_eq!(fourth["truncated"],false);
+    for link in fourth["links"].as_array().unwrap() {
+        assert_eq!(link["mapping"],"unmapped");
+        assert_eq!(link["mapping_reason"],"incompatible_static_kind_or_owner");
+        assert_eq!(link["static_candidates"],serde_json::json!([]));
+    }
     let full=coverage::links(&store,&audit_map,-1,30).unwrap();
     let args=serde_json::json!({"map_id":audit_map,"limit":30});
     assert_eq!(atto_index::mcp::call_tool(&store,None,"atto_index_coverage_links",&args).unwrap(),full);
