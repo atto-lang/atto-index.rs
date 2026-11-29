@@ -531,14 +531,18 @@ fn reverse_closure(roots: &BTreeSet<String>,
     Ok(seen)
 }
 
-fn conservative_impact(ancestor: &Side, base: &Side, head: &Side) -> Result<Value> {
+fn conservative_impact(ancestor: &Side, base: &Side, head: &Side, candidate: Option<&Side>) -> Result<Value> {
     let mut roots = unit_seeds(ancestor, base);
     roots.extend(unit_seeds(ancestor, head));
+    if let Some(m) = candidate {
+        roots.extend(unit_seeds(base, m));
+        roots.extend(unit_seeds(head, m));
+    }
     let mut reverse: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut incomplete_units = BTreeSet::new();
     let mut unresolved_edges = 0usize;
     let mut edge_count = 0usize;
-    for side in [ancestor, base, head] {
+    for side in [ancestor, base, head].into_iter().chain(candidate) {
         for (path, (_, functions, facts)) in side {
             if facts.unit.outcome != "accepted" || functions.is_empty() ||
                 functions.values().any(|f| f.coverage != "full") {
@@ -567,7 +571,8 @@ fn conservative_impact(ancestor: &Side, base: &Side, head: &Side) -> Result<Valu
     let affected = reverse_closure(&roots, &reverse, 100_000)?;
     Ok(json!({"seed_functions":roots,"affected_functions":affected,
         "incomplete_units":incomplete_units,"non_exact_call_records":unresolved_edges,
-        "scope":"reverse reachability over declared ancestor/base/head calls; conservative changed-unit seeds",
+        "scope":if candidate.is_some() {"reverse reachability over declared ancestor/base/head/candidate calls; changed-unit seeds from both parents and ancestor"} else {"reverse reachability over declared ancestor/base/head calls; conservative changed-unit seeds"},
+        "candidate_included":candidate.is_some(),
         "test_selection":"unknown_full_suite_required","complete":false,"merge_eligible":false}))
 }
 
@@ -613,7 +618,59 @@ fn unique_merge_base(output: &str, size: usize) -> Result<String> {
     Ok(value.to_owned())
 }
 
+// Candidate submission uses raw commit headers, not revision expressions or
+// ancestry reachability. A matching parent list is not a semantic proof.
+fn resolution_tree_from_headers(raw: &str, base: &str, head: &str) -> Result<String> {
+    let (header, _) = raw.split_once("\n\n").ok_or("invalid resolution commit header")?;
+    let trees: Vec<_> = header.lines().filter_map(|l| l.strip_prefix("tree ")).collect();
+    let parents: Vec<_> = header.lines().filter_map(|l| l.strip_prefix("parent ")).collect();
+    if base == head || parents.as_slice() != [base, head] || trees.len() != 1
+        || !valid_oid(trees[0]) || trees[0].len() != base.len() {
+        return Err("resolution must have exactly the ordered base and head parents and a valid tree".into());
+    }
+    Ok(trees[0].to_owned())
+}
+
+fn choose_candidate(repo: &Path, base: &str, head: &str, merge_code: i32,
+                    merge_output: &str, resolution: Option<&str>) -> Result<Option<String>> {
+    merge_paths(merge_code, merge_output)?;
+    let automatic = merge_output.split('\0').next().ok_or("missing merge tree")?;
+    if automatic.len() != base.len() || git_ok(repo, &["cat-file", "-t", automatic])?.trim() != "tree" {
+        return Err("invalid Git merge tree".into());
+    }
+    let Some(commit) = resolution else {
+        return Ok(if merge_code == 0 { Some(automatic.to_owned()) } else { None });
+    };
+    if !valid_oid(commit) || commit.len() != base.len()
+        || git_ok(repo, &["cat-file", "-t", commit])?.trim() != "commit" {
+        return Err("full resolution commit OID required".into());
+    }
+    let tree = resolution_tree_from_headers(&git_ok(repo, &["cat-file", "commit", commit])?, base, head)?;
+    if git_ok(repo, &["cat-file", "-t", &tree])?.trim() != "tree" {
+        return Err("missing resolution tree".into());
+    }
+    if merge_code == 0 && tree != automatic {
+        return Err("clean merge override is outside the resolution profile".into());
+    }
+    Ok(Some(tree))
+}
+
+/// Backward-compatible branch-only preview; does not analyze an integrated tree.
 pub fn analyze(opts: &PrOptions) -> Result<Value> {
+    analyze_inner(opts, false, None)
+}
+
+/// Local pinned analysis: no remote fetch. Compiler and Git object store
+/// must be trusted. A conflict without a submitted resolution has no candidate.
+pub fn analyze_pinned(opts: &PrOptions, resolution: Option<&str>) -> Result<Value> {
+    if !valid_oid(&opts.base) || !valid_oid(&opts.head) || opts.base.len() != opts.head.len()
+        || resolution.is_some_and(|r| !valid_oid(r) || r.len() != opts.base.len()) {
+        return Err("full same-format Git commit OIDs required".into());
+    }
+    analyze_inner(opts, true, resolution)
+}
+
+fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&str>) -> Result<Value> {
     if git_ok(&opts.repo, &["rev-parse", "--is-shallow-repository"])?.trim() != "false" {
         return Err("shallow Git history is insufficient for PR analysis".into());
     }
@@ -647,6 +704,14 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
     }
     let mb = unique_merge_base(
         &git_ok(&opts.repo, &["merge-base", "--all", &base, &head])?, base.len())?;
+    if include_candidate && (base != opts.base || head != opts.head) {
+        return Err("pinned inputs must identify commits directly".into());
+    }
+    let (code, mt) = git(&opts.repo, &["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", &base, &head])?;
+    let conflicted = merge_paths(code, &mt)?;
+    let candidate_tree = if include_candidate {
+        choose_candidate(&opts.repo, &base, &head, code, &mt, resolution)?
+    } else { None };
     let scratch = Scratch::new()?;
     let compiler = resolve_compiler(&opts.attoc)?;
     let binary = compiler_digest(&compiler)?;
@@ -655,12 +720,26 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
         let s_mb = side(opts, &compiler, &identity, &binary, &mb, &scratch.0)?;
         let s_base = side(opts, &compiler, &identity, &binary, &base, &scratch.0)?;
         let s_head = side(opts, &compiler, &identity, &binary, &head, &scratch.0)?;
+        let s_candidate = candidate_tree.as_deref().map(|tree|
+            side(opts, &compiler, &identity, &binary, tree, &scratch.0)).transpose()?;
         if compiler_digest(&compiler)? != binary {
             return Err("compiler changed during PR analysis; retry".into());
         }
         let head_changes = diff(&s_mb, &s_head);
         let base_changes = diff(&s_mb, &s_base);
-        let conservative = conservative_impact(&s_mb, &s_base, &s_head)?;
+        let conservative = conservative_impact(&s_mb, &s_base, &s_head, s_candidate.as_ref())?;
+        let candidate = match (&candidate_tree, &s_candidate) {
+            (Some(tree), Some(m)) => json!({
+                "status":"analyzed_declared_facts", "tree":tree, "resolution_commit":resolution,
+                "requires_resolution_review":resolution.is_some(), "base_to_candidate":diff(&s_base,m),
+                "head_to_candidate":diff(&s_head,m), "ancestor_to_candidate":diff(&s_mb,m),
+                "rejected_units":m.iter().filter(|(_,(_,_,f))|f.unit.outcome=="rejected")
+                    .map(|(p,(_,_,f))|json!({"unit":p,"diagnostic":f.unit.diagnostic})).collect::<Vec<_>>(),
+                "merge_eligible":false
+            }),
+            _ => json!({"status":if include_candidate {"unresolved_conflict"} else {"not_requested"},
+                "tree":null,"merge_eligible":false})
+        };
 
         // Impact: transitive callers in the head tree of everything the PR modified.
         let mut store = crate::store::Store::open_memory()?;
@@ -676,19 +755,7 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
         }
 
         // Textual conflicts (no worktree changes).
-        let (code, mt) = git(
-            &opts.repo,
-            &[
-                "merge-tree",
-                "--write-tree",
-                "--name-only",
-                "--no-messages",
-                "-z",
-                &base,
-                &head,
-            ],
-        )?;
-        let conflicted = merge_paths(code, &mt)?;
+        // Textual conflict inventory was pinned before compiler execution.
         let fns_in = |changes: &Value, file: &str| -> Vec<String> {
             ["added", "removed", "modified"]
                 .iter()
@@ -789,11 +856,11 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
             "base": {"ref": opts.base, "commit": base}, "head": {"ref": opts.head, "commit": head}, "merge_base": mb,
             "compiler_version": identity.compiler_version, "compiler_binary_sha256": binary, "summary": summary,
             "head_changes": head_changes, "base_changes": base_changes, "impact": impact,
-            "conservative_impact":conservative,"merge_eligible":false,
+            "conservative_impact":conservative,"candidate":candidate,"merge_eligible":false,
             "function_diff_scope":"declared facts and approximate raw source spans; unchanged hints do not establish semantic equivalence",
             "textual_conflicts": textual, "semantic_conflicts": semantic,
             "rejected_head_units": rejected, "coverage": coverage,
-            "freshness": "facts were compiled from the exact git blobs of these three commits (cache validated against source and compiler identity)",
+            "freshness": "facts from pinned Git objects; cache headers validated against source and compiler identity; trusted cache required; no remote freshness or semantic completeness claim",
         }))
     })()
 }
@@ -887,5 +954,32 @@ mod conservative_impact_tests {
         ]);
         assert_eq!(reverse_closure(&roots,&reverse,3).unwrap(),BTreeSet::from(["deleted".into(),"caller".into(),"top".into()]));
         assert!(reverse_closure(&roots,&reverse,2).is_err());
+    }
+}
+
+#[cfg(test)]
+mod resolution_impact_tests {
+    use super::*;
+    #[test]
+    fn ordered_raw_parent_headers_and_tree_identity() {
+        let a="a".repeat(40); let b="b".repeat(40); let t="c".repeat(40);
+        let raw=format!("tree {t}\nparent {a}\nparent {b}\nauthor x\n\nmessage\nparent {t}");
+        assert_eq!(resolution_tree_from_headers(&raw,&a,&b).unwrap(),t);
+        assert!(resolution_tree_from_headers(&raw,&b,&a).is_err());
+        assert!(resolution_tree_from_headers(&raw,&a,&a).is_err());
+        assert!(resolution_tree_from_headers(&format!("tree {t}\nparent {a}\n\n"),&a,&b).is_err());
+        assert!(resolution_tree_from_headers(&format!("tree {t}\nparent {a}\nparent {b}\nparent {t}\n\n"),&a,&b).is_err());
+    }
+
+    #[test]
+    fn candidate_only_callers_are_not_lost() {
+        let root=BTreeSet::from(["changed".to_string()]);
+        let prior=BTreeMap::from([("changed".into(),BTreeSet::from(["old".into()]))]);
+        let mut union=prior.clone();
+        union.entry("changed".into()).or_default().insert("candidate".into());
+        union.entry("candidate".into()).or_default().insert("top".into());
+        assert_eq!(reverse_closure(&root,&prior,10).unwrap().len(),2);
+        assert_eq!(reverse_closure(&root,&union,10).unwrap(),
+            BTreeSet::from(["changed".into(),"old".into(),"candidate".into(),"top".into()]));
     }
 }
