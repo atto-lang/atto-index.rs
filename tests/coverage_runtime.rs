@@ -7,13 +7,17 @@ fn exact_manifest_and_assertion_gap_queries() {
     let static_path = root.join("static.sqlite");
     let runtime_path = root.join("runtime.sqlite");
     let mut store = Store::open(&static_path).unwrap();
-    let input=include_str!("fixtures/pay.jsonl").lines().map(|line|{
-        let mut v:serde_json::Value=serde_json::from_str(line).unwrap();
-        if v["kind"]=="site" && v["fn"]=="calculate_tax/1" {
-            v["id"]=serde_json::json!("calculate_tax/1/site/0");
-        }
-        v.to_string()
-    }).collect::<Vec<_>>().join("\n");
+    let input = include_str!("fixtures/pay.jsonl")
+        .lines()
+        .map(|line| {
+            let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
+            if v["kind"] == "site" && v["fn"] == "calculate_tax/1" {
+                v["id"] = serde_json::json!("calculate_tax/1/site/0");
+            }
+            v.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let facts = atto_index::facts::parse(&input).unwrap();
     atto_index::ingest::replace_unit(&mut store, &facts, None, 0, 0).unwrap();
     let digest = coverage::manifest_report(&store).unwrap()["static_manifest_sha256"]

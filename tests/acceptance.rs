@@ -145,17 +145,22 @@ fn a6_failed_update_preserves_last_consistent_index() {
     // Malformed: rejected by the reader before any write.
     let bad = fixture("pay_v2.jsonl").replacen("\"kind\":\"site\"", "\"kind\":\"bogus\"", 1);
     assert!(facts::parse(&bad).is_err());
-    // Well-formed but violates a store constraint mid-transaction
-    // (duplicate function key): the transaction must roll back.
-    let mut text = fixture("pay_v2.jsonl");
-    let dup = text
-        .lines()
-        .find(|l| l.contains("\"kind\":\"function\""))
-        .unwrap()
-        .to_string();
-    text.push_str(&dup);
-    text.push('\n');
-    let unit = facts::parse(&text).unwrap();
+    // A duplicate callable identity is now rejected by the reader itself.
+    let dup_fn = |kind: &str| {
+        let mut text = fixture("pay_v2.jsonl");
+        let dup = text
+            .lines()
+            .find(|l| l.contains(&format!("\"kind\":\"{kind}\"")))
+            .unwrap()
+            .to_string();
+        text.push_str(&dup);
+        text.push('\n');
+        text
+    };
+    assert!(facts::parse(&dup_fn("function")).is_err());
+    // Well-formed for the reader but violates a store constraint
+    // mid-transaction (duplicate guard key): the transaction must roll back.
+    let unit = facts::parse(&dup_fn("guard")).unwrap();
     assert!(replace_unit(&mut s, &unit, None, 0, 0).is_err());
     assert_eq!(
         normalized(&s),
