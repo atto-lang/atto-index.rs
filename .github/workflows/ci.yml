@@ -23,6 +23,8 @@ jobs:
           python3 formal/dependency_fixed_point_model.py
           python3 -B formal/pr_dependency_receipt_model.py
           python3 -B -O formal/pr_dependency_receipt_model.py
+          PYTHONPATH=tools python3 -B -m unittest test_dependency_evidence
+          PYTHONPATH=tools python3 -B -O -m unittest test_dependency_evidence
           python3 formal/dependency_edges.py
           python3 -O formal/dependency_edges.py
           node tests/web_browser.test.js
@@ -32,6 +34,8 @@ jobs:
           sudo apt-get update && sudo apt-get install -y z3
           z3 -smt2 formal/combined_cas.smt2 > /tmp/combined-cas-results
           printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - /tmp/combined-cas-results
+          z3 -smt2 formal/dependency_lower_bound.smt2 > /tmp/dependency-lower-bound-results
+          printf '%s\n' unsat unsat sat sat | diff - /tmp/dependency-lower-bound-results
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
