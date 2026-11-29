@@ -1,9 +1,11 @@
-WITH cohort AS (
+WITH unique_tests AS (
+ SELECT test_id FROM runtime.cov_runs WHERE map_id=?1
+ GROUP BY test_id COLLATE BINARY HAVING COUNT(*)=1
+), cohort AS (
  SELECT r.run_id,r.passed FROM runtime.cov_runs r
+ JOIN unique_tests u ON r.test_id=u.test_id COLLATE BINARY
  WHERE r.map_id=?1 AND r.complete=1 AND r.lost_events='0'
  AND r.passed IN (0,1)
- AND (SELECT COUNT(*) FROM runtime.cov_runs other
-      WHERE other.map_id=r.map_id AND other.test_id=r.test_id)=1
  AND NOT EXISTS(SELECT 1 FROM runtime.cov_hits h
       WHERE h.map_id=r.map_id AND h.run_id=r.run_id AND h.count>=4294967295)
 ), totals AS (
