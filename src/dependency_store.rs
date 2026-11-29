@@ -6,7 +6,7 @@ use rusqlite::{params,Connection,OptionalExtension};
 use std::collections::{BTreeMap,BTreeSet};
 
 #[derive(Debug,Clone,Eq,PartialEq)]
-pub struct Snapshot {pub generation:i64,pub config_sha256:String,pub manifest:Manifest}
+pub struct Snapshot {pub generation:i64,pub config_sha256:String,pub facts_sha256:String,pub manifest:Manifest}
 #[derive(Debug,Clone,Eq,PartialEq)]
 pub struct Publication {pub generation:i64,pub rewritten:usize,pub removed:usize}
 fn dimension(s:&str)->Result<Dimension>{match s{
@@ -18,8 +18,30 @@ fn config(db:&Connection)->Result<String>{
     let value:Option<String>=db.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
     Ok(crate::update::hex_sha256(value.ok_or("no compiler refresh identity; run update")?.as_bytes()))
 }
+fn fact_digest(db:&Connection)->Result<String>{
+    let mut st=db.prepare("SELECT u.path,u.sha256,r.fact_sha256 FROM units u LEFT JOIN unit_fact_receipts r ON r.unit_id=u.id ORDER BY u.path COLLATE BINARY").map_err(err)?;
+    let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).map_err(err)?;
+    let mut material=Vec::new();
+    for row in rows{
+        let (path,source,facts)=row.map_err(err)?;
+        let facts=facts.ok_or("missing unit fact receipt; rebuild index")?;
+        for hash in [&source,&facts]{
+            if hash.len()!=64 || !hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+                return Err("invalid unit receipt digest".into());
+            }
+        }
+        material.push((path,source,facts));
+    }
+    let bytes=serde_json::to_vec(&("atto-dependency-facts-v1",material)).map_err(err)?;
+    Ok(crate::update::hex_sha256(&bytes))
+}
+/// Capture the canonical current fact inventory, in one read transaction.
+/// This is a digest of stored source and fact receipts, not raw DB attestation.
+pub fn capture_fact_digest(store:&Store)->Result<String>{
+    store.read_snapshot(|s|fact_digest(&s.conn))
+}
 fn load(db:&Connection)->Result<Option<Snapshot>>{
-    let meta:Option<(i64,String)>=db.query_row("SELECT fact_generation,config_sha256 FROM dep_snapshot_v1 WHERE singleton=1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
+    let meta:Option<(i64,String,String)>=db.query_row("SELECT fact_generation,config_sha256,facts_sha256 FROM dep_snapshot_v1 WHERE singleton=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(err)?;
     let mut manifest=Manifest::new();
     let mut st=db.prepare("SELECT id,interface_sha256,implementation_sha256,analysis_sha256 FROM dep_declaration_v1").map_err(err)?;
     let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,Fingerprints{interface:r.get(1)?,implementation:r.get(2)?,analysis:r.get(3)?}))).map_err(err)?;
@@ -31,7 +53,7 @@ fn load(db:&Connection)->Result<Option<Snapshot>>{
     }
     dependencies::validate(&manifest)?;
     match meta {
-        Some((generation,config_sha256))=>Ok(Some(Snapshot{generation,config_sha256,manifest})),
+        Some((generation,config_sha256,facts_sha256))=>Ok(Some(Snapshot{generation,config_sha256,facts_sha256,manifest})),
         None if manifest.is_empty()=>Ok(None),
         None=>Err("orphan dependency manifest".into())
     }
@@ -83,7 +105,7 @@ fn check_known_calls(db: &Connection, manifest: &Manifest) -> Result<()> {
 pub fn current(store:&Store)->Result<Option<Snapshot>>{
     store.read_snapshot(|s|{
         let Some(snap)=load(&s.conn)? else{return Ok(None)};
-        if snap.generation!=s.generation()? || snap.config_sha256!=config(&s.conn)?{
+        if snap.generation!=s.generation()? || snap.config_sha256!=config(&s.conn)? || snap.facts_sha256!=fact_digest(&s.conn)?{
             return Err("dependency manifest stale; republish after analysis".into());
         }
         check_inventory(&snap.manifest,&inventory(&s.conn)?)?;
@@ -95,11 +117,11 @@ pub fn current(store:&Store)->Result<Option<Snapshot>>{
 /// generation. The caller supplies exact configuration digest and asserted
 /// reanalysis receipts. A new/changed unit requires all its functions to
 /// have receipts even when their fingerprints did not change.
-pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,new:&Manifest,reanalyzed:&BTreeSet<String>)->Result<Publication>{
+pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,facts_sha256:&str,new:&Manifest,reanalyzed:&BTreeSet<String>)->Result<Publication>{
     dependencies::validate(new)?;
     let tx=store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
     let generation:String=tx.query_row("SELECT value FROM meta WHERE key='generation'",[],|r|r.get(0)).map_err(err)?;
-    if generation.parse::<i64>().map_err(err)?!=expected || config(&tx)?!=config_sha256{
+    if generation.parse::<i64>().map_err(err)?!=expected || config(&tx)?!=config_sha256 || fact_digest(&tx)?!=facts_sha256{
         return Err("facts/configuration changed; retry".into());
     }
     let inv=inventory(&tx)?;
@@ -108,6 +130,7 @@ pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,new:&Manifest,re
     if reanalyzed.iter().any(|k|!new.contains_key(k)){return Err("receipt names unknown function".into());}
     let old=load(&tx)?;
     if old.as_ref().is_some_and(|x|x.generation>expected){return Err("manifest generation ahead of facts".into());}
+    if old.as_ref().is_some_and(|s|s.generation==expected && s.facts_sha256!=facts_sha256){return Err("fact inventory changed without generation advance".into());}
     let empty=Manifest::new();
     let prior=old.as_ref().map(|s|&s.manifest).unwrap_or(&empty);
     let changed=dependencies::verify_dimension_transition(prior,new,reanalyzed)?;
@@ -148,7 +171,7 @@ pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,new:&Manifest,re
         }
     }
     if old.as_ref().is_none_or(|s|s.generation!=expected || s.config_sha256!=config_sha256){
-        tx.execute("INSERT INTO dep_snapshot_v1(singleton,fact_generation,config_sha256) VALUES(1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET fact_generation=excluded.fact_generation,config_sha256=excluded.config_sha256",params![expected,config_sha256]).map_err(err)?;
+        tx.execute("INSERT INTO dep_snapshot_v1(singleton,fact_generation,config_sha256,facts_sha256) VALUES(1,?1,?2,?3) ON CONFLICT(singleton) DO UPDATE SET fact_generation=excluded.fact_generation,config_sha256=excluded.config_sha256,facts_sha256=excluded.facts_sha256",params![expected,config_sha256,facts_sha256]).map_err(err)?;
     }
     tx.commit().map_err(err)?;
     Ok(Publication{generation:expected,rewritten,removed})
