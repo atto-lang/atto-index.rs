@@ -166,3 +166,15 @@ artifact binding or translation correctness is asserted. The receipt
 explicitly keeps producer_attested, semantic_equivalence_proved and
 g8_certified false. The JS scalar exporter in atto-source.js #375 emits a
 straight-line subset of this format. No backend release qualification.
+
+The experimental `compareSsaEvidence(left,right,expectedUnit,expectedSourceSha256)`
+first validates both inputs. It compares function IDs and signatures, normalizes
+function-local definition names by parameter/block/definition order, sorts
+function declarations by ID and phi inputs by predecessor. Block numbering,
+operation order, types, operand order, constants, call targets and terminator
+targets remain significant. Equal structures from distinct declared producer
+labels constitute a structural candidate only, not semantic equivalence or
+authenticated compiler parity. Optimized equivalent programs may differ.
+The Cranelift pilot in #291 projects checked scalar expressions into this
+format, including conditional branch/phi joins. Its actual native execution
+and cross-producer qualification require separate exact-head receipts.
