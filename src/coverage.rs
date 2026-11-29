@@ -715,3 +715,106 @@ pub fn contract_evidence(store:&Store,map:&str,site:&str,test:&str,contract:&str
             "scope":"named assertion receipt in a declared historical map; no independent contract authenticity, test-content binding, causal order, reachability or correctness proof"}))
     })
 }
+
+/// Coverage-informed backward static slice, anchored by an exact compiler site.
+/// Runtime hits annotate co-located explicit keys, not individual flow edges.
+pub fn coverage_slice(store: &Store, map: &str, run: &str, site: &str,
+                      depth: u32, limit: u32, failure: bool) -> Result<Value> {
+    if !hex64(map) || [run,site].iter().any(|s|s.is_empty()||s.len()>512||s.chars().any(char::is_control))
+        || !(1..=8).contains(&depth) || !(1..=50).contains(&limit) {
+        return Err("invalid coverage slice arguments".into());
+    }
+    crate::query_budget::run(&store.conn,5000,std::time::Duration::from_secs(3),||{
+        let tx=store.conn.unchecked_transaction().map_err(err)?;
+        check_runtime(&tx)?;
+        let digest=manifest(&tx)?;
+        let binding:Option<String>=tx.query_row(
+            "SELECT static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
+            [map],|r|r.get(0)).map_err(err)?;
+        if binding.as_deref()!=Some(digest.as_str()){return Err("missing or stale static manifest binding".into());}
+        let (test,complete,passed,lost,saturated):(String,bool,bool,String,bool)=tx.query_row(
+            "SELECT r.test_id,r.complete,r.passed,r.lost_events,
+             EXISTS(SELECT 1 FROM runtime.cov_hits h WHERE h.map_id=r.map_id AND h.run_id=r.run_id AND h.count>=4294967295)
+             FROM runtime.cov_runs r WHERE r.map_id=?1 AND r.run_id=?2",
+            params![map,run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(err)?;
+        if !complete || lost!="0" || saturated || test.is_empty() || test.len()>512 || test.chars().any(char::is_control) {
+            return Err("slice requires complete loss-free unsaturated run".into());
+        }
+        if failure && passed {return Err("failure investigation requires a failed run".into());}
+        let (ordinal,kind,file,line,col,hit):(i64,String,String,i64,i64,Option<i64>)=tx.query_row(
+            "SELECT s.ordinal,s.kind,s.file,s.line,s.column_no,h.count FROM runtime.cov_sites s
+             LEFT JOIN runtime.cov_hits h ON h.map_id=s.map_id AND h.ordinal=s.ordinal AND h.run_id=?2
+             WHERE s.map_id=?1 AND s.semantic_id=?3",
+            params![map,run,site],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).map_err(err)?;
+        if !matches!(kind.as_str(),"region"|"error") || !file.ends_with(".atto") || file.len()>1024 ||
+            file.chars().any(char::is_control) || line<=0 || col<=0 || ordinal<0 {
+            return Err("slice seed requires a supported explicit region/error site".into());
+        }
+        if failure && hit.is_none() {return Err("failure seed has no recorded hit".into());}
+        let matched={
+            let mut q=tx.prepare(include_str!("coverage_site_candidates.sql")).map_err(err)?;
+            let rows=q.query_map(params![site,&file,line,col,&kind],|r|r.get::<_,String>(0))
+                .map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+            rows.len()==1 && rows[0]=="site"
+        };
+        if !matched {return Err("unmapped or ambiguous seed; no positional fallback".into());}
+        let at=format!("{file}:{line}");
+        let slice=crate::query::Index::new(&tx).slice(&at,true,depth as usize,limit as usize)?;
+        if slice["at"]!=at {return Err("slice location identity mismatch".into());}
+        // Retain the complete returned static slice, never intersect it with
+        // the run's hit set. Zero-position facts cannot be runtime linked.
+        let stmts=slice["statements"].as_array().ok_or("invalid slice statements")?;
+        let mut annotations=Vec::new();
+        let mut q=tx.prepare(include_str!("coverage_slice_sites.sql")).map_err(err)?;
+        for stmt in stmts {
+            let loc=stmt["at"].as_str().ok_or("invalid slice location")?;
+            let (unit,pos)=loc.rsplit_once(':').ok_or("invalid slice coordinates")?;
+            let row=pos.parse::<i64>().map_err(err)?;
+            let mut sites=Vec::new();
+            if row>0 {
+                let rows=q.query_map(params![map,run,unit,row],|r|Ok((
+                    r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,
+                    r.get::<_,Option<String>>(3)?,r.get::<_,Option<i64>>(4)?,
+                    r.get::<_,Option<String>>(5)?,r.get::<_,Option<i64>>(6)?
+                ))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+                let truncated=rows.len()>32;
+                for (key,owner,column,coverage,ordinal,kind,count) in rows.into_iter().take(32) {
+                    if key.len()>1024||owner.len()>1024{return Err("oversized static site identity".into());}
+                    sites.push(json!({"semantic_id":key,"owner":owner,"column":column,
+                        "static_coverage":coverage,"ordinal":ordinal,"kind":kind,"hit_count":count,
+                        "observation":if ordinal.is_none(){"unknown_unmapped"}else if count.is_some(){"observed_hit"}else{"no_recorded_hit"}}));
+                }
+                annotations.push(json!({"at":loc,"sites":sites,"truncated":truncated,
+                    "status":if sites.is_empty(){"unknown_no_explicit_site"}else{"explicit_site_annotations"}}));
+            }else{
+                annotations.push(json!({"at":loc,"sites":sites,"truncated":false,"status":"unknown_position"}));
+            }
+        }
+        drop(q);
+        // The failure pilot reports assertion outcomes at the caller-selected
+        // seed, including failed receipts. No assertion is promoted to proof.
+        let mut contracts={
+            let mut q=tx.prepare("SELECT contract_id,passed FROM runtime.cov_assertions
+                WHERE map_id=?1 AND run_id=?2 AND ordinal=?3 ORDER BY contract_id COLLATE BINARY LIMIT 33").map_err(err)?;
+            let rows=q.query_map(params![map,run,ordinal],|r|Ok(json!({"contract_id":r.get::<_,String>(0)?,"passed":r.get::<_,bool>(1)?})))
+                .map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+            rows
+        };
+        if contracts.iter().any(|v|v["contract_id"].as_str().is_none_or(|s|s.is_empty()||s.len()>512||s.chars().any(char::is_control))){
+            return Err("invalid assertion contract identity".into());
+        }
+        let more=contracts.len()>32;
+        contracts.truncate(32);
+        let report=json!({"schema":if failure{"atto-failure-investigation-seed-v1"}else{"atto-coverage-slice-v1"},
+            "map_id":map,"static_manifest_sha256":digest,"run_id":run,"test_id":test,"passed":passed,
+            "seed":{"semantic_id":site,"ordinal":ordinal,"kind":kind,"file":file,"line":line,"column":col,"hit_count":hit},
+            "static_slice":slice,"runtime_annotations":annotations,"seed_assertions":contracts,
+            "seed_assertions_truncated":more,"can_skip_tests":false,"merge_eligible":false,
+            "scope":"line-granular backward static slice with co-located exact-key site observations; not dynamic causality, complete dependency analysis, proof or release qualification"});
+        if serde_json::to_vec(&report).map_err(err)?.len()>262144 {
+            return Err("coverage slice output exceeds byte budget; reduce limit or depth".into());
+        }
+        tx.commit().map_err(err)?;
+        Ok(report)
+    })
+}

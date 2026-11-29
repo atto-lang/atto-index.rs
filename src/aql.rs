@@ -27,6 +27,7 @@ fn fields(service: Service, name: &str) -> Option<&'static [Field]> {
         (Service::Index, "atto_index_coverage_gaps" | "atto_index_coverage_links") => &[("map_id", Digest, true), ("after", Ordinal, false), ("limit", Limit, false)],
         (Service::Index, "atto_index_fault_localization") => &[("map_id", Digest, true), ("limit", Limit, false)],
         (Service::Index, "atto_index_site_test_evidence") => &[("map_id", Digest, true), ("semantic_id", Text, true), ("after", Cursor, false), ("limit", Limit, false)],
+        (Service::Index, "atto_index_coverage_slice" | "atto_index_investigate_failure") => &[("map_id", Digest, true), ("run_id", Text, true), ("semantic_id", Text, true), ("depth", Depth, false), ("limit", Limit, false)],
         (Service::Index, "atto_index_contract_evidence") => &[("map_id", Digest, true), ("semantic_id", Text, true), ("test_id", Text, true), ("contract_id", Text, true)],
         (Service::Index, "atto_index_compare_runs") => &[("map_id", Digest, true), ("left_run", Text, true), ("right_run", Text, true), ("after", Ordinal, false), ("limit", Limit, false)],
         _ => return None,

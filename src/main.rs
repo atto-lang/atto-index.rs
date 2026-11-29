@@ -442,6 +442,9 @@ fn run() -> Result<Value, String> {
                     json!({"target": need(1, "TARGET")?, "task": p(2).unwrap_or_else(|| "general".into()),
                     "max_tokens": p(3).and_then(|m| m.parse::<u64>().ok()).unwrap_or(6000)}),
                 ),
+                "coverage-slice" | "investigate-failure" => (
+                    if cmd=="coverage-slice" {"atto_index_coverage_slice"} else {"atto_index_investigate_failure"},
+                    json!({"map_id":need(1,"MAP_ID")?,"run_id":need(2,"RUN_ID")?,"semantic_id":need(3,"SITE_ID")?})),
                 "contract-evidence" => ("atto_index_contract_evidence",json!({"map_id":need(1,"MAP_ID")?,"semantic_id":need(2,"SITE_ID")?,"test_id":need(3,"TEST_ID")?,"contract_id":need(4,"CONTRACT_ID")?})),
                 "compare-runs" => ("atto_index_compare_runs",json!({"map_id":need(1,"MAP_ID")?,"left_run":need(2,"LEFT_RUN")?,"right_run":need(3,"RIGHT_RUN")?,"after":p(4).map(|v|v.parse::<i64>()).transpose().map_err(|e|e.to_string())?.unwrap_or(-1)})),
                 "fault-localization" => ("atto_index_fault_localization",json!({"map_id":need(1,"MAP_ID")?})),
