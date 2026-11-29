@@ -10,7 +10,7 @@ const binary=new Map([
 // Caller supplies independently computed exact source identity. This API
 // consumes an already parsed JSON document; it does not authenticate raw
 // receipt bytes or replace a strict receipt parser.
-export function verifyScalarCfgViaSsa(doc,expectedUnit,expectedDigest){
+export function projectScalarCfgViaSsa(doc,expectedUnit,expectedDigest){
   const primary=verifyScalarCfg(doc);
   need(doc.unit===expectedUnit&&doc.source_sha256===expectedDigest,'CFG source mismatch');
   const sig=new Map(doc.functions.map(f=>[f.name,f.name+'/'+f.params.length]));
@@ -59,6 +59,9 @@ export function verifyScalarCfgViaSsa(doc,expectedUnit,expectedDigest){
   // Each phi edge argument is an explicit use in both representations.
   need(primary.functions===secondary.functions&&primary.blocks===secondary.blocks&&
     primary.definitions===secondary.defs&&primary.uses===secondary.uses,'projection inventory mismatch');
-  return {schema:'atto-scalar-cfg-secondary-verification-v1',primary,secondary,
-    source_lowering_verified:false,semantic_equivalence_proved:false,merge_eligible:false,g8_certified:false};
+  return {projected,report:{schema:'atto-scalar-cfg-secondary-verification-v1',primary,secondary,
+    source_lowering_verified:false,semantic_equivalence_proved:false,merge_eligible:false,g8_certified:false}};
+}
+export function verifyScalarCfgViaSsa(doc,expectedUnit,expectedDigest){
+  return projectScalarCfgViaSsa(doc,expectedUnit,expectedDigest).report;
 }
