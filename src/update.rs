@@ -70,37 +70,45 @@ pub fn scan(root: &Path) -> Result<Vec<FileStat>> {
 }
 
 /// Version string reported by the facts the given attoc writes, probed once.
-fn attoc_version(attoc: &Path, scratch: &Path) -> Result<String> {
+fn attoc_version(attoc: &Path, scratch: &Path, git_sha: Option<&str>) -> Result<crate::facts::Unit> {
     let probe = scratch.join("probe.atto");
     std::fs::write(&probe, "fnc main(): int {\n  return 0;\n}\n").map_err(err)?;
     let out = scratch.join("probe.jsonl");
-    let status = Command::new(attoc).arg("--check").arg(&probe).arg("--index").arg(&out)
-        .output().map_err(|e| format!("cannot run attoc '{}': {e} (set --attoc or ATTOC)", attoc.display()))?;
+    let mut cmd = Command::new(attoc);
+    cmd.arg("--check").arg(&probe).arg("--index").arg(&out);
+    if let Some(sha) = git_sha { cmd.arg("--compiler-git-sha").arg(sha); }
+    let status = cmd.output().map_err(|e| format!("cannot run attoc '{}': {e} (set --attoc or ATTOC)", attoc.display()))?;
     if !out.exists() {
         return Err(format!("attoc '{}' does not support --index: {}", attoc.display(),
             String::from_utf8_lossy(&status.stderr).trim()));
     }
     let text = std::fs::read_to_string(&out).map_err(err)?;
     let unit = crate::facts::parse(&text)?;
-    Ok(unit.compiler_version)
+    if !status.status.success() || unit.outcome != "accepted" || (git_sha.is_some() && unit.compiler_git_sha.as_deref() != git_sha) {
+        return Err("compiler identity probe failed or did not report requested revision".into());
+    }
+    Ok(unit)
 }
 
 pub fn update(store: &mut Store, opts: &UpdateOptions) -> Result<Value> {
     let t0 = Instant::now();
     let root = opts.root.canonicalize().map_err(|e| format!("{}: {e}", opts.root.display()))?;
     let scratch = std::env::temp_dir().join(format!("atto-index-{}-{}", std::process::id(), t0.elapsed().as_nanos()));
-    std::fs::create_dir_all(&scratch).map_err(err)?;
+    std::fs::create_dir(&scratch).map_err(err)?;
     let result = update_inner(store, opts, &root, &scratch, t0);
     let _ = std::fs::remove_dir_all(&scratch);
     result
 }
 
 fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &Path, t0: Instant) -> Result<Value> {
-    let version = attoc_version(&opts.attoc, scratch)?;
+    let identity = attoc_version(&opts.attoc, scratch, opts.compiler_git_sha.as_deref())?;
     let base = store.generation()?;
     let files = scan(root)?;
-    let known: std::collections::BTreeMap<String, (String, i64, i64, String)> = store.unit_inventory()?
-        .into_iter().map(|(p, s, z, m, v)| (p, (s, z, m, v))).collect();
+    let known: std::collections::BTreeMap<String, (String, String, String, Option<String>)> = {
+        let mut st = store.conn.prepare("SELECT path,sha256,compiler,compiler_version,compiler_git_sha FROM units").map_err(err)?;
+        let rows = st.query_map([], |r| Ok((r.get::<_,String>(0)?, (r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))).map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)?
+    };
     let mut todo: Vec<(&FileStat, Vec<u8>, String)> = Vec::new();
     let mut unchanged = 0usize;
     let mut manifest = std::collections::BTreeMap::new();
@@ -110,8 +118,9 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
         let sha = hex_sha256(&bytes);
         manifest.insert(f.rel.clone(), sha.clone());
         if !opts.force {
-            if let Some((psha, _, _, v)) = prior {
-                if *psha == sha && *v == version {
+            if let Some((psha, compiler, version, revision)) = prior {
+                if psha == &sha && compiler == &identity.compiler && version == &identity.compiler_version
+                    && revision == &identity.compiler_git_sha {
                     unchanged += 1;
                     continue;
                 }
@@ -137,7 +146,7 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
                         .arg("--index-unit").arg(&f.rel);
                     if let Some(sha) = &opts.compiler_git_sha { cmd.arg("--compiler-git-sha").arg(sha); }
                     let r = match cmd.output() {
-                        Ok(o) if out.exists() && o.status.code().is_some() => Ok((out, o.status.success()))
+                        Ok(o) if out.exists() && o.status.code().is_some() => Ok((out, o.status.success())),
                         Ok(o) => Err(format!("{}: attoc wrote no facts (exit {:?}): {}", f.rel, o.status.code(),
                             String::from_utf8_lossy(&o.stderr).trim())),
                         Err(e) => Err(format!("{}: cannot run attoc: {e}", f.rel)),
@@ -154,9 +163,9 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
         let (facts, success) = r?;
         let text = std::fs::read_to_string(&facts).map_err(err)?;
         let unit = crate::facts::parse(&text)?;
-        if unit.path != f.rel || unit.sha256 != *sha || unit.compiler_version != version ||
+        if unit.path != f.rel || unit.sha256 != *sha || unit.compiler != identity.compiler || unit.compiler_version != identity.compiler_version ||
             success != (unit.outcome == "accepted") ||
-            (opts.compiler_git_sha.is_some() && unit.compiler_git_sha != opts.compiler_git_sha) {
+            unit.compiler_git_sha != identity.compiler_git_sha {
             return Err(format!("{}: compiler facts do not match source, identity or exit status (retry)", f.rel));
         }
         let source = String::from_utf8(bytes.clone()).map_err(err)?;
@@ -173,7 +182,7 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
     let (rows, removed, generation) = crate::ingest::apply_refresh(store, base, &prepared, &gone)?;
     Ok(json!({
         "root": root.display().to_string(),
-        "compiler_version": version,
+        "compiler_version": identity.compiler_version,
         "scanned": files.len(),
         "unchanged": unchanged,
         "reindexed": reindexed.len(),
