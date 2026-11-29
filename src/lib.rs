@@ -9,6 +9,7 @@
 //! See `docs/FACTS_V1.md` (wire format), `docs/STORE.md` (schema and
 //! incrementality) and `docs/QUERIES.md` (CLI / MCP tool surface).
 
+pub mod coverage;
 pub mod facts;
 pub mod ingest;
 pub mod mcp;

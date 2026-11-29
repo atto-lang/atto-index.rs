@@ -70,3 +70,21 @@ This is the first vertical slice. One compiler emits facts (atto-source.rs, sing
 ### MCP trust boundary
 
 MCP exposes typed queries only; arbitrary SQL remains a local developer CLI operation. Attachments are operator-selected existing files opened with `mode=ro`, with validated aliases. MCP input and output have explicit size limits. No guest runtime or JIT dependency.
+
+### Runtime coverage integration
+
+Use the operator-selected runtime database:
+`atto index serve --mcp --db static.sqlite --attach runtime=runtime.sqlite`
+(internal binary until main CLI index dispatch is integrated).
+Typed tools: `atto_index_coverage_manifest`, `atto_index_coverage_maps`,
+`atto_index_coverage_gaps`. Gaps include covered critical sites without
+eligible assertion receipts. The latter is diagnostic, not policy qualification.
+
+Facts-v1 manifest profile: compact JSON object {"config":"atto-index-facts-v1",
+"units":[[path,fingerprint],...]} sorted by binary path; fingerprint is SHA-256
+of compact JSON array [source_sha256,compiler,compiler_version,compiler_git_sha
+(or null),schema,outcome]. Reject empty/rejected units. The compiler must emit
+the identical digest in its coverage map. This profile differs from the older
+graph-store profile; neither is silently substituted. The digest binds declared
+unit metadata only, not independently authenticated compiler flags or source bytes.
+Unmapped or ambiguous semantic keys remain explicit; no line-based guessing.

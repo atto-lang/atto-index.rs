@@ -116,6 +116,9 @@ fn run() -> Result<Value, String> {
                 "impact" => ("atto_index_impact", json!({"target": need(1, "TARGET")?})),
                 "context" => ("atto_index_context", json!({"target": need(1, "TARGET")?, "task": p(2).unwrap_or_else(|| "general".into()),
                     "max_tokens": p(3).and_then(|m| m.parse::<u64>().ok()).unwrap_or(6000)})),
+                "coverage-manifest" => ("atto_index_coverage_manifest",json!({})),
+                "coverage-maps" => ("atto_index_coverage_maps",json!({})),
+                "coverage-gaps" => ("atto_index_coverage_gaps",json!({"map_id":need(1,"MAP_ID")?,"after":p(2).map(|v|v.parse::<i64>()).transpose().map_err(|e|e.to_string())?.unwrap_or(-1)})),
                 "status" => {
                     let r = p(1).map(PathBuf::from);
                     return mcp::call_tool(&store, r.as_deref(), "atto_index_status", &json!({}));

@@ -60,6 +60,9 @@ pub fn tools() -> Value {
          "inputSchema": s(&[("target","string",T),("depth","integer","default 4"),("limit","integer","default 200")], &["target"])},
         {"name":"atto_index_context","description":"One-call, token-budgeted context package for a task: bug | refactor | memory | perf | general.",
          "inputSchema": s(&[("target","string",T),("task","string","bug | refactor | memory | perf | general"),("max_tokens","integer","default 6000")], &["target"])},
+        {"name":"atto_index_coverage_manifest","description":"Declared static manifest fingerprint for the compiler-native facts v1 profile.","inputSchema":s(&[],&[])},
+        {"name":"atto_index_coverage_maps","description":"List coverage maps in the operator-attached runtime database and compare declared static manifests.","inputSchema":s(&[("after","string","map ID cursor"),("limit","integer","1..100")],&[])},
+        {"name":"atto_index_coverage_gaps","description":"Find unhit or unasserted critical sites for an exact map with matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
     ])
@@ -93,6 +96,15 @@ pub fn call_tool(store: &Store, root: Option<&std::path::Path>, name: &str, a: &
         "atto_index_impact" => ix.impact(text(a, "target")?, num(a, "depth", 4), num(a, "limit", 200)),
         "atto_index_context" => ix.context(text(a, "target")?, a.get("task").and_then(Value::as_str).unwrap_or("general"),
             num(a, "max_tokens", 6000)),
+        "atto_index_coverage_manifest" => crate::coverage::manifest_report(store),
+        "atto_index_coverage_maps" => {
+            let (after,limit)=coverage_args(a,false)?;
+            crate::coverage::maps(store,after.as_str().unwrap_or(""),limit)
+        }
+        "atto_index_coverage_gaps" => {
+            let (after,limit)=coverage_args(a,true)?;
+            crate::coverage::gaps(store,text(a,"map_id")?,after.as_i64().unwrap_or(-1),limit)
+        }
         "atto_index_status" => {
             let mut v = ix.status()?;
             if let Some(r) = root { v["freshness"] = crate::update::staleness(store, r)?; }
@@ -103,6 +115,15 @@ pub fn call_tool(store: &Store, root: Option<&std::path::Path>, name: &str, a: &
     }
 }
 
+fn coverage_args(a:&Value,gaps:bool)->Result<(Value,u32)>{
+    let obj=a.as_object().ok_or("arguments must be object")?;
+    let allowed=if gaps {&["map_id","after","limit"][..]}else{&["after","limit"][..]};
+    if obj.keys().any(|k|!allowed.contains(&k.as_str())){return Err("unknown coverage argument".into());}
+    let limit=match obj.get("limit"){None=>30,Some(v)=>v.as_u64().filter(|n|(1..=100).contains(n)).ok_or("invalid coverage limit")? as u32};
+    let after=obj.get("after").cloned().unwrap_or(if gaps{json!(-1)}else{json!("")});
+    if (gaps&&!after.is_i64())||(!gaps&&!after.is_string()){return Err("invalid coverage cursor".into());}
+    Ok((after,limit))
+}
 fn reply(out: &mut impl Write, id: &Value, result: std::result::Result<Value, (i64, String)>) -> std::io::Result<()> {
     let msg = match result {
         Ok(r) => json!({"jsonrpc":"2.0","id":id,"result":r}),
