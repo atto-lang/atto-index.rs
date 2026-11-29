@@ -206,3 +206,30 @@ fn equal_projection_is_not_certified_parity() {
     assert_eq!(partial["full_declared_profile"], false);
     assert_eq!(partial["parity_candidate"], false);
 }
+
+#[test]
+fn both_parity_profiles_share_declared_producer_grammar() {
+    use atto_index::parity::{compare_declarations, compare_source_bound};
+    use serde_json::{json, Value};
+    let source = read("pay.atto");
+    let left = read("pay.rs.jsonl");
+    let right = read("pay.java.jsonl");
+    for name in ["", "java", "atto-source.", "atto-source.JAVA",
+        "atto-source.rs ", "atto-source.rs\t", "atto-source.java/other",
+        "atto-source.java\u{200b}", "atto-source.rs"] {
+        let mut rows: Vec<Value> = right.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        rows[0]["compiler"] = json!(name);
+        let mutated = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        assert!(compare_declarations(source.as_bytes(), &left, &mutated).is_err(), "{name:?}");
+        assert!(!compare_source_bound(&left, &mutated, source.as_bytes()).is_ok_and(|r| r["source_bound_profile_match"] == true), "{name:?}");
+    }
+    // Future backend names are syntactically admissible but not authenticated.
+    for name in ["atto-source.java", "atto-source.llvm", "atto-source.cranelift",
+        "atto-source.forge", "atto-source.net", "atto-source.js"] {
+        let mut rows: Vec<Value> = right.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        rows[0]["compiler"] = json!(name);
+        let mutated = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        assert_eq!(compare_declarations(source.as_bytes(), &left, &mutated).unwrap()["equal"], true);
+        assert_eq!(compare_source_bound(&left, &mutated, source.as_bytes()).unwrap()["source_bound_profile_match"], true);
+    }
+}
