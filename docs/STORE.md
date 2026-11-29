@@ -11,10 +11,10 @@ The store is a single SQLite file, `.atto/index/static.sqlite` (WAL, `foreign_ke
 1. **Re-indexing one unit rewrites only that unit.** `replace_unit` deletes the unit's row (cascading to its facts) and inserts the new facts, all in **one transaction**. Rows of other units, including their rowids and generation, are untouched (test `a2`).
 2. **Incremental equals clean.** After any sequence of replaces, the normalized facts equal those of a clean index of the final sources (test `a1`).
 3. **Crash safety.** A malformed facts file is rejected before the transaction opens. A constraint failure mid-transaction rolls back. Either way the last consistent index survives (test `a6`). SQLite WAL gives the same guarantee across process crashes and power loss.
-4. **Freshness.** `update` skips files whose size, mtime and compiler version are unchanged. Otherwise it hashes the file, and an equal hash only refreshes the stat record. `status ROOT` and MCP `atto_index_status` report stale, unindexed and missing units (test `a7`). With `serve --auto-refresh`, every tool call first runs an incremental update.
+4. **Freshness.** `update` hashes every source file, even if size and mtime match. An equal hash and compiler version reuses existing facts without any metadata write. `status ROOT` and MCP `atto_index_status` report stale, unindexed and missing units. Compiler outputs must match unit path, source hash and compiler version. The source is rechecked before ingest; filesystem edits after recheck remain possible. Workspace-wide publication is generation-checked and atomic. Compiler binary/config identity remains a follow-up.
 5. **Generations.** `meta.generation` grows by one per committed change. Every answer carries `snapshot.generation`.
 
-`update` compiles changed units in parallel (`--jobs`) with `attoc --check FILE --index OUT --index-unit FILE`, then ingests them serially (one writer).
+`update` compiles changed units in parallel (`--jobs`) with `attoc --check FILE --index OUT --index-unit FILE`, then commits all replacements and deletions in a single SQLite transaction guarded by the starting generation. A no-op refresh writes no rows and does not advance the generation. A compiler rejection with a matching rejected fact stream is valid partial evidence; an operational failure rolls back the entire refresh.
 
 ## Cross-unit edges
 

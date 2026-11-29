@@ -34,7 +34,12 @@ enum Op {
 }
 
 fn fixture(name: &str) -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)).unwrap()
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name),
+    )
+    .unwrap()
 }
 
 fn versions() -> Vec<String> {
@@ -49,14 +54,28 @@ fn unit_for(text: &str, path: &str) -> Unit {
 
 fn failing_unit(text: &str, path: &str) -> Unit {
     let mut u = unit_for(text, path);
-    let dup = u.records.iter().find(|r| r["kind"] == "function").unwrap().clone();
+    let dup = u
+        .records
+        .iter()
+        .find(|r| r["kind"] == "function")
+        .unwrap()
+        .clone();
     u.records.push(dup); // duplicate primary key -> constraint failure mid-transaction
     u
 }
 
 fn normalized(store: &Store) -> Vec<String> {
     let mut out = Vec::new();
-    for t in ["functions", "bindings", "refs", "field_refs", "calls", "flows", "guards", "sites"] {
+    for t in [
+        "functions",
+        "bindings",
+        "refs",
+        "field_refs",
+        "calls",
+        "flows",
+        "guards",
+        "sites",
+    ] {
         let sql = format!("SELECT u.path, t.* FROM {t} t JOIN units u ON u.id = t.unit_id");
         let mut st = store.conn.prepare(&sql).unwrap();
         let n = st.column_count();
@@ -75,11 +94,21 @@ fn normalized(store: &Store) -> Vec<String> {
             .unwrap();
         out.extend(rows.map(Result::unwrap));
     }
-    let mut st = store.conn.prepare("SELECT path, sha256, outcome FROM units").unwrap();
+    let mut st = store
+        .conn
+        .prepare("SELECT path, sha256, outcome FROM units")
+        .unwrap();
     out.extend(
-        st.query_map([], |r| Ok(format!("unit|{}|{}|{}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
-            .unwrap()
-            .map(Result::unwrap),
+        st.query_map([], |r| {
+            Ok(format!(
+                "unit|{}|{}|{}",
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap),
     );
     out.sort();
     out
@@ -93,13 +122,28 @@ fn st_col_is_unit_id(i: usize) -> bool {
 /// rowids + generation of every row belonging to `path`.
 fn rows_of(store: &Store, path: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for t in ["functions", "bindings", "refs", "field_refs", "calls", "flows", "guards", "sites"] {
+    for t in [
+        "functions",
+        "bindings",
+        "refs",
+        "field_refs",
+        "calls",
+        "flows",
+        "guards",
+        "sites",
+    ] {
         let sql = format!("SELECT t.rowid, u.generation FROM {t} t JOIN units u ON u.id = t.unit_id WHERE u.path = ?1 ORDER BY t.rowid");
         let mut st = store.conn.prepare(&sql).unwrap();
         out.extend(
-            st.query_map([path], |r| Ok(format!("{t}:{}:{}", r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
-                .unwrap()
-                .map(Result::unwrap),
+            st.query_map([path], |r| {
+                Ok(format!(
+                    "{t}:{}:{}",
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap),
         );
     }
     out
@@ -146,18 +190,34 @@ fn check_sequence(seq: &[Op], vs: &[String]) {
                 let r = replace_unit(&mut store, &failing_unit(&vs[0], UNITS[u]), None, 0, 0);
                 assert!(r.is_err(), "{seq:?} step {step}: failing unit was accepted");
                 // P3 atomicity
-                assert_eq!(normalized(&store), before_norm, "{seq:?} step {step}: failed op changed facts");
+                assert_eq!(
+                    normalized(&store),
+                    before_norm,
+                    "{seq:?} step {step}: failed op changed facts"
+                );
                 for (i, p) in UNITS.iter().enumerate() {
-                    assert_eq!(rows_of(&store, p), before_rows[i], "{seq:?} step {step}: failed op moved rows of {p}");
+                    assert_eq!(
+                        rows_of(&store, p),
+                        before_rows[i],
+                        "{seq:?} step {step}: failed op moved rows of {p}"
+                    );
                 }
             }
         }
         // P1 incremental = clean
-        assert_eq!(normalized(&store), clean(&model, vs), "{seq:?} step {step}: incremental != clean");
+        assert_eq!(
+            normalized(&store),
+            clean(&model, vs),
+            "{seq:?} step {step}: incremental != clean"
+        );
         // P2 isolation
         for (i, p) in UNITS.iter().enumerate() {
             if i != touched {
-                assert_eq!(rows_of(&store, p), before_rows[i], "{seq:?} step {step}: untouched unit {p} rewritten");
+                assert_eq!(
+                    rows_of(&store, p),
+                    before_rows[i],
+                    "{seq:?} step {step}: untouched unit {p} rewritten"
+                );
             }
         }
     }
@@ -181,5 +241,7 @@ fn bounded_exhaustive_incrementality_model() {
         }
     }
     assert_eq!(checked, 12 + 144 + 1728);
-    eprintln!("model: {checked} sequences checked (P1 incremental=clean, P2 isolation, P3 atomicity)");
+    eprintln!(
+        "model: {checked} sequences checked (P1 incremental=clean, P2 isolation, P3 atomicity)"
+    );
 }

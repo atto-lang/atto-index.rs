@@ -68,6 +68,10 @@ fn a5_mcp_stdio_roundtrip() {
         r["result"]["structuredContent"]["paths"][0]["entry"],
         "main"
     );
+    assert!(
+        !names.contains(&"atto_index_query"),
+        "arbitrary SQL must not be advertised"
+    );
     let bad = c.rpc(json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"atto_index_query","arguments":{"sql":"DROP TABLE units"}}}));
     assert_eq!(bad["result"]["isError"], true);
     drop(c);

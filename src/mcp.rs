@@ -62,10 +62,11 @@ pub fn tools() -> Value {
          "inputSchema": s(&[("target","string",T),("depth","integer","default 4"),("limit","integer","default 200")], &["target"])},
         {"name":"atto_index_context","description":"One-call, token-budgeted context package for a task: bug | refactor | memory | perf | general.",
          "inputSchema": s(&[("target","string",T),("task","string","bug | refactor | memory | perf | general"),("max_tokens","integer","default 6000")], &["target"])},
+        {"name":"atto_index_coverage_manifest","description":"Declared static manifest fingerprint for the compiler-native facts v1 profile.","inputSchema":s(&[],&[])},
+        {"name":"atto_index_coverage_maps","description":"List coverage maps in the operator-attached runtime database and compare declared static manifests.","inputSchema":s(&[("after","string","map ID cursor"),("limit","integer","1..100")],&[])},
+        {"name":"atto_index_coverage_gaps","description":"Find unhit or unasserted critical sites for an exact map with matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
-        {"name":"atto_index_query","description":"Read-only SQL over the index (tables: units, functions, bindings, refs, field_refs, calls, flows, guards, sites; attached runtime DBs as runtime.*). WITH RECURSIVE works for custom reachability rules.",
-         "inputSchema": s(&[("sql","string","SELECT or WITH query"),("limit","integer","default 200")], &["sql"])}
     ])
 }
 
@@ -146,6 +147,20 @@ pub fn call_tool(
             a.get("task").and_then(Value::as_str).unwrap_or("general"),
             num(a, "max_tokens", 6000),
         ),
+        "atto_index_coverage_manifest" => crate::coverage::manifest_report(store),
+        "atto_index_coverage_maps" => {
+            let (after, limit) = coverage_args(a, false)?;
+            crate::coverage::maps(store, after.as_str().unwrap_or(""), limit)
+        }
+        "atto_index_coverage_gaps" => {
+            let (after, limit) = coverage_args(a, true)?;
+            crate::coverage::gaps(
+                store,
+                text(a, "map_id")?,
+                after.as_i64().unwrap_or(-1),
+                limit,
+            )
+        }
         "atto_index_status" => {
             let mut v = ix.status()?;
             if let Some(r) = root {
@@ -153,11 +168,37 @@ pub fn call_tool(
             }
             Ok(v)
         }
-        "atto_index_query" => ix.sql(text(a, "sql")?, num(a, "limit", 200)),
+        "atto_index_query" => Err("arbitrary SQL is disabled in MCP; use typed index tools".into()),
         _ => Err(format!("unknown tool '{name}'")),
     }
 }
 
+fn coverage_args(a: &Value, gaps: bool) -> Result<(Value, u32)> {
+    let obj = a.as_object().ok_or("arguments must be object")?;
+    let allowed = if gaps {
+        &["map_id", "after", "limit"][..]
+    } else {
+        &["after", "limit"][..]
+    };
+    if obj.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return Err("unknown coverage argument".into());
+    }
+    let limit = match obj.get("limit") {
+        None => 30,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=100).contains(n))
+            .ok_or("invalid coverage limit")? as u32,
+    };
+    let after = obj
+        .get("after")
+        .cloned()
+        .unwrap_or(if gaps { json!(-1) } else { json!("") });
+    if (gaps && !after.is_i64()) || (!gaps && !after.is_string()) {
+        return Err("invalid coverage cursor".into());
+    }
+    Ok((after, limit))
+}
 fn reply(
     out: &mut impl Write,
     id: &Value,
@@ -174,12 +215,33 @@ fn reply(
 pub fn serve(opts: ServeOptions) -> Result<()> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let line = line.map_err(crate::err)?;
+    let mut input = stdin.lock();
+    loop {
+        let mut line = Vec::new();
+        loop {
+            let buf = input.fill_buf().map_err(crate::err)?;
+            if buf.is_empty() {
+                if line.is_empty() {
+                    return Ok(());
+                }
+                return Err("unterminated MCP message".into());
+            }
+            let end = buf.iter().position(|b| *b == b'\n');
+            let n = end.map_or(buf.len(), |i| i + 1);
+            if line.len() + n > 65536 {
+                return Err("MCP message exceeds 64 KiB".into());
+            }
+            line.extend_from_slice(&buf[..n]);
+            input.consume(n);
+            if end.is_some() {
+                break;
+            }
+        }
+        let line = std::str::from_utf8(&line).map_err(crate::err)?;
         if line.trim().is_empty() {
             continue;
         }
-        let req: Value = match serde_json::from_str(&line) {
+        let req: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(e) => {
                 reply(
@@ -231,19 +293,16 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     }
                     let store = Store::open_readonly(&opts.db)?;
                     for (alias, path) in &opts.attach {
-                        store
-                            .conn
-                            .execute(
-                                &format!("ATTACH DATABASE ?1 AS {alias}"),
-                                [path.to_string_lossy()],
-                            )
-                            .map_err(crate::err)?;
+                        store.attach_readonly(alias, path)?;
                     }
                     call_tool(&store, opts.root.as_deref(), &name, &args)
                 })();
                 Ok(match r {
-                    Ok(v) => {
+                    Ok(v) if v.to_string().len() <= 262144 => {
                         json!({"content":[{"type":"text","text": v.to_string()}], "structuredContent": v, "isError": false})
+                    }
+                    Ok(_) => {
+                        json!({"content":[{"type":"text","text":"response exceeds 256 KiB; reduce query budget"}],"isError":true})
                     }
                     Err(e) => json!({"content":[{"type":"text","text": e}], "isError": true}),
                 })
@@ -252,5 +311,4 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         };
         reply(&mut stdout, &id, result).map_err(crate::err)?;
     }
-    Ok(())
 }

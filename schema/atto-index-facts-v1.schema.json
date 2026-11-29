@@ -44,7 +44,7 @@
       "form": {"enum": ["if", "elif", "else", "while", "for", "for-in", "match"]}, "arm": {"$ref": "#/$defs/pos"},
       "line": {"$ref": "#/$defs/pos"}, "col": {"$ref": "#/$defs/pos"}, "text": {"type": "string"}, "reads": {"$ref": "#/$defs/keys"}, "negates": {"$ref": "#/$defs/keys"}},
      "required": ["kind", "id", "fn", "form", "arm", "line", "text", "reads", "negates"]},
-    {"properties": {"kind": {"const": "site"}, "fn": {"$ref": "#/$defs/key"}, "line": {"$ref": "#/$defs/pos"}, "col": {"$ref": "#/$defs/pos"},
+    {"properties": {"kind": {"const": "site"}, "id": {"$ref": "#/$defs/key"}, "fn": {"$ref": "#/$defs/key"}, "line": {"$ref": "#/$defs/pos"}, "col": {"$ref": "#/$defs/pos"},
       "guard": {"$ref": "#/$defs/optkey"}},
      "required": ["kind", "fn", "line"]}
   ]

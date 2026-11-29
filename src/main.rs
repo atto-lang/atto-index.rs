@@ -181,10 +181,7 @@ fn run() -> Result<Value, String> {
             let root = PathBuf::from(".");
             let store = Store::open_readonly(&db_for(&root))?;
             for (alias, path) in a.all("--attach").iter().filter_map(|s| s.split_once('=')) {
-                store
-                    .conn
-                    .execute(&format!("ATTACH DATABASE ?1 AS {alias}"), [path])
-                    .map_err(|e| e.to_string())?;
+                store.attach_readonly(alias, std::path::Path::new(path))?;
             }
             let (name, args) = match tool {
                 "resolve" => ("atto_index_resolve", json!({"target": need(1, "TARGET")?})),
@@ -234,11 +231,19 @@ fn run() -> Result<Value, String> {
                     json!({"target": need(1, "TARGET")?, "task": p(2).unwrap_or_else(|| "general".into()),
                     "max_tokens": p(3).and_then(|m| m.parse::<u64>().ok()).unwrap_or(6000)}),
                 ),
+                "coverage-manifest" => ("atto_index_coverage_manifest", json!({})),
+                "coverage-maps" => ("atto_index_coverage_maps", json!({})),
+                "coverage-gaps" => (
+                    "atto_index_coverage_gaps",
+                    json!({"map_id":need(1,"MAP_ID")?,"after":p(2).map(|v|v.parse::<i64>()).transpose().map_err(|e|e.to_string())?.unwrap_or(-1)}),
+                ),
                 "status" => {
                     let r = p(1).map(PathBuf::from);
                     return mcp::call_tool(&store, r.as_deref(), "atto_index_status", &json!({}));
                 }
-                "query" | "sql" => ("atto_index_query", json!({"sql": need(1, "SQL")?})),
+                "query" | "sql" => {
+                    return atto_index::query::Index::new(&store.conn).sql(&need(1, "SQL")?, 200)
+                }
                 other => return Err(format!("unknown command '{other}'\n\n{USAGE}")),
             };
             mcp::call_tool(&store, None, name, &args)
