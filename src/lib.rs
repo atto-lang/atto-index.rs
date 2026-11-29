@@ -46,6 +46,12 @@ pub struct Paths {
     pub examined_edges: usize,
     pub semantics: &'static str,
 }
+#[derive(Debug, Serialize)]
+pub struct Affected {
+    pub snapshot: Status,
+    pub units: Vec<String>,
+    pub truncated: bool,
+}
 pub struct Index { db: Connection }
 
 fn nonempty(s: &str) -> Result<()> {
@@ -131,6 +137,39 @@ impl Index {
         tx.execute("UPDATE meta SET generation=?1 WHERE singleton=1", [next])?;
         tx.commit()?;
         Ok(next)
+    }
+    /// Conservative reverse dependency closure; includes supplied roots
+    /// (including newly added units). A truncated plan is not safe to apply.
+    pub fn affected(&mut self, roots: &[String], limit: usize) -> Result<Affected> {
+        if roots.is_empty() || !(1..=100000).contains(&limit) {
+            return Err(invalid("invalid affected-unit budget"));
+        }
+        let tx = self.db.transaction()?;
+        let snapshot = read_status(&tx)?;
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::new();
+        let mut truncated = false;
+        for root in roots {
+            nonempty(root)?;
+            if seen.contains(root) { continue; }
+            if seen.len() == limit { truncated = true; break; }
+            seen.insert(root.clone()); queue.push_back(root.clone());
+        }
+        {
+            let mut stmt = tx.prepare("SELECT owner FROM dependencies WHERE target=?1 ORDER BY owner")?;
+            'walk: while let Some(unit) = queue.pop_front() {
+                let mut rows = stmt.query([unit])?;
+                while let Some(row) = rows.next()? {
+                    let owner: String = row.get(0)?;
+                    if seen.contains(&owner) { continue; }
+                    if seen.len() == limit { truncated = true; break 'walk; }
+                    seen.insert(owner.clone()); queue.push_back(owner);
+                }
+            }
+        }
+        let mut units: Vec<_> = seen.into_iter().collect(); units.sort();
+        tx.commit()?;
+        Ok(Affected { snapshot, units, truncated })
     }
     pub fn find(&self, name: &str, limit: u32) -> Result<Vec<Node>> {
         if !(1..=1000).contains(&limit) { return Err(invalid("limit must be 1..1000")); }

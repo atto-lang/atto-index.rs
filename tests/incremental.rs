@@ -14,7 +14,7 @@ fn unit(id:&str, hash:&str)->Unit {
     Unit{id:id.into(),fingerprint:hash.into(),dependencies:vec![],nodes:vec![Node{id:id.into(),kind:"function".into(),name:id.into(),evidence:"test:1".into()}],edges:vec![]}
 }
 fn dependent(hash:&str)->Unit {
-    let mut u=unit("caller","caller-v1");
+    let mut u=unit("caller",&format!("caller-{hash}"));
     u.dependencies.push(Dependency{target:"callee".into(),fingerprint:hash.into()});
     u.edges.push(Edge{source:"caller".into(),target:"callee".into(),kind:"CALLS".into(),certainty:"MAY".into(),evidence:"test:2".into()});
     u
@@ -60,4 +60,31 @@ fn delta(base:i64,units:Vec<Unit>,deleted:Vec<&str>)->Delta {
     assert!(i.apply(&delta(0,vec![unit("a","v"),u],vec![])).is_err());
     assert_eq!(i.status().unwrap().generation,0);
     assert!(i.find("a",10).unwrap().is_empty());
+}
+
+#[test] fn reverse_dependency_plan_handles_cycles_and_limits() {
+    let t=Temp::new(); let mut i=Index::initialize(&t.db(),"test").unwrap();
+    let mut a=unit("a","a1"); let mut b=unit("b","b1"); let mut c=unit("c","c1");
+    a.dependencies.push(Dependency{target:"b".into(),fingerprint:"b1".into()});
+    b.dependencies.push(Dependency{target:"a".into(),fingerprint:"a1".into()});
+    c.dependencies.push(Dependency{target:"b".into(),fingerprint:"b1".into()});
+    i.apply(&delta(0,vec![a,b,c,unit("unrelated","u1")],vec![])).unwrap();
+    let plan=i.affected(&["a".into()],10).unwrap();
+    assert_eq!(plan.units,vec!["a","b","c"]); assert!(!plan.truncated);
+    assert_eq!(plan.snapshot.generation,1);
+    assert!(i.affected(&["a".into()],2).unwrap().truncated);
+}
+#[test] fn unrelated_rows_are_not_rewritten_and_reader_snapshot_survives() {
+    let t=Temp::new(); let mut i=Index::initialize(&t.db(),"test").unwrap();
+    i.apply(&delta(0,vec![unit("a","v1"),unit("unrelated","u1")],vec![])).unwrap();
+    let reader=rusqlite::Connection::open(t.db()).unwrap();
+    // A trigger makes any attempted deletion/replacement of the unrelated
+    // unit fail. This is stronger than comparing row IDs (which can be reused).
+    reader.execute_batch("CREATE TRIGGER guard_unrelated BEFORE DELETE ON units WHEN OLD.id='unrelated' BEGIN SELECT RAISE(ABORT,'unrelated rewrite'); END; BEGIN;").unwrap();
+    let read_gen=||reader.query_row("SELECT generation FROM meta",[],|r|r.get::<_,i64>(0)).unwrap();
+    assert_eq!(read_gen(),1);
+    i.apply(&delta(1,vec![unit("a","v2")],vec![])).unwrap();
+    assert_eq!(read_gen(),1);
+    reader.execute_batch("COMMIT").unwrap();
+    assert_eq!(read_gen(),2);
 }

@@ -12,6 +12,7 @@ Rust host-side library and JSON CLI. SQLite WAL, generation-checked atomic unit 
 cargo test
 cargo run -- init .atto/index/semantic.db config-fingerprint
 cargo run -- apply .atto/index/semantic.db delta.json
+cargo run -- affected .atto/index/semantic.db 10000 changed-unit
 cargo run -- status .atto/index/semantic.db
 cargo run -- paths .atto/index/semantic.db entry target CALLS 12 10000
 ```
