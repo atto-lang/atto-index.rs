@@ -40,6 +40,7 @@ pub fn replace_unit(store: &mut Store, unit: &Unit, source: Option<&str>, size: 
     let tx = store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
     let generation = next_generation(&tx, base)?;
     let rows = insert_unit(&tx, unit, source, size, mtime_ns, generation)?;
+    tx.execute("DELETE FROM meta WHERE key='refresh_identity_v1'",[]).map_err(err)?;
     tx.execute("UPDATE meta SET value=?1 WHERE key='generation'", params![generation.to_string()]).map_err(err)?;
     tx.commit().map_err(err)?;
     Ok(IngestStats { path: unit.path.clone(), rows, generation })
@@ -60,6 +61,9 @@ pub struct PreparedUnit {
 
 /// Publish changed units and deletions in one CAS-guarded transaction.
 pub fn apply_refresh(store: &mut Store, base: i64, units: &[PreparedUnit], removed: &[String]) -> Result<(usize, usize, i64)> {
+    apply_refresh_with_identity(store,base,units,removed,None)
+}
+pub fn apply_refresh_with_identity(store: &mut Store, base:i64, units:&[PreparedUnit], removed:&[String], identity:Option<&str>) -> Result<(usize,usize,i64)> {
     let mut seen = std::collections::BTreeSet::new();
     for p in units {
         if !seen.insert(p.unit.path.as_str()) { return Err("duplicate refresh unit".into()); }
@@ -72,7 +76,15 @@ pub fn apply_refresh(store: &mut Store, base: i64, units: &[PreparedUnit], remov
     }
     let tx = store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
     let generation = next_generation(&tx, base)?;
-    if seen.is_empty() { tx.commit().map_err(err)?; return Ok((0,0,base)); }
+    use rusqlite::OptionalExtension;
+    let existing:Option<String>=tx.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
+    let identity_changed=identity.is_some() && existing.as_deref()!=identity;
+    if seen.is_empty() && !identity_changed { tx.commit().map_err(err)?; return Ok((0,0,base)); }
+    if identity_changed {
+        let mut stmt=tx.prepare("SELECT path FROM units").map_err(err)?;
+        let rows=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(err)?;
+        for path in rows{if !seen.contains(path.map_err(err)?.as_str()){return Err("compiler identity change must replace or remove every existing unit".into());}}
+    }
     let mut rows = 0usize;
     for p in units {
         rows += insert_unit(&tx, &p.unit, Some(&p.source), p.size, p.mtime_ns, generation)?;
@@ -82,6 +94,13 @@ pub fn apply_refresh(store: &mut Store, base: i64, units: &[PreparedUnit], remov
         let n = tx.execute("DELETE FROM units WHERE path=?1", params![p]).map_err(err)?;
         if n != 1 { return Err(format!("refresh deletion missing: {p}")); }
         deleted += n;
+    }
+    if let Some(identity)=identity{
+        if identity_changed {
+            tx.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[identity]).map_err(err)?;
+        }
+    }else{
+        tx.execute("DELETE FROM meta WHERE key='refresh_identity_v1'",[]).map_err(err)?;
     }
     tx.execute("UPDATE meta SET value=?1 WHERE key='generation'", params![generation.to_string()]).map_err(err)?;
     tx.commit().map_err(err)?;

@@ -13,6 +13,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, UNIX_EPOCH};
+use std::io::Read;
+use rusqlite::OptionalExtension;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -69,6 +71,24 @@ pub fn scan(root: &Path) -> Result<Vec<FileStat>> {
     Ok(out)
 }
 
+fn resolve_attoc(path:&Path)->Result<PathBuf>{
+    if path.components().count()>1 || path.is_absolute(){return path.canonicalize().map_err(err);}
+    let search=std::env::var_os("PATH").ok_or("PATH is not set")?;
+    for dir in std::env::split_paths(&search){
+        let candidate=dir.join(path);
+        if candidate.is_file(){return candidate.canonicalize().map_err(err);}
+        #[cfg(windows)]
+        if candidate.with_extension("exe").is_file(){return candidate.with_extension("exe").canonicalize().map_err(err);}
+    }
+    Err("compiler not found; supply --attoc".into())
+}
+fn compiler_digest(path:&Path)->Result<String>{
+    let mut file=std::fs::File::open(path).map_err(err)?;
+    if !file.metadata().map_err(err)?.is_file(){return Err("compiler must be a regular file".into());}
+    let mut hasher=Sha256::new();let mut buffer=[0u8;65536];
+    loop{let n=file.read(&mut buffer).map_err(err)?;if n==0{break;}hasher.update(&buffer[..n]);}
+    Ok(format!("{:x}",hasher.finalize()))
+}
 /// Version string reported by the facts the given attoc writes, probed once.
 fn attoc_version(attoc: &Path, scratch: &Path) -> Result<String> {
     let probe = scratch.join("probe.atto");
@@ -96,8 +116,15 @@ pub fn update(store: &mut Store, opts: &UpdateOptions) -> Result<Value> {
 }
 
 fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &Path, t0: Instant) -> Result<Value> {
-    let version = attoc_version(&opts.attoc, scratch)?;
+    let attoc=resolve_attoc(&opts.attoc)?;
+    let binary_digest=compiler_digest(&attoc)?;
+    let version = attoc_version(&attoc, scratch)?;
+    let identity=json!({"profile":"closed-source-index-v1","compiler_binary_sha256":binary_digest,
+        "compiler_version":version,"declared_git_sha":opts.compiler_git_sha,"workspace":root}).to_string();
     let base = store.generation()?;
+    let prior_identity:Option<String>=store.conn.query_row(
+        "SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
+    let identity_matches=prior_identity.as_deref()==Some(identity.as_str());
     let files = scan(root)?;
     let known: std::collections::BTreeMap<String, (String, i64, i64, String)> = store.unit_inventory()?
         .into_iter().map(|(p, s, z, m, v)| (p, (s, z, m, v))).collect();
@@ -109,7 +136,7 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
         let bytes = std::fs::read(&f.abs).map_err(|e| format!("{}: {e}", f.abs.display()))?;
         let sha = hex_sha256(&bytes);
         manifest.insert(f.rel.clone(), sha.clone());
-        if !opts.force {
+        if !opts.force && identity_matches {
             if let Some((psha, _, _, v)) = prior {
                 if *psha == sha && *v == version {
                     unchanged += 1;
@@ -132,7 +159,7 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
                     if i >= todo.len() { break; }
                     let (f, _, _) = &todo[i];
                     let out = scratch.join(format!("u{i}.jsonl"));
-                    let mut cmd = Command::new(&opts.attoc);
+                    let mut cmd = Command::new(&attoc);
                     cmd.current_dir(root).arg("--check").arg(&f.rel).arg("--index").arg(&out)
                         .arg("--index-unit").arg(&f.rel);
                     if let Some(sha) = &opts.compiler_git_sha { cmd.arg("--compiler-git-sha").arg(sha); }
@@ -170,7 +197,8 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
     }
     if recheck != manifest { return Err("workspace changed during refresh; retry".into()); }
     let gone: Vec<String> = known.keys().filter(|p| !manifest.contains_key(*p)).cloned().collect();
-    let (rows, removed, generation) = crate::ingest::apply_refresh(store, base, &prepared, &gone)?;
+    if compiler_digest(&attoc)?!=binary_digest {return Err("compiler changed during refresh; retry".into());}
+    let (rows, removed, generation) = crate::ingest::apply_refresh_with_identity(store, base, &prepared, &gone, Some(&identity))?;
     Ok(json!({
         "root": root.display().to_string(),
         "compiler_version": version,
@@ -205,5 +233,6 @@ pub fn staleness(store: &Store, root: &Path) -> Result<Value> {
     let on_disk: std::collections::BTreeSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
     let missing: Vec<&String> = known.keys().filter(|p| !on_disk.contains(p.as_str())).collect();
     Ok(json!({"fresh": stale.is_empty() && unindexed.is_empty() && missing.is_empty(),
+        "scope":"source content only; compiler/config identity requires update",
         "stale": stale, "unindexed": unindexed, "missing": missing}))
 }

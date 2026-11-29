@@ -29,3 +29,17 @@ fn failed_second_unit_rolls_back_first_and_deletion() {
     assert!(apply_refresh(&mut s,1,&[fixture("actors.jsonl","actors.atto")],&["missing.atto".into()]).is_err());
     assert_eq!(s.generation().unwrap(),1);
 }
+
+#[test]
+fn compiler_identity_change_cannot_reuse_prior_units() {
+    use atto_index::ingest::apply_refresh_with_identity;
+    let mut s=Store::open_memory().unwrap();
+    let (a,b)=(fixture("pay.jsonl","pay.atto"),fixture("actors.jsonl","actors.atto"));
+    assert_eq!(apply_refresh_with_identity(&mut s,0,&[a,b],&[],Some("compiler-a")).unwrap().2,1);
+    assert_eq!(apply_refresh_with_identity(&mut s,1,&[],&[],Some("compiler-a")).unwrap(),(0,0,1));
+    assert!(apply_refresh_with_identity(&mut s,1,&[fixture("pay.jsonl","pay.atto")],&[],Some("compiler-b")).is_err());
+    assert_eq!(s.generation().unwrap(),1);
+    assert_eq!(apply_refresh_with_identity(&mut s,1,&[fixture("pay.jsonl","pay.atto")],&["src/actors.atto".into()],Some("compiler-b")).unwrap().2,2);
+    let identity:String=s.conn.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).unwrap();
+    assert_eq!(identity,"compiler-b");
+}
