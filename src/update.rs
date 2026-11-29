@@ -122,6 +122,38 @@ fn compiler_digest(path:&Path)->Result<String>{
     loop{let n=file.read(&mut buffer).map_err(err)?;if n==0{break;}hasher.update(&buffer[..n]);}
     Ok(format!("{:x}",hasher.finalize()))
 }
+const SOURCE_LIMIT:usize=16*1024*1024;
+const FACTS_LIMIT:usize=64*1024*1024;
+const PROBE_SOURCE:&str="fnc main(): int {\n  return 0;\n}\n";
+
+fn read_bounded(path:&Path,limit:usize)->Result<Vec<u8>>{
+    let file=std::fs::File::open(path).map_err(err)?;
+    if !file.metadata().map_err(err)?.is_file(){return Err("expected regular file".into());}
+    let mut bytes=Vec::new();
+    file.take((limit+1) as u64).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len()>limit{return Err(format!("{} exceeds input budget of {limit} bytes",path.display()));}
+    Ok(bytes)
+}
+fn read_facts(path:&Path)->Result<crate::facts::Unit>{
+    let bytes=read_bounded(path,FACTS_LIMIT)?;
+    let text=std::str::from_utf8(&bytes).map_err(err)?;
+    crate::facts::parse(text)
+}
+// This is the v1 CLI exit contract: code 1 is a semantic rejection,
+// not a generic nonzero process exit. Operational failures never publish.
+fn compiler_outcome(code:Option<i32>)->Result<bool>{
+    match code{Some(0)=>Ok(true),Some(1)=>Ok(false),_=>Err("compiler operational failure; no facts admitted".into())}
+}
+fn validate_probe(unit:&crate::facts::Unit,code:Option<i32>,git_sha:Option<&str>)->Result<()>{
+    if compiler_outcome(code)? != true || unit.outcome!="accepted" || unit.diagnostic.is_some()
+        || unit.path!="probe.atto" || unit.sha256!=hex_sha256(PROBE_SOURCE.as_bytes())
+        || unit.compiler.trim().is_empty() || unit.compiler_version.trim().is_empty()
+        || !unit.records.iter().any(|r|r["kind"]=="function" && r["qname"]=="main")
+        || (git_sha.is_some() && unit.compiler_git_sha.as_deref()!=git_sha){
+        return Err("compiler identity probe facts do not match accepted probe source/revision".into());
+    }
+    Ok(())
+}
 /// Version string reported by the facts the given attoc writes, probed once.
 pub(crate) fn attoc_version(
     attoc: &Path,
@@ -129,7 +161,7 @@ pub(crate) fn attoc_version(
     git_sha: Option<&str>,
 ) -> Result<crate::facts::Unit> {
     let probe = scratch.join("probe.atto");
-    std::fs::write(&probe, "fnc main(): int {\n  return 0;\n}\n").map_err(err)?;
+    std::fs::write(&probe, PROBE_SOURCE).map_err(err)?;
     let out = scratch.join("probe.jsonl");
     let mut cmd = Command::new(attoc);
     cmd.arg("--check").arg(&probe).arg("--index").arg(&out).arg("--index-unit").arg("probe.atto");
@@ -149,14 +181,8 @@ pub(crate) fn attoc_version(
             String::from_utf8_lossy(&status.stderr).trim()
         ));
     }
-    let text = std::fs::read_to_string(&out).map_err(err)?;
-    let unit = crate::facts::parse(&text)?;
-    if !status.status.success()
-        || unit.outcome != "accepted"
-        || (git_sha.is_some() && unit.compiler_git_sha.as_deref() != git_sha)
-    {
-        return Err("compiler identity probe failed or did not report requested revision".into());
-    }
+    let unit=read_facts(&out)?;
+    validate_probe(&unit,status.status.code(),git_sha)?;
     Ok(unit)
 }
 
@@ -214,7 +240,8 @@ fn update_inner(
     let mut manifest = std::collections::BTreeMap::new();
     for f in &files {
         let prior = known.get(&f.rel);
-        let bytes = std::fs::read(&f.abs).map_err(|e| format!("{}: {e}", f.abs.display()))?;
+        let bytes=read_bounded(&f.abs,SOURCE_LIMIT)?;
+        std::str::from_utf8(&bytes).map_err(err)?;
         let sha = hex_sha256(&bytes);
         manifest.insert(f.rel.clone(), sha.clone());
         if !opts.force && same_identity {
@@ -258,9 +285,7 @@ fn update_inner(
                         cmd.arg("--compiler-git-sha").arg(sha);
                     }
                     let r = match cmd.output() {
-                        Ok(o) if out.exists() && o.status.code().is_some() => {
-                            Ok((out, o.status.success()))
-                        }
+                        Ok(o) if out.exists() => compiler_outcome(o.status.code()).map(|accepted|(out,accepted)),
                         Ok(o) => Err(format!(
                             "{}: attoc wrote no facts (exit {:?}): {}",
                             f.rel,
@@ -286,8 +311,7 @@ fn update_inner(
     let mut reindexed = Vec::new();
     for ((f, bytes, sha), r) in todo.iter().zip(results) {
         let (facts, success) = r?;
-        let text = std::fs::read_to_string(&facts).map_err(err)?;
-        let unit = crate::facts::parse(&text)?;
+        let unit=read_facts(&facts)?;
         if unit.path != f.rel
             || unit.sha256 != *sha
             || unit.compiler != identity.compiler
@@ -312,7 +336,7 @@ fn update_inner(
     // Recheck the manifest before publication; not an immutable filesystem snapshot.
     let mut recheck = std::collections::BTreeMap::new();
     for f in scan(root)? {
-        recheck.insert(f.rel, hex_sha256(&std::fs::read(f.abs).map_err(err)?));
+        recheck.insert(f.rel, hex_sha256(&read_bounded(&f.abs,SOURCE_LIMIT)?));
     }
     if recheck != manifest {
         return Err("workspace changed during refresh; retry".into());
@@ -353,7 +377,7 @@ pub fn staleness(store: &Store, root: &Path) -> Result<Value> {
         match known.get(&f.rel) {
             None => unindexed.push(f.rel.clone()),
             Some((sha, _, _, _)) => {
-                let bytes = std::fs::read(&f.abs).map_err(err)?;
+                let bytes=read_bounded(&f.abs,SOURCE_LIMIT)?;
                 if hex_sha256(&bytes) != *sha {
                     stale.push(f.rel.clone());
                 }
@@ -370,4 +394,37 @@ pub fn staleness(store: &Store, root: &Path) -> Result<Value> {
         "scope":"source content only; compiler/config identity requires update",
         "stale": stale, "unindexed": unindexed, "missing": missing}),
     )
+}
+
+#[cfg(test)]
+mod admission_tests{
+    use super::*;
+    #[test] fn only_semantic_rejection_exit_can_publish_rejected_facts(){
+        for code in -128..=255{
+            assert_eq!(compiler_outcome(Some(code)).ok(),match code{0=>Some(true),1=>Some(false),_=>None});
+        }
+        assert!(compiler_outcome(None).is_err());
+    }
+    #[test] fn probe_binds_path_hash_and_revision(){
+        let mut u=crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        u.path="probe.atto".into();u.sha256=hex_sha256(PROBE_SOURCE.as_bytes());u.outcome="accepted".into();u.diagnostic=None;
+        u.compiler_git_sha=Some("a".repeat(40));
+        u.records=vec![json!({"kind":"function","qname":"main"})];
+        assert!(validate_probe(&u,Some(0),Some(&"a".repeat(40))).is_ok());
+        assert!(validate_probe(&u,Some(0),Some(&"b".repeat(40))).is_err());
+        assert!(validate_probe(&u,Some(1),None).is_err());
+        u.sha256="0".repeat(64);assert!(validate_probe(&u,Some(0),None).is_err());
+        u.sha256=hex_sha256(PROBE_SOURCE.as_bytes());u.path="other.atto".into();
+        assert!(validate_probe(&u,Some(0),None).is_err());
+        u.path="probe.atto".into();u.records.clear();assert!(validate_probe(&u,Some(0),None).is_err());
+    }
+    #[test] fn read_cap_is_checked_at_boundary(){
+        let dir=std::env::temp_dir().join(format!("atto-index-input-cap-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();let p=dir.join("data");
+        std::fs::write(&p,b"1234").unwrap();
+        assert_eq!(read_bounded(&p,4).unwrap(),b"1234");
+        assert!(read_bounded(&p,3).is_err());
+        assert!(read_bounded(&dir,10).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
