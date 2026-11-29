@@ -11,3 +11,7 @@ jobs:
           python3 formal/web_policy_model.py
           node tests/web_browser.test.js
       - run: cargo test --release --locked
+      - name: Real database CLI MCP and HTTP equivalence
+        run: |
+          cargo build --release --locked
+          python3 tools/test_web_db.py index target/release/atto-index

@@ -11,8 +11,9 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
-  atto-index pr snapshot DB\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
+  atto-index pr snapshot DB\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
+  atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
   atto-index ingest FACTS.jsonl... [--db PATH] [--source FILE]
       Ingest atto-index-facts-v1 files produced by `attoc --index`.
   atto-index serve --mcp [--db PATH] [--root DIR] [--auto-refresh] [--attoc PATH] [--attach NAME=DB]
@@ -24,7 +25,7 @@ USAGE
         conditions FILE:LINE | related TARGET [up|down|both] | origin TARGET
         descendants TARGET | slice FILE:LINE [backward|forward] | effects TARGET
         actors [NAME] | impact TARGET | context TARGET [TASK] [MAX_TOKENS]
-        status [ROOT] | query SQL
+        status [ROOT] | query SQL | aql QUERY
   Default DB: ROOT/.atto/index/static.sqlite (ROOT = . for queries).
   ATTOC env var selects the compiler when --attoc is not given.
 ";
@@ -105,7 +106,14 @@ fn run() -> Result<Value, String> {
                 let head=Store::open_readonly(std::path::Path::new(&raw[4]))?;
                 atto_index::coverage::pr_delta(&ancestor,&base,&head,[&raw[5],&raw[6],&raw[7]])
             }
-            _=>Err("usage: atto-index pr snapshot DB | pr delta A_DB B_DB H_DB A_ID B_ID H_ID".into())
+            Some("candidate") if raw.len()==10 => {
+                let ancestor=Store::open_readonly(std::path::Path::new(&raw[2]))?;
+                let base=Store::open_readonly(std::path::Path::new(&raw[3]))?;
+                let head=Store::open_readonly(std::path::Path::new(&raw[4]))?;
+                let candidate=Store::open_readonly(std::path::Path::new(&raw[5]))?;
+                atto_index::coverage::pr_candidate(&ancestor,&base,&head,&candidate,[&raw[6],&raw[7],&raw[8],&raw[9]])
+            }
+            _=>Err("usage: atto-index pr snapshot DB | pr delta A_DB B_DB H_DB A_ID B_ID H_ID | pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID".into())
         };
     }
     let a = parse(raw);
@@ -182,6 +190,20 @@ fn run() -> Result<Value, String> {
                 runtime: a.get("--runtime").map(PathBuf::from),
                 impact_depth: a.get("--depth").and_then(|d| d.parse().ok()).unwrap_or(3),
             })
+        }
+        "parity-declarations" => {
+            if a.pos.len() != 4 || !a.flags.is_empty() {
+                return Err("usage: atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl".into());
+            }
+            let source = std::fs::read(need(1, "SOURCE")?).map_err(|e| e.to_string())?;
+            let l = std::fs::read_to_string(need(2, "LEFT.jsonl")?).map_err(|e| e.to_string())?;
+            let r = std::fs::read_to_string(need(3, "RIGHT.jsonl")?).map_err(|e| e.to_string())?;
+            let v = atto_index::parity::compare_declarations(&source, &l, &r)?;
+            if v["equal"] != true {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                return Err("declaration facts differ".into());
+            }
+            Ok(v)
         }
         "parity" => {
             let l = std::fs::read_to_string(need(1, "LEFT.jsonl")?).map_err(|e| e.to_string())?;
@@ -319,7 +341,8 @@ fn run() -> Result<Value, String> {
                     let r = p(1).map(PathBuf::from);
                     return mcp::call_tool(&store, r.as_deref(), "atto_index_status", &json!({}));
                 }
-                "aql" => return atto_index::web_queries::query(&store,&need(1,"AQL")?),
+                "aql" => { return mcp::call_tool(&store, None, "execute_aql", &json!({"query":need(1,"QUERY")?})); }
+                "aql-preview" => return atto_index::web_queries::query(&store,&need(1,"AQL")?),
                 "query" | "sql" => {
                     return atto_index::query::Index::new(&store.conn).sql(&need(1, "SQL")?, 200)
                 }

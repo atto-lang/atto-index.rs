@@ -29,4 +29,5 @@ pub(crate) fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+pub mod aql;
 mod query_budget;

@@ -79,6 +79,12 @@ fn a5_mcp_stdio_roundtrip() {
     );
     let bad = c.rpc(json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"atto_index_query","arguments":{"sql":"DROP TABLE units"}}}));
     assert_eq!(bad["result"]["isError"], true);
+    let direct = c.rpc(json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"atto_index_resolve","arguments":{"target":"main","limit":50}}}));
+    let aql = c.rpc(json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"execute_aql","arguments":{"query":"call atto_index_resolve\ntarget = \"main\""}}}));
+    assert_eq!(direct["result"]["isError"],false);
+    assert_eq!(aql["result"],direct["result"]);
+    let bad = c.rpc(json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"execute_aql","arguments":{"query":"call atto_index_query"}}}));
+    assert_eq!(bad["result"]["isError"],true);
     drop(c);
     child.wait().unwrap();
     let _ = std::fs::remove_file(&db);
