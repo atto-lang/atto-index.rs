@@ -9,3 +9,4 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - run: git --version && python3 --version
       - run: python3 -m unittest discover -s tools -p test_pr_snapshot.py -v
+      - run: PYTHONPATH=tools python3 -m unittest test_pr_bind.BindingTests -v
