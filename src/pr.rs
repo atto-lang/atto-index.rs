@@ -794,6 +794,7 @@ impl CandidateDb {
         let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let parent = parent.canonicalize().map_err(err)?;
         let destination = parent.join(name);
+        if destination.to_str().is_none() { return Err("candidate database path must be UTF-8".into()); }
         Self::check_destination(&destination)?;
         let dir = parent.join(format!(".atto-pr-db-{}-{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_nanos(),
@@ -825,6 +826,10 @@ impl CandidateDb {
         }
         let path = self.path();
         let mut store = crate::store::Store::open(&path)?;
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(err)?;
+        }
         for (_,_,f) in side.values() {
             crate::ingest::replace_unit(&mut store, &f.unit, Some(&f.source), 0, 0)?;
         }
