@@ -40,6 +40,23 @@ fn s<'a>(v: &'a Value, k: &str, line: usize) -> Result<&'a str> {
         .ok_or_else(|| format!("facts line {line}: missing string field '{k}'"))
 }
 
+/// Canonical, portable workspace-relative identity; no delimiter aliasing,
+/// traversal or lossy UTF-8 normalization. Does not resolve filesystem symlinks.
+pub fn validate_unit_path(path:&str)->Result<()>{
+    if path.is_empty() || path.contains(':') || path.contains('\\')
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|p|p.is_empty()||p=="."||p==".."){
+        return Err("invalid canonical workspace-relative unit path".into());
+    }
+    Ok(())
+}
+pub fn validate_source_identity(unit:&Unit)->Result<()>{
+    validate_unit_path(&unit.path)?;
+    if unit.sha256.len()!=64 || !unit.sha256.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+        return Err("invalid source SHA-256".into());
+    }
+    Ok(())
+}
 pub fn parse(text: &str) -> Result<Unit> {
     let mut lines = text
         .lines()
@@ -70,9 +87,7 @@ pub fn parse(text: &str) -> Result<Unit> {
         lines: h.get("lines").and_then(Value::as_i64).unwrap_or(0),
         records: Vec::new(),
     };
-    if unit.path.is_empty() || unit.path.contains("::") {
-        return Err(format!("facts: invalid unit path '{}'", unit.path));
-    }
+    validate_source_identity(&unit)?;
     if !matches!(unit.outcome.as_str(), "accepted" | "rejected") {
         return Err(format!("facts: invalid outcome '{}'", unit.outcome));
     }
