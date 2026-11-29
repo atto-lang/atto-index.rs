@@ -433,6 +433,10 @@ fn run() -> Result<Value, String> {
                 ),
                 "coverage-manifest" => ("atto_index_coverage_manifest", json!({})),
                 "coverage-maps" => ("atto_index_coverage_maps", json!({})),
+                "coverage-links" => (
+                    "atto_index_coverage_links",
+                    json!({"map_id":need(1,"MAP_ID")?,"after":p(2).map(|v|v.parse::<i64>()).transpose().map_err(|e|e.to_string())?.unwrap_or(-1)}),
+                ),
                 "coverage-gaps" => (
                     "atto_index_coverage_gaps",
                     json!({"map_id":need(1,"MAP_ID")?,"after":p(2).map(|v|v.parse::<i64>()).transpose().map_err(|e|e.to_string())?.unwrap_or(-1)}),

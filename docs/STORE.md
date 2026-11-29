@@ -24,3 +24,6 @@ A receipt table stores the SHA-256 of canonical sorted serialized fact records (
 
 ### Canonical workspace identity
 Scanned unit paths use lossless UTF-8 normal components joined by `/`. Reject reserved colon/backslash, control characters, empty/dot/dot-dot components and duplicate normalized identities rather than conflating two source files. JSONL admission uses the same path validator and requires lowercase SHA-256 source identity. This is not a filesystem sandbox: symlink replacement and concurrent workspace mutation still require trusted workspace isolation or immutable snapshots. Case-folding/Unicode normalization across different filesystems remains outside this profile.
+
+### Producer admission and bounded files
+The closed-unit refresh lane accepts only exit 0 with accepted facts or exit 1 with rejected facts; other exits and signals abort publication even when a sidecar exists. The identity probe must describe the exact known source and logical path, an accepted outcome with no diagnostic and a nonempty compiler identity/version and main declaration. Source and sidecar reads are capped at 16 MiB and 64 MiB per file, respectively. This does not bound total workspace memory, compiler subprocess output, process duration, or prove full compiler semantics. Those remain separate engineering obligations.

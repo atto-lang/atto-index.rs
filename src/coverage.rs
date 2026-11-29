@@ -91,6 +91,13 @@ pub fn maps(store: &Store, after: &str, limit: u32) -> Result<Value> {
     Ok(json!({"maps":rows,"truncated":truncated,"next_after":next}))
 }
 pub fn gaps(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
+    site_report(store, map, after, limit, true)
+}
+/// Inspect every declared site, not just uncovered/unasserted sites.
+pub fn links(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
+    site_report(store, map, after, limit, false)
+}
+fn site_report(store: &Store, map: &str, after: i64, limit: u32, only_gaps: bool) -> Result<Value> {
     if !hex64(map) || after < -1 || !(1..=100).contains(&limit) {
         return Err("invalid coverage pagination".into());
     }
@@ -108,9 +115,9 @@ pub fn gaps(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
         return Err("missing or stale static manifest binding".into());
     }
     let mut rows = {
-        let mut q=tx.prepare("SELECT s.ordinal,s.semantic_id,s.kind,s.symbol,s.file,s.line,s.column_no,s.covered,EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=s.map_id AND a.ordinal=s.ordinal) FROM runtime.cov_index_sites_v1 s WHERE s.map_id=?1 AND s.ordinal>?2 AND (s.covered=0 OR (s.kind IN ('error','cleanup','ownership','cancellation','actor','resource') AND NOT EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=s.map_id AND a.ordinal=s.ordinal))) ORDER BY s.ordinal LIMIT ?3").map_err(err)?;
+        let mut q=tx.prepare("SELECT s.ordinal,s.semantic_id,s.kind,s.symbol,s.file,s.line,s.column_no,s.covered,EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=s.map_id AND a.ordinal=s.ordinal) FROM runtime.cov_index_sites_v1 s WHERE s.map_id=?1 AND s.ordinal>?2 AND (?4=0 OR s.covered=0 OR (s.kind IN ('error','cleanup','ownership','cancellation','actor','resource') AND NOT EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=s.map_id AND a.ordinal=s.ordinal))) ORDER BY s.ordinal LIMIT ?3").map_err(err)?;
         let v = q
-            .query_map(params![map, after, limit + 1], |r| {
+            .query_map(params![map, after, limit + 1, only_gaps], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
@@ -133,22 +140,26 @@ pub fn gaps(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
     let next = rows.last().map(|r| r.0);
     let mut gaps = Vec::new();
     for (ordinal, id, kind, symbol, file, line, col, covered, asserted) in rows {
-        // Require explicit typed keys, declared unit and start position. Coverage-only events remain unlinked; never guess from positions alone.
+        // Require explicit compiler-issued key plus independent unit/start-position consistency; never guess from positions.
         let mut q=tx.prepare(include_str!("coverage_site_candidates.sql")).map_err(err)?;
         let candidates=q.query_map(params![&id,&file,line,col,&kind],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
-        let mapping = if candidates.len() == 1 {
-            "matched"
-        } else if candidates.is_empty() {
-            "unmapped"
-        } else {
-            "ambiguous"
+        // Broad lookup is diagnostic only; it can never authorize a match.
+        let (mapping, reason) = match candidates.as_slice() {
+            [] => {
+                let mut diagnostic=tx.prepare(include_str!("coverage_site_diagnostics.sql")).map_err(err)?;
+                let has_exact=diagnostic.exists(params![&id,&file,line,col]).map_err(err)?;
+                if has_exact { ("unmapped", "incompatible_static_kind_or_owner") }
+                else { ("unmapped", "no_exact_key_unit_and_position") }
+            }
+            [_] => ("matched", "exact_declared_key_unit_and_position"),
+            _ => ("ambiguous", "multiple_exact_candidates"),
         };
-        gaps.push(json!({"ordinal":ordinal,"semantic_id":id,"kind":kind,"symbol":symbol,"file":file,"line":line,"column":col,"covered":covered,"has_eligible_assertion":asserted,"mapping":mapping,"static_candidates":candidates}));
+        gaps.push(json!({"ordinal":ordinal,"semantic_id":id,"kind":kind,"symbol":symbol,"file":file,"line":line,"column":col,"covered":covered,"has_eligible_assertion":asserted,"mapping":mapping,"mapping_reason":reason,"static_candidates":candidates}));
     }
     tx.commit().map_err(err)?;
-    Ok(
-        json!({"map_id":map,"static_manifest_sha256":digest,"gaps":gaps,"truncated":truncated,"next_after":next,"scope":"declared coverage and assertion observations; not an independently supplied contract gate or source attestation"}),
-    )
+    let mut result = json!({"map_id":map,"static_manifest_sha256":digest,"truncated":truncated,"next_after":next,"scope":"declared exact key/unit/position correspondence and coverage observations; not compiler completeness, semantic equivalence, or release qualification"});
+    result[if only_gaps { "gaps" } else { "links" }] = json!(gaps);
+    Ok(result)
 }
 
 
