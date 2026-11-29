@@ -66,3 +66,24 @@ fn normalized(p:&Path)->Vec<Vec<Vec<String>>> {
     {let mut c=Connection::open(&p).unwrap();let tx=c.transaction().unwrap();tx.execute("UPDATE units SET fingerprint='uncommitted'",[]).unwrap();tx.execute("UPDATE meta SET generation=2",[]).unwrap();}
     assert_eq!(normalized(&p),before);assert_eq!(Index::open(&p,false).unwrap().status().unwrap().generation,1);
 }
+
+#[test] fn bounded_cross_unit_dependency_model(){
+    // All 27 owner/source/target assignments × 8 dependency sets.
+    // This exercises the Rust transaction (not merely a standalone SQL rule).
+    let t=Temp::new();
+    let ids=["a","b","c"];
+    for owner in 0..3 {for src in 0..3 {for dst in 0..3 {for mask in 0..8u8 {
+        let path=t.0.join(format!("model-{owner}-{src}-{dst}-{mask}.db"));
+        let mut i=Index::initialize(&path,"oracle").unwrap();
+        let mut units:Vec<_>=ids.iter().map(|id|unit(id,0,None)).collect();
+        units[src].nodes.push(Node{id:"source".into(),kind:"value".into(),name:"s".into(),evidence:"fixture".into()});
+        units[dst].nodes.push(Node{id:"target".into(),kind:"value".into(),name:"t".into(),evidence:"fixture".into()});
+        for j in 0..3 {if mask&(1<<j)!=0 {
+            units[owner].dependencies.push(Dependency{target:ids[j].into(),fingerprint:format!("{}:0",ids[j])});
+        }}
+        units[owner].edges.push(Edge{source:"source".into(),target:"target".into(),kind:"DERIVED_FROM".into(),certainty:"MAY".into(),evidence:"fixture".into()});
+        let expected=[src,dst].iter().all(|&j|j==owner || mask&(1<<j)!=0);
+        assert_eq!(i.apply(&delta(0,units,vec![])).is_ok(),expected,"{owner}/{src}/{dst}/{mask}");
+        assert_eq!(i.status().unwrap().generation,i64::from(expected));
+    }}}}
+}
