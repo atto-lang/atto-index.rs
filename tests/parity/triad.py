@@ -15,6 +15,7 @@ from bounded_process import run_bounded
 import tempfile
 from triad_admission import strict_json, canonical_rows, require_fields, require_report
 from pair_inventory import pair_inventory
+from vector_projection import TEMPLATE as VECTOR_TEMPLATE, projection as vector_projection
 from frozen_inputs import read_regular, verify_frozen
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 from interface_projection import project as interface_projection, canonical as interface_canonical
@@ -149,6 +150,7 @@ def main():
                 expected_interfaces[key]=sha(interface_canonical([
                     "atto-declared-scalar-interface-v1",logical,key,name_,arity,owner,ret,suspends,ordered]))
 
+            expected_vector_inputs=vector_projection(expected)
             for kind in producers:
                 verify_frozen(frozen)
                 path=paths[kind]
@@ -164,7 +166,10 @@ def main():
                 report=interface_projection(data,source,logical,"atto-source."+kind,header["compiler_version"],sha(data))
                 if report["signatures"]!=expected_interfaces:
                     raise RuntimeError(f"{name}/{kind}: interface projection differs from independent fixture")
-                declarations[kind]={"fact_sha256":sha(data),"declared_version":header["compiler_version"],
+                vector_inputs=vector_projection([strict_json(row) for row in actual])
+                if vector_inputs!=expected_vector_inputs:
+                    raise RuntimeError(f"{name}/{kind}: declaration embedding input differs from independent fixture")
+                declarations[kind]={"vector_input_template":VECTOR_TEMPLATE,"vector_input_sha256":vector_inputs,"fact_sha256":sha(data),"declared_version":header["compiler_version"],
                                     "declared_revision":header.get("compiler_git_sha"),"rows":len(actual),
                                     "declared_interface_sha256":report["signatures"],"interface_complete":False}
                 frozen[path]=sha(data)
