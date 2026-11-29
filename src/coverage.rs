@@ -426,3 +426,132 @@ pub fn pr_affected_sites(store:&Store,request:&Value)->Result<Value>{
         Ok(report)
     })
 }
+
+/// Failure localization is diagnostic, never release qualification.
+/// Count each complete, loss-free, unsaturated uniquely identified test once.
+pub fn fault_localization(store: &Store, map: &str, limit: u32) -> Result<Value> {
+    if !hex64(map) || !(1..=100).contains(&limit) {
+        return Err("invalid failure localization arguments".into());
+    }
+    crate::query_budget::run(&store.conn, 5000, std::time::Duration::from_secs(3), || {
+        let tx = store.conn.unchecked_transaction().map_err(err)?;
+        check_runtime(&tx)?;
+        let digest = manifest(&tx)?;
+        let (binding, declared): (Option<String>, i64) = tx.query_row(
+            "SELECT json_extract(payload,'$.build.static_manifest_sha256'),site_count FROM runtime.cov_maps WHERE map_id=?1",
+            [map], |r| Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+        if binding.as_deref() != Some(digest.as_str()) {
+            return Err("missing or stale static manifest binding".into());
+        }
+        if !(1..=20000).contains(&declared) {
+            return Err("failure localization site budget exceeded".into());
+        }
+        let total: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM runtime.cov_runs WHERE map_id=?1 LIMIT 10001)",
+            [map], |r|r.get(0)).map_err(err)?;
+        if total > 10000 {
+            return Err("failure localization run budget exceeded".into());
+        }
+        let mut ranked = Vec::new();
+        let mut passing = 0;
+        let mut failing = 0;
+        let mut seen = 0;
+        {
+            let mut q = tx.prepare(include_str!("fault_localization.sql")).map_err(err)?;
+            let mut rows = q.query([map]).map_err(err)?;
+            while let Some(r) = rows.next().map_err(err)? {
+                let ordinal:i64 = r.get(0).map_err(err)?;
+                let id:String = r.get(1).map_err(err)?;
+                let kind:String = r.get(2).map_err(err)?;
+                let file:String = r.get(3).map_err(err)?;
+                let line:i64 = r.get(4).map_err(err)?;
+                let col:i64 = r.get(5).map_err(err)?;
+                let ef:i64 = r.get(6).map_err(err)?;
+                let ep:i64 = r.get(7).map_err(err)?;
+                failing = r.get::<_,i64>(8).map_err(err)?;
+                passing = r.get::<_,i64>(9).map_err(err)?;
+                if id.len()>1024 || kind.len()>128 || file.len()>1024 ||
+                    ordinal!=seen || ef<0 || ep<0 || ef>failing || ep>passing ||
+                    failing<0 || passing<0 || failing+passing>total {
+                    return Err("invalid diagnostic coverage inventory".into());
+                }
+                seen += 1;
+                if seen>declared { return Err("coverage inventory exceeds declaration".into()); }
+                if ef==0 || passing==0 || failing==0 { continue; }
+                // Ochiai: failing hits / sqrt(total failures * all hits).
+                // Sort by squared rational score (integer exact comparison).
+                let numerator = ef*ef;
+                let denominator = failing*(ef+ep);
+                ranked.push((numerator,denominator,ordinal,id,kind,file,line,col,ef,ep));
+            }
+        }
+        if seen!=declared { return Err("incomplete coverage inventory".into()); }
+        ranked.sort_by(|a,b| (b.0*a.1).cmp(&(a.0*b.1)).then_with(||a.2.cmp(&b.2)));
+        let candidate_count=ranked.len();
+        ranked.truncate(limit as usize);
+        let mut sites=Vec::new();
+        for (n,d,ordinal,id,kind,file,line,col,ef,ep) in ranked {
+            let mut q=tx.prepare(include_str!("coverage_site_candidates.sql")).map_err(err)?;
+            let candidates=q.query_map(params![&id,&file,line,col,&kind],|r|
+                Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?})))
+                .map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+            let mapping=match candidates.len(){0=>"unmapped",1=>"matched",_=>"ambiguous"};
+            sites.push(json!({"ordinal":ordinal,"semantic_id":id,"kind":kind,"file":file,
+                "line":line,"column":col,"failing_hits":ef,"passing_hits":ep,
+                "failing_not_hit":failing-ef,"passing_not_hit":passing-ep,
+                "ochiai":(n as f64/d as f64).sqrt(),"mapping":mapping,"static_candidates":candidates,
+                "evidence":"INFERRED"}));
+        }
+        tx.commit().map_err(err)?;
+        Ok(json!({"map_id":map,"static_manifest_sha256":digest,"passing_tests":passing,
+            "failing_tests":failing,"excluded_receipts":total-passing-failing,
+            "status":if passing==0 || failing==0 {"insufficient_cohort"} else {"ranked"},
+            "candidate_count":candidate_count,"truncated":candidate_count>limit as usize,"sites":sites,
+            "scope":"statistical association over complete unique-test loss-free unsaturated receipts; not causation, ordered trace, reachability or qualification",
+            "can_skip_tests":false}))
+    })
+}
+
+/// Explain which recorded test receipts hit a single exact semantic site.
+/// Failed receipts are diagnostic only; the assertion flag uses qualification views.
+pub fn site_test_evidence(store: &Store, map: &str, site: &str, after: &str, limit:u32) -> Result<Value> {
+    if !hex64(map) || site.is_empty() || site.len()>512 || site.chars().any(char::is_control)
+        || after.len()>512 || after.chars().any(char::is_control) || !(1..=100).contains(&limit) {
+        return Err("invalid site evidence arguments".into());
+    }
+    crate::query_budget::run(&store.conn, 5000, std::time::Duration::from_secs(3), || {
+        let tx=store.conn.unchecked_transaction().map_err(err)?;
+        check_runtime(&tx)?;
+        let digest=manifest(&tx)?;
+        let binding:Option<String>=tx.query_row(
+            "SELECT static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
+            [map],|r|r.get(0)).map_err(err)?;
+        if binding.as_deref()!=Some(digest.as_str()) { return Err("missing or stale static manifest binding".into()); }
+        let ordinal:i64=tx.query_row("SELECT ordinal FROM runtime.cov_sites WHERE map_id=?1 AND semantic_id=?2",
+            params![map,site],|r|r.get(0)).map_err(err)?;
+        let mut receipts={
+            let mut q=tx.prepare("SELECT r.run_id,r.test_id,r.complete,r.passed,r.lost_events,h.count,
+              EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=r.map_id AND a.run_id=r.run_id AND a.ordinal=?2)
+              FROM runtime.cov_runs r LEFT JOIN runtime.cov_hits h ON h.map_id=r.map_id AND h.run_id=r.run_id AND h.ordinal=?2
+              WHERE r.map_id=?1 AND r.run_id COLLATE BINARY>?3 ORDER BY r.run_id COLLATE BINARY LIMIT ?4").map_err(err)?;
+            let values=q.query_map(params![map,ordinal,after,limit+1],|r|Ok(json!({
+                "run_id":r.get::<_,String>(0)?,"test_id":r.get::<_,String>(1)?,
+                "complete":r.get::<_,bool>(2)?,"passed":r.get::<_,bool>(3)?,
+                "lost_events":r.get::<_,String>(4)?,"hit_count":r.get::<_,Option<i64>>(5)?,
+                "has_eligible_assertion":r.get::<_,bool>(6)?
+            }))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+            values
+        };
+        if receipts.iter().any(|r|["run_id","test_id","lost_events"].iter().any(|k|r[*k].as_str().is_none_or(|s|s.len()>512||s.chars().any(char::is_control)))) {
+            return Err("invalid runtime receipt identifier".into());
+        }
+        let truncated=receipts.len()>limit as usize;
+        receipts.truncate(limit as usize);
+        let next=receipts.last().map(|r|r["run_id"].clone());
+        tx.commit().map_err(err)?;
+        Ok(json!({"map_id":map,"semantic_id":site,"ordinal":ordinal,"static_manifest_sha256":digest,
+            "receipts":receipts,"truncated":truncated,"next_after":next,
+            "scope":"raw per-run observations; null hit_count means no recorded hit, not proof of non-execution; assertions are eligible receipts, not proof of correctness",
+            "can_skip_tests":false}))
+    })
+}

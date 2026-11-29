@@ -1,0 +1,64 @@
+use atto_index::{coverage, store::Store};
+use rusqlite::params;
+use serde_json::json;
+
+#[test]
+fn diagnostic_cohort_and_site_receipts() {
+    let root=std::env::temp_dir().join(format!("atto-fault-localization-{}",std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let mut store=Store::open(&root.join("static.sqlite")).unwrap();
+    let facts=atto_index::facts::parse(include_str!("fixtures/pay.jsonl")).unwrap();
+    atto_index::ingest::replace_unit(&mut store,&facts,None,0,0).unwrap();
+    let digest=coverage::manifest_report(&store).unwrap()["static_manifest_sha256"].clone();
+    let runtime=rusqlite::Connection::open(root.join("runtime.sqlite")).unwrap();
+    runtime.execute_batch(include_str!("fixtures/coverage_v1.sql")).unwrap();
+    let map="a".repeat(64);
+    runtime.execute("INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux','tree',3)",
+        params![map,json!({"build":{"static_manifest_sha256":digest}}).to_string()]).unwrap();
+    for i in 0..3 {
+        runtime.execute("INSERT INTO cov_sites VALUES (?1,?2,?3,'region','f','src/pay.atto',2,3)",
+            params![map,i,format!("site-{i}")]).unwrap();
+    }
+    for (run,test,complete,passed,lost) in [
+        ("f1","fail1",1,0,"0"),("f2","fail2",1,0,"0"),("p1","pass1",1,1,"0"),
+        ("p2","pass2",1,1,"0"),("d1","duplicate",1,0,"0"),("d2","duplicate",1,1,"0"),
+        ("lost","lost",1,0,"1"),("partial","partial",0,0,"0"),("sat","sat",1,0,"0")
+    ] {
+        runtime.execute("INSERT INTO cov_runs VALUES (?1,?2,?3,?4,?5,?6,'fp')",
+            params![run,map,test,complete,passed,lost]).unwrap();
+    }
+    for (run,ordinal,count) in [
+        ("f1",0,10_i64),("f2",0,1),("f1",1,1),("p1",1,1),("p2",2,1),
+        ("d1",2,1),("lost",2,1),("partial",2,1),("sat",0,4294967295),("sat",2,1)
+    ] {
+        runtime.execute("INSERT INTO cov_hits VALUES (?1,?2,?3,?4)",params![run,map,ordinal,count]).unwrap();
+    }
+    runtime.execute("INSERT INTO cov_assertions VALUES ('p1',?1,1,'asserted',1)",[&map]).unwrap();
+    drop(runtime);
+    store.attach_readonly("runtime",&root.join("runtime.sqlite")).unwrap();
+    let v=coverage::fault_localization(&store,&map,100).unwrap();
+    assert_eq!(v["passing_tests"],2);
+    assert_eq!(v["failing_tests"],2);
+    assert_eq!(v["excluded_receipts"],5);
+    assert_eq!(v["candidate_count"],2);
+    assert_eq!(v["sites"][0]["ordinal"],0);
+    assert_eq!(v["sites"][0]["ochiai"],1.0);
+    assert_eq!(v["sites"][1]["ochiai"],0.5);
+    assert_eq!(v["sites"][0]["mapping"],"unmapped");
+    assert_eq!(v["can_skip_tests"],false);
+    let args=json!({"map_id":map,"limit":100});
+    assert_eq!(atto_index::mcp::call_tool(&store,None,"atto_index_fault_localization",&args).unwrap(),v);
+    let aql=format!("call atto_index_fault_localization\nmap_id = \"{map}\"\nlimit = 100");
+    assert_eq!(atto_index::mcp::call_tool(&store,None,"execute_aql",&json!({"query":aql})).unwrap(),v);
+    let page=coverage::site_test_evidence(&store,&map,"site-1","",100).unwrap();
+    let receipts=page["receipts"].as_array().unwrap();
+    assert_eq!(receipts.len(),9);
+    assert!(receipts.iter().any(|r|r["run_id"]=="f1" && r["passed"]==false && r["hit_count"]==1));
+    assert!(receipts.iter().any(|r|r["run_id"]=="p1" && r["has_eligible_assertion"]==true));
+    assert!(receipts.iter().any(|r|r["run_id"]=="f2" && r["hit_count"].is_null()));
+    assert!(coverage::fault_localization(&store,&"b".repeat(64),30).is_err());
+    assert!(coverage::site_test_evidence(&store,&map,"unknown","",30).is_err());
+    assert!(store.conn.is_autocommit());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}

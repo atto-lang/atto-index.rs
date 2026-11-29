@@ -27,7 +27,7 @@ USAGE
         conditions FILE:LINE | related TARGET [up|down|both] | origin TARGET
         descendants TARGET | slice FILE:LINE [backward|forward] | effects TARGET
         actors [NAME] | impact TARGET | context TARGET [TASK] [MAX_TOKENS]
-        status [ROOT] | query SQL | aql QUERY
+        fault-localization MAP_ID | site-test-evidence MAP_ID SITE_ID [AFTER]\n        status [ROOT] | query SQL | aql QUERY
   Default DB: ROOT/.atto/index/static.sqlite (ROOT = . for queries).
   ATTOC env var selects the compiler when --attoc is not given.
 ";
@@ -442,6 +442,8 @@ fn run() -> Result<Value, String> {
                     json!({"target": need(1, "TARGET")?, "task": p(2).unwrap_or_else(|| "general".into()),
                     "max_tokens": p(3).and_then(|m| m.parse::<u64>().ok()).unwrap_or(6000)}),
                 ),
+                "fault-localization" => ("atto_index_fault_localization",json!({"map_id":need(1,"MAP_ID")?})),
+                "site-test-evidence" => ("atto_index_site_test_evidence",json!({"map_id":need(1,"MAP_ID")?,"semantic_id":need(2,"SITE_ID")?,"after":p(3).unwrap_or_default()})),
                 "coverage-manifest" => ("atto_index_coverage_manifest", json!({})),
                 "coverage-maps" => ("atto_index_coverage_maps", json!({})),
                 "coverage-links" => (

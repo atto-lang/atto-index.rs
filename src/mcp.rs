@@ -69,6 +69,8 @@ pub fn tools() -> Value {
         {"name":"atto_index_coverage_maps","description":"List coverage maps in the operator-attached runtime database and compare declared static manifests.","inputSchema":s(&[("after","string","map ID cursor"),("limit","integer","1..100")],&[])},
         {"name":"atto_index_coverage_gaps","description":"Find unhit or unasserted critical sites for an exact map with matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
         {"name":"atto_index_coverage_links","description":"Inspect declared site identities, including covered sites, against an exact matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
+        {"name":"atto_index_fault_localization","description":"Rank exact-map runtime sites by Ochiai statistical association with failing tests; includes failed diagnostic receipts, never causation or release qualification.","inputSchema":s(&[("map_id","string","exact map ID"),("limit","integer","1..100")],&["map_id"])},
+        {"name":"atto_index_site_test_evidence","description":"Per-run hits, outcomes and eligible assertion evidence for an exact semantic site; null count is not proof of non-execution.","inputSchema":s(&[("map_id","string","exact map ID"),("semantic_id","string","exact semantic site ID"),("after","string","run ID cursor"),("limit","integer","1..100")],&["map_id","semantic_id"])},
         {"name":"atto_query","description":"Read-only AQL preview","inputSchema":s(&[("query","string","AQL query")],&["query"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
@@ -104,7 +106,7 @@ pub fn call_tool(
         return crate::web_queries::query(store, text(a, "query")?);
     }
     // Coverage helpers already own their complete multi-database read transaction.
-    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links") {
+    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links"|"atto_index_fault_localization"|"atto_index_site_test_evidence") {
         return call_tool_snapshot(store,root,name,a);
     }
     store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
@@ -169,6 +171,20 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
             a.get("task").and_then(Value::as_str).unwrap_or("general"),
             num(a, "max_tokens", 6000),
         ),
+        "atto_index_fault_localization" | "atto_index_site_test_evidence" => {
+            let site=name=="atto_index_site_test_evidence";
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            let allowed=if site { &["map_id","semantic_id","after","limit"][..] } else { &["map_id","limit"][..] };
+            if obj.keys().any(|k| !allowed.contains(&k.as_str())) { return Err("unknown diagnostic argument".into()); }
+            let limit=match obj.get("limit") {
+                None=>30,
+                Some(v)=>v.as_u64().filter(|n|(1..=100).contains(n)).ok_or("invalid diagnostic limit")? as u32,
+            };
+            if site {
+                let after=match obj.get("after"){None=>"",Some(v)=>v.as_str().ok_or("invalid run cursor")?};
+                crate::coverage::site_test_evidence(store,text(a,"map_id")?,text(a,"semantic_id")?,after,limit)
+            } else { crate::coverage::fault_localization(store,text(a,"map_id")?,limit) }
+        }
         "atto_index_coverage_manifest" => crate::coverage::manifest_report(store),
         "atto_index_coverage_maps" => {
             let (after, limit) = coverage_args(a, false)?;
