@@ -131,13 +131,17 @@ impl<'a> Index<'a> {
         if let Some(r) = self.one("SELECT path FROM units WHERE path=?1", &[&p])? {
             return Ok(Some(sv(&r, "path").into()));
         }
-        let suffix = format!("%/{p}");
-        Ok(self
-            .one(
-                "SELECT path FROM units WHERE path LIKE ?1 ORDER BY length(path) LIMIT 1",
-                &[&suffix],
-            )?
-            .map(|r| sv(&r, "path").to_string()))
+        // Literal, case-sensitive component suffix. Never select an arbitrary
+        // file when the same basename exists in several packages.
+        let suffix = format!("/{p}");
+        let rows = self.all(
+            "SELECT path FROM units WHERE substr(path,-length(?1)) COLLATE BINARY = ?1 ORDER BY path LIMIT 2",
+            &[&suffix],
+        )?;
+        if rows.len() > 1 {
+            return Err(format!("ambiguous source path '{p}'; use the full indexed unit path"));
+        }
+        Ok(rows.first().map(|r| sv(r, "path").to_string()))
     }
 
     /// Resolve free-form input into index entities (best matches first).
@@ -164,14 +168,17 @@ impl<'a> Index<'a> {
         }
         if let Some((path, rest)) = input.rsplit_once(".atto:") {
             let mut parts = rest.split(':');
-            if let Some(Ok(line)) = parts.next().map(str::parse::<i64>) {
-                let col = parts.next().and_then(|c| c.parse().ok());
-                let p = format!("{path}.atto");
-                if let Some(unit) = self.unit_for_path(&p)? {
-                    return Ok(vec![Target::Location { unit, line, col }]);
-                }
-                return Err(format!("{p} is not indexed"));
+            let line = parts.next().and_then(|s| s.parse::<i64>().ok())
+                .filter(|n| *n > 0).ok_or("invalid source line")?;
+            let col = parts.next().map(|s| {
+                s.parse::<i64>().ok().filter(|n| *n > 0).ok_or("invalid source column")
+            }).transpose()?;
+            if parts.next().is_some() { return Err("invalid source location".into()); }
+            let p = format!("{path}.atto");
+            if let Some(unit) = self.unit_for_path(&p)? {
+                return Ok(vec![Target::Location { unit, line, col }]);
             }
+            return Err(format!("{p} is not indexed"));
         }
         if let Some((f, b)) = input.split_once('#') {
             let fq = f.split('/').next().unwrap_or(f);
@@ -185,7 +192,7 @@ impl<'a> Index<'a> {
         let mut out = Vec::new();
         let (q, arity) = match input.rsplit_once('/') {
             Some((q, a)) if a.chars().all(|c| c.is_ascii_digit()) && !a.is_empty() => {
-                (q, Some(a.parse::<i64>().unwrap()))
+                (q, Some(a.parse::<i64>().map_err(err)?))
             }
             _ => (input, None),
         };
