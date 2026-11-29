@@ -11,6 +11,8 @@ jobs:
           python3 tests/parity/triad_admission.py
           python3 tests/parity/frozen_inputs.py
           python3 -O tests/parity/frozen_inputs.py
+          python3 tests/parity/pair_inventory.py
+          python3 -O tests/parity/pair_inventory.py
           python3 formal/web_policy_model.py
           node tests/web_browser.test.js
           node formal/source_bound_model.mjs
