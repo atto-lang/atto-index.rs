@@ -80,7 +80,7 @@ pub struct FindResult {
     pub nodes: Vec<Node>,
     pub truncated: bool,
 }
-pub struct Index { db: Connection }
+pub struct Index { db: Connection, runtime: Option<Connection> }
 
 fn nonempty(s: &str) -> Result<()> {
     if s.trim().is_empty() || s.contains('\0') { return Err(invalid("empty or invalid identifier")); }
@@ -99,7 +99,7 @@ impl Index {
         let status = read_status(&tx)?;
         if status.config != config { return Err(invalid("configuration mismatch")); }
         tx.commit()?;
-        Ok(Self { db })
+        Ok(Self { db, runtime: None })
     }
     pub fn open(path: &Path, write: bool) -> Result<Self> {
         let flags = if write { OpenFlags::SQLITE_OPEN_READ_WRITE } else { OpenFlags::SQLITE_OPEN_READ_ONLY };
@@ -108,7 +108,7 @@ impl Index {
         db.pragma_update(None, "foreign_keys", "ON")?;
         if !write { db.pragma_update(None, "query_only", "ON")?; }
         read_status(&db)?;
-        Ok(Self { db })
+        Ok(Self { db, runtime: None })
     }
     pub fn status(&self) -> Result<Status> { read_status(&self.db) }
     /// Compare against a complete, caller-supplied compiler manifest. This
@@ -383,3 +383,5 @@ pub mod mcp;
 
 mod slice;
 pub use slice::{Direction, GraphSlice};
+
+pub mod coverage;

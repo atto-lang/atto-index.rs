@@ -159,7 +159,7 @@ fn delta(base:i64,units:Vec<Unit>,deleted:Vec<&str>)->Delta {
         .map(|line|serde_json::from_str(line).unwrap()).collect();
     assert_eq!(responses.len(),6);
     assert_eq!(responses[0]["result"]["protocolVersion"],"2025-03-26");
-    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(),6);
+    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(),8);
     let payload:Value=serde_json::from_str(responses[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(payload["snapshot"]["generation"],1);
     assert_eq!(payload["edges"][0]["source"],"caller");

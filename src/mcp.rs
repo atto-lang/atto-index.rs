@@ -26,6 +26,8 @@ fn boolean(a:&Value,name:&str)->Result<bool> {
 }
 fn tools()->Value {
     json!({"tools":[
+        {"name":"index_coverage_manifest","description":"Fingerprint current declared static manifest for coverage map binding; not source attestation.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+        {"name":"index_coverage_gaps","description":"Uncovered declared coverage sites with matching static nodes for one exact map; runtime DB must be configured at server startup.","inputSchema":{"type":"object","properties":{"map_id":{"type":"string"},"after":{"type":"integer","minimum":-1},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["map_id"],"additionalProperties":false}},
         {"name":"index_status","description":"Committed index configuration and generation; not a source freshness proof.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
         {"name":"index_freshness","description":"Compare the index to a complete caller-supplied compiler manifest. Does not independently scan source.","inputSchema":{"type":"object","properties":{"config":{"type":"string"},"units":{"type":"array","maxItems":10000,"items":{"type":"object","properties":{"target":{"type":"string"},"fingerprint":{"type":"string"}},"required":["target","fingerprint"],"additionalProperties":false}}},"required":["config","units"],"additionalProperties":false}},
         {"name":"index_find","description":"Resolve exact name to candidate semantic IDs; names may be ambiguous.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["name"],"additionalProperties":false}},
@@ -37,6 +39,8 @@ fn tools()->Value {
 fn call(index:&mut Index, name:&str, a:&Value)->Result<Value> {
     if !a.is_object() {return Err(io::Error::new(io::ErrorKind::InvalidInput,"arguments must be object").into());}
     let allowed:&[&str]=match name {
+        "index_coverage_manifest"=>&[],
+        "index_coverage_gaps"=>&["map_id","after","limit"],
         "index_status"=>&[],
         "index_freshness"=>&["config","units"],
         "index_find"=>&["name","limit"],
@@ -49,6 +53,10 @@ fn call(index:&mut Index, name:&str, a:&Value)->Result<Value> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput,"unknown argument").into());
     }
     Ok(match name {
+        "index_coverage_manifest"=>json!({"static_manifest_sha256":index.coverage_manifest()?}),
+        "index_coverage_gaps"=>index.coverage_gaps(strarg(a,"map_id")?,match a.get("after"){
+            None=>-1,Some(v)=>v.as_i64().ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"invalid after"))?,
+        },num(a,"limit",30,100)? as u32)?,
         "index_status"=>serde_json::to_value(index.status()?)?,
         "index_freshness"=>{
             let manifest:crate::Manifest=serde_json::from_value(a.clone())?;

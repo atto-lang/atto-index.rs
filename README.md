@@ -43,3 +43,18 @@ The server opens SQLite read-only with query_only enabled and does not listen on
 ```sh
 atto-index freshness semantic.db manifest.json
 ```
+
+## Runtime coverage correlation (draft)
+
+`atto index coverage-manifest static.sqlite` computes a deterministic digest of
+the declared config and sorted unit fingerprints. The same compiler invocation
+must emit that digest in AttoCoverage map `build.static_manifest_sha256`.
+`atto index coverage-gaps static.sqlite runtime.sqlite MAP_ID -1 30` joins
+uncovered declared sites to static nodes by ID, rejecting stale/missing bindings.
+Start unified MCP with `atto index mcp static.sqlite runtime.sqlite` (internal
+binary atto-index; main CLI dispatch remains a separate integration). Both
+paths are operator-selected, never supplied by an MCP tool. New tools:
+`index_coverage_manifest`, `index_coverage_gaps`. Paginate via next_after.
+No duplicated coverage imports or writes to the runtime DB. Missing nodes are
+unmapped, never proven unreachable; only complete passing loss-free runs qualify.
+The digest is a declared manifest match, not independent source attestation.

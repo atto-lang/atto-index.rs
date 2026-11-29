@@ -8,6 +8,17 @@ fn run() -> Result<()> {
     match (command,a.len()) {
         ("init",4) => println!("{}",serde_json::to_string(&Index::initialize(path,p(3)?)?.status()?)?),
         ("mcp",3) => atto_index::mcp::serve(&mut Index::open(path,false)?)?,
+        ("mcp",4) => {
+            let mut index=Index::open(path,false)?;
+            index.open_runtime(Path::new(p(3)?))?;
+            atto_index::mcp::serve(&mut index)?;
+        }
+        ("coverage-manifest",3) => println!("{}",Index::open(path,false)?.coverage_manifest()?),
+        ("coverage-gaps",7) => {
+            let mut index=Index::open(path,false)?;
+            index.open_runtime(Path::new(p(3)?))?;
+            println!("{}", index.coverage_gaps(p(4)?,p(5)?.parse()?,p(6)?.parse()?)?);
+        }
         ("related",7) | ("reverse-related",7) => println!("{}",serde_json::to_string(
             &Index::open(path,false)?.related(p(3)?,p(4)?,p(5)?.parse()?,p(6)?.parse()?,command=="reverse-related")?)?),
         ("status",3) => println!("{}",serde_json::to_string(&Index::open(path,false)?.status()?)?),
@@ -35,7 +46,7 @@ fn run() -> Result<()> {
         ("paths",8) | ("reverse-paths",8) => println!("{}",serde_json::to_string(
             &Index::open(path,false)?.paths(p(3)?,p(4)?,p(5)?,p(6)?.parse()?,p(7)?.parse()?,command=="reverse-paths")?)?),
         _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
-            "usage: atto-index mcp DB | related/reverse-related DB ROOT KIND DEPTH LIMIT | init DB CONFIG | status DB | freshness DB MANIFEST | apply DB DELTA | affected DB LIMIT ROOT... | slice DB ROOT DIRECTION DEPTH NODES EDGES KIND... | find DB NAME LIMIT | paths/reverse-paths DB FROM TO KIND DEPTH BUDGET").into()),
+            "usage: atto index mcp STATIC_DB [RUNTIME_DB] | coverage-manifest STATIC_DB | coverage-gaps STATIC_DB RUNTIME_DB MAP_ID AFTER LIMIT | related/reverse-related DB ROOT KIND DEPTH LIMIT | init DB CONFIG | status DB | freshness DB MANIFEST | apply DB DELTA | affected DB LIMIT ROOT... | slice DB ROOT DIRECTION DEPTH NODES EDGES KIND... | find DB NAME LIMIT | paths/reverse-paths DB FROM TO KIND DEPTH BUDGET").into()),
     }
     Ok(())
 }
