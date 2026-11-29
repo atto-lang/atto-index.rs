@@ -484,7 +484,7 @@ fn unit_seeds(old: &Side, new: &Side) -> BTreeSet<String> {
         let a = old.get(path);
         let b = new.get(path);
         if a.map(|x| &x.0) == b.map(|x| &x.0) { continue; }
-        for (_, functions, _) in a.into_iter().chain(b.into_iter()) {
+        for (_, functions, _) in a.into_iter().chain(b) {
             for key in functions.keys() {
                 roots.insert(format!("{path}::{key}"));
             }
