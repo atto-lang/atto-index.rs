@@ -106,7 +106,7 @@ impl Store {
             if !dir.as_os_str().is_empty() { std::fs::create_dir_all(dir).map_err(err)?; }
         }
         let conn = Connection::open(path).map_err(err)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")
             .map_err(err)?;
         let s = Store { conn };
         s.migrate()?;
@@ -148,7 +148,7 @@ impl Store {
 
     pub fn open_memory() -> Result<Store> {
         let conn = Connection::open_in_memory().map_err(err)?;
-        conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(err)?;
+        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;").map_err(err)?;
         let s = Store { conn };
         s.migrate()?;
         Ok(s)

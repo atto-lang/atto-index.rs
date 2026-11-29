@@ -410,7 +410,7 @@ impl<'a> Index<'a> {
             .collect();
         Ok(json!({"root": self.fn_label(&root)?, "root_key": root, "direction": if reverse {"callers"} else {"callees"},
             "edges": edges, "truncated": truncated, "partial_coverage": partial,
-            "note": if reverse { "callers are complete only for indexed, accepted units; see snapshot.rejected_units" } else { "" },
+            "note": if reverse { "callers are structural candidates; accepted units can still have partial functions and unmodeled calls" } else { "" },
             "other_matches": others.iter().take(10).map(Target::json).collect::<Vec<_>>(), "snapshot": self.snapshot()?}))
     }
 
@@ -490,16 +490,16 @@ impl<'a> Index<'a> {
             paths.push(json!({
                 "entry": self.fn_label(&entry)?, "entry_kind": kind, "sequence": seq, "steps": steps,
                 "conditions": conds,
-                "feasibility": if contradictory.is_empty() { "structural" } else { "contradictory" },
-                "contradictions": contradictory,
+                "feasibility": "structural",
+                "opposite_text_hints": contradictory,
                 "partial_coverage": partial,
             }));
         }
         Ok(json!({"target": target_desc, "target_function": self.fn_label(&target_fn)?, "target_conditions": target_conditions,
             "paths_returned": paths.len(), "paths": paths, "truncated": truncated,
-            "status": if truncated { "truncated" } else { "complete-for-indexed-units" },
+            "status": if truncated { "truncated" } else { "bounded-structural-search-complete" },
             "feasibility_legend": {"structural": "exists in the indexed call graph and branch structure; values not checked",
-                "contradictory": "the same condition text must be both true and false (syntactic check only)"},
+                "opposite_text_hints": "same spelling with opposite polarity; may refer to different bindings, times or invocations; not an infeasibility proof"},
             "snapshot": self.snapshot()?}))
     }
 
@@ -543,7 +543,7 @@ impl<'a> Index<'a> {
                         "to": if dir == "up" { &n } else { &other }, "at": format!("{}:{}", sv(&r, "unit"), iv(&r, "line"))}));
                     let rels: Vec<&str> = p.iter().filter_map(|h| h["rel"].as_str()).collect();
                     let kind = if rels.iter().all(|r| matches!(*r, "COPIED_FROM" | "MOVED_FROM" | "PASSED_AS" | "BINDS_PARAM" | "SENT_AS" | "RETURNED_FROM" | "BORROWED_FROM")) {
-                        if rels.iter().any(|r| *r == "RETURNED_FROM") { "RETURNED_VALUE" } else { "SAME_VALUE" }
+                        if rels.iter().any(|r| *r == "RETURNED_FROM") { "RETURN_FLOW" } else { "DIRECT_FLOW" }
                     } else { "DERIVED" };
                     let node = self.node(&other)?;
                     let is_port = matches!(node["kind"].as_str(), Some("param-port"));
@@ -558,8 +558,8 @@ impl<'a> Index<'a> {
             }
         }
         Ok(json!({"target": t.json(), "seeds": seeds, "direction": direction, "related": out, "truncated": truncated,
-            "relation_legend": {"SAME_VALUE": "only copies/moves/argument passing/borrows between them",
-                "RETURNED_VALUE": "same value, but via a callee return", "DERIVED": "computed from (not equal to)"},
+            "relation_legend": {"DIRECT_FLOW": "a path of copy/move/borrow/argument/message relations; not proof of simultaneous equality",
+                "RETURN_FLOW": "a direct-flow path including a return; not proof of value equality", "DERIVED": "a path includes a derived relation; equality is unknown"},
             "other_matches": others.iter().take(10).map(Target::json).collect::<Vec<_>>(), "snapshot": self.snapshot()?}))
     }
 
