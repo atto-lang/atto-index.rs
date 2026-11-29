@@ -256,3 +256,32 @@ fn matching_malformed_record_shapes_cannot_qualify_full_profile() {
         assert_eq!(report["source_bound_profile_match"],false,"{kind}.{key}");
     }
 }
+
+#[test]
+fn matching_dangling_and_cyclic_lexical_evidence_is_not_full_parity() {
+    use atto_index::parity::compare_source_bound;
+    use serde_json::{json, Value};
+    let source = read("pay.atto");
+    let left = read("pay.rs.jsonl");
+    let right = read("pay.java.jsonl");
+    for mutation in 0..6 {
+        let mutate = |s: &str| {
+            let mut rows: Vec<Value> = s.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            let foreign = rows.iter().find(|r| r["kind"] == "binding" && r["fn"] == "main/0").unwrap()["id"].clone();
+            let guard_id = rows.iter().find(|r| r["kind"] == "guard").unwrap()["id"].clone();
+            match mutation {
+                0 => rows.iter_mut().find(|r| r["kind"] == "ref").unwrap()["binding"] = json!("missing"),
+                1 => rows.iter_mut().find(|r| r["kind"] == "ref" && r["fn"] != "main/0").unwrap()["binding"] = foreign,
+                2 => rows.iter_mut().find(|r| r["kind"] == "guard").unwrap()["parent"] = guard_id,
+                3 => rows.iter_mut().find(|r| r["kind"] == "guard").unwrap()["negates"] = json!([guard_id]),
+                4 => rows.iter_mut().find(|r| r["kind"] == "site").unwrap()["guard"] = json!("missing"),
+                5 => rows.iter_mut().find(|r| r["kind"] == "call" && r["args"].as_array().is_some_and(|a| !a.is_empty())).unwrap()["args"][0]["reads"] = json!(["missing"]),
+                _ => unreachable!(),
+            }
+            rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")
+        };
+        let report = compare_source_bound(&mutate(&left), &mutate(&right), source.as_bytes()).unwrap();
+        assert_eq!(report["equal"], true, "{mutation}");
+        assert_eq!(report["source_bound_profile_match"], false, "{mutation}");
+    }
+}
