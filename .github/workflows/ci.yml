@@ -14,6 +14,9 @@ jobs:
           node formal/coverage_link_model.mjs
           python3 formal/coverage_site_model.py
           python3 formal/refresh_admission_model.py
+          python3 formal/dependency_transaction.py
+          python3 formal/dependency_edges.py
+          python3 -O formal/dependency_edges.py
           node tests/web_browser.test.js
           node formal/source_bound_model.mjs
       - run: cargo test --release --locked
