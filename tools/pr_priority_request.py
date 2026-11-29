@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Local candidate-impact to affected-sites handoff; trusted reports only."""
 import argparse
+import hashlib
+import math
 import json
 import sys
 import unicodedata
@@ -33,6 +35,14 @@ def identity_list(values, allow_empty):
 def obj(value):
     require(isinstance(value, dict), 'expected object')
     return value
+
+
+def static_snapshot_id(manifest, units):
+    # Same string-only canonical object as native pr_snapshot_read (UTF-8,
+    # sorted object keys). No independent authentication of the receipt.
+    payload = dict(schema="atto-pr-static-snapshot-v1", manifest=manifest, units=units)
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def prepare(snap, actual, analysis, expected):
@@ -70,6 +80,8 @@ def prepare(snap, actual, analysis, expected):
     units = obj(receipt.get('units'))
     require(bool(actual) and sources == actual and set(units) == set(actual) and
             all(sha(v) for v in units.values()), 'candidate source or fact inventory mismatch')
+    require(static_snapshot_id(receipt['static_manifest_sha256'], units) == receipt['snapshot_id'],
+            'static receipt fingerprint mismatch')
     require(impact.get('candidate_included') is True and impact.get('complete') is False and
             impact.get('merge_eligible') is False and
             impact.get('test_selection') == 'unknown_full_suite_required',
@@ -102,7 +114,11 @@ def load(path):
         return out
     def bad_constant(value):
         raise ValueError('nonfinite JSON constant: ' + value)
-    return json.loads(raw, object_pairs_hook=pairs, parse_constant=bad_constant)
+    def finite_float(value):
+        result = float(value)
+        require(math.isfinite(result), "nonfinite JSON number")
+        return result
+    return json.loads(raw, object_pairs_hook=pairs, parse_constant=bad_constant, parse_float=finite_float)
 
 
 def main():
