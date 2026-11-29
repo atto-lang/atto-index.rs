@@ -24,7 +24,7 @@ USAGE
         conditions FILE:LINE | related TARGET [up|down|both] | origin TARGET
         descendants TARGET | slice FILE:LINE [backward|forward] | effects TARGET
         actors [NAME] | impact TARGET | context TARGET [TASK] [MAX_TOKENS]
-        status [ROOT] | query SQL
+        status [ROOT] | query SQL | aql QUERY
   Default DB: ROOT/.atto/index/static.sqlite (ROOT = . for queries).
   ATTOC env var selects the compiler when --attoc is not given.
 ";
@@ -319,7 +319,8 @@ fn run() -> Result<Value, String> {
                     let r = p(1).map(PathBuf::from);
                     return mcp::call_tool(&store, r.as_deref(), "atto_index_status", &json!({}));
                 }
-                "aql" => return atto_index::web_queries::query(&store,&need(1,"AQL")?),
+                "aql" => { return mcp::call_tool(&store, None, "execute_aql", &json!({"query":need(1,"QUERY")?})); }
+                "aql-preview" => return atto_index::web_queries::query(&store,&need(1,"AQL")?),
                 "query" | "sql" => {
                     return atto_index::query::Index::new(&store.conn).sql(&need(1, "SQL")?, 200)
                 }
