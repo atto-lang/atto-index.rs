@@ -285,3 +285,56 @@ fn matching_dangling_and_cyclic_lexical_evidence_is_not_full_parity() {
         assert_eq!(report["source_bound_profile_match"], false, "{mutation}");
     }
 }
+
+#[test]
+fn matching_invalid_parameter_inventories_are_diagnostic_only() {
+    use atto_index::parity::{compare, compare_declarations, compare_source_bound};
+    use serde_json::{json, Value};
+    let source = read("pay.atto");
+    let l = read("pay.rs.jsonl");
+    let r = read("pay.java.jsonl");
+    for mutation in 0..5 {
+        let mutate = |text: &str| {
+            let mut rows: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            let index = rows.iter().position(|v| v["kind"] == "binding" && v["role"] == "param").unwrap();
+            match mutation {
+                0 => rows[index]["param_index"] = json!(99999),
+                1 => rows[index]["param_index"] = Value::Null,
+                2 => rows[index]["role"] = json!("local"),
+                3 => rows[index]["role"] = json!("unknown"),
+                4 => {
+                    let function = rows[index]["fn"].clone();
+                    rows.iter_mut().find(|v| v["kind"] == "function" && v["id"] == function).unwrap()["arity"] = json!(99999);
+                }
+                _ => unreachable!(),
+            }
+            rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")
+        };
+        let (a,b) = (mutate(&l),mutate(&r));
+        let report = compare(&a,&b).unwrap();
+        assert_eq!(report["equal"],true,"{mutation}");
+        assert_eq!(report["parity_candidate"],false,"{mutation}");
+        assert_eq!(compare_source_bound(&a,&b,source.as_bytes()).unwrap()["source_bound_profile_match"],false,"{mutation}");
+        assert!(compare_declarations(source.as_bytes(),&a,&b).is_err(),"{mutation}");
+    }
+}
+
+#[test]
+fn portable_declaration_identifiers_do_not_alias_reserved_key_delimiters() {
+    use atto_index::parity::compare_declarations;
+    use serde_json::{json,Value};
+    let source = read("pay.atto");
+    let l = read("pay.rs.jsonl");
+    let r = read("pay.java.jsonl");
+    for name in ["x#return","x@0","x/y","x::y","x y","0x","é","x\n"] {
+        let mutate = |text: &str| {
+            let mut rows: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            let p = rows.iter_mut().find(|v| v["kind"]=="binding" && v["role"]=="param").unwrap();
+            let owner = p["fn"].as_str().unwrap().to_string();
+            p["name"] = json!(name);
+            p["id"] = json!(format!("{owner}#{name}@0"));
+            rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")
+        };
+        assert!(compare_declarations(source.as_bytes(), &mutate(&l), &mutate(&r)).is_err(), "{name:?}");
+    }
+}
