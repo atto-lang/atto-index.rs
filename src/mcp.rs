@@ -68,6 +68,7 @@ pub fn tools() -> Value {
         {"name":"atto_index_coverage_manifest","description":"Declared static manifest fingerprint for the compiler-native facts v1 profile.","inputSchema":s(&[],&[])},
         {"name":"atto_index_coverage_maps","description":"List coverage maps in the operator-attached runtime database and compare declared static manifests.","inputSchema":s(&[("after","string","map ID cursor"),("limit","integer","1..100")],&[])},
         {"name":"atto_index_coverage_gaps","description":"Find unhit or unasserted critical sites for an exact map with matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
+        {"name":"atto_query","description":"Read-only AQL preview","inputSchema":s(&[("query","string","AQL query")],&["query"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
     ])
@@ -91,6 +92,10 @@ pub fn call_tool(
     name: &str,
     a: &Value,
 ) -> Result<Value> {
+    if name=="atto_query" {
+        if a.as_object().map(|o|o.len())!=Some(1){return Err("expected only query".into());}
+        return crate::web_queries::query(store,text(a,"query")?);
+    }
     // Coverage services own their read transaction because they query both
     // static and runtime databases. Starting another transaction here would
     // fail with SQLITE_ERROR before any of those queries can run.

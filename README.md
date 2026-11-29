@@ -89,3 +89,7 @@ the identical digest in its coverage map. This profile differs from the older
 graph-store profile; neither is silently substituted. The digest binds declared
 unit metadata only, not independently authenticated compiler flags or source bytes.
 Unmapped or ambiguous semantic keys remain explicit; no line-based guessing.
+
+## Local web console (preview)
+
+`atto index serve --port 7402` launches an embedded loopback-only console. Set ATTO_WEB_TOKEN to a fresh cryptographically random base64url secret (32–128 characters); enter it in the UI. POST /api/query accepts a JSON string; /api/schema accepts null. CLI `aql` and stdio MCP `atto_query` reuse typed read-only services. Legacy local SQL commands remain compatible. No shell, Node, external assets, JIT or guest linkage. HTTP MCP, query CPU deadlines and intermediate graph memory budgets are outstanding. Not production-qualified until Rust and socket tests execute.

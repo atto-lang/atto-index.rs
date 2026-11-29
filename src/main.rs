@@ -1,5 +1,6 @@
 //! `atto-index` CLI. Run `atto-index help` for usage.
 
+mod local_web;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -15,7 +16,7 @@ USAGE
   atto-index ingest FACTS.jsonl... [--db PATH] [--source FILE]
       Ingest atto-index-facts-v1 files produced by `attoc --index`.
   atto-index serve --mcp [--db PATH] [--root DIR] [--auto-refresh] [--attoc PATH] [--attach NAME=DB]
-      Read-only MCP server on stdio.
+      Read-only MCP server on stdio.\n  atto index serve [--db PATH] [--port PORT] [--attach runtime=DB]\n      Local web console.\n  atto index aql AQL [--db PATH] [--attach runtime=DB]
   atto-index <tool> [ARGS...] [--db PATH] [--json]
       Run one query and print JSON. Tools and their positional args:
         resolve TARGET | describe TARGET | refs TARGET | callers TARGET [DEPTH]
@@ -36,6 +37,7 @@ struct Args {
 fn parse(raw: Vec<String>) -> Args {
     let takes = [
         "--db",
+        "--port",
         "--attoc",
         "--jobs",
         "--root",
@@ -198,7 +200,20 @@ fn run() -> Result<Value, String> {
         }
         "serve" => {
             if !a.has("--mcp") {
-                return Err("serve: only --mcp is supported".into());
+                if a.pos.len()!=1{return Err("unexpected serve argument".into());}
+                let mut seen=std::collections::HashSet::new();
+                for (flag,value) in &a.flags{
+                    if !matches!(flag.as_str(),"--db"|"--root"|"--port"|"--attach")||value.is_none()||(flag!="--attach"&&!seen.insert(flag)){return Err(format!("unsupported or duplicate web flag {flag}"));}
+                }
+                let root=PathBuf::from(a.get("--root").unwrap_or("."));
+                let store=Store::open_readonly(&db_for(&root))?;
+                for spec in a.all("--attach"){
+                    let (alias,path)=spec.split_once('=').ok_or("invalid --attach")?;
+                    store.attach_readonly(alias,std::path::Path::new(path))?;
+                }
+                let port=a.get("--port").unwrap_or("7402").parse::<u16>().map_err(|_|"invalid port")?;
+                local_web::serve(port,"AttoIndex",atto_index::web_queries::schema(),|q|atto_index::web_queries::query(&store,q))?;
+                return Ok(Value::Null);
             }
             let root = a.get("--root").map(PathBuf::from);
             let db = a.get("--db").map(PathBuf::from).unwrap_or_else(|| {
@@ -289,6 +304,7 @@ fn run() -> Result<Value, String> {
                     let r = p(1).map(PathBuf::from);
                     return mcp::call_tool(&store, r.as_deref(), "atto_index_status", &json!({}));
                 }
+                "aql" => return atto_index::web_queries::query(&store,&need(1,"AQL")?),
                 "query" | "sql" => {
                     return atto_index::query::Index::new(&store.conn).sql(&need(1, "SQL")?, 200)
                 }
