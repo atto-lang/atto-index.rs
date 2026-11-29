@@ -132,3 +132,12 @@ supplied; a trusted local Git executable and object database are required.
 This is not independent verification of the entire commit/tree object chain.
 No network or checkout is requested. Output is bounded, elapsed time is not;
 a process watchdog and persistent provenance bindings remain pending.
+
+`vector_git::commit` rehashes the raw commit object, extracts the tree identity
+and raw message, and exposes the message as a commit embedding input without
+author/signature metadata. It does not verify parent ancestry or enumerate diffs.
+`declarations_for_file` checks the logical unit path and source digest against
+an extracted file before projecting compiler declarations. Rust integration tests
+cover pinned history, literal paths, LFS/size rejection and source binding;
+execution remains pending. A separate synthetic Git CLI reference exercised
+6 positive and 11 rejection cases locally (not production Rust execution).

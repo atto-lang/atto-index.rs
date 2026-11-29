@@ -61,8 +61,8 @@ fn read(repo: &Path, args: &[&str], max: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn hash_blob(repo: &Path, bytes: &[u8]) -> Result<String> {
-    let mut child = command(repo).args(["hash-object","-t","blob","--stdin"])
+fn hash_object(repo: &Path, kind: &str, bytes: &[u8]) -> Result<String> {
+    let mut child = command(repo).args(["hash-object","-t",kind,"--stdin"])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(err)?;
     let result = child.stdin.take().ok_or("missing git stdin")?.write_all(bytes);
     if result.is_err() {
@@ -107,10 +107,48 @@ pub fn file(repo: &Path, commit: &str, path: &str) -> Result<FileInput> {
     { return Err("not an exact regular blob".into()); }
     let blob=parts[2];
     let bytes=read(repo,&["cat-file","blob",blob],MAX_BLOB)?;
-    if hash_blob(repo,&bytes)?!=blob { return Err("blob identity mismatch".into()); }
+    if hash_object(repo,"blob",&bytes)?!=blob { return Err("blob identity mismatch".into()); }
     if bytes.starts_with(b"version https://git-lfs.github.com/spec/v1") {
         return Err("unresolved Git LFS pointer".into());
     }
     let source_sha256=format!("{:x}",Sha256::digest(&bytes));
     Ok(FileInput { commit:commit.into(), blob:blob.into(), path:path.into(),mode:parts[0].into(),source_sha256,bytes })
+}
+
+#[derive(Debug)]
+pub struct CommitInput {
+    pub commit: String,
+    pub tree: String,
+    pub message: Vec<u8>,
+}
+
+impl CommitInput {
+    pub fn as_input(&self) -> Input<'_> {
+        Input { kind:"commit",key:&self.commit,bytes:&self.message }
+    }
+}
+
+/// Extract the exact raw commit message, not author/email or signature headers.
+/// The commit object is rehashed. The message need not be UTF-8; a text
+/// provider can reject unsupported encoding explicitly.
+pub fn commit(repo: &Path, id: &str) -> Result<CommitInput> {
+    if !oid(id) { return Err("invalid commit identity".into()); }
+    let bytes=read(repo,&["cat-file","commit",id],MAX_BLOB)?;
+    if hash_object(repo,"commit",&bytes)?!=id { return Err("commit identity mismatch".into()); }
+    let end=bytes.windows(2).position(|w|w==b"\n\n").ok_or("invalid commit headers")?;
+    let first=bytes[..end].split(|b|*b==b'\n').next().ok_or("missing commit tree")?;
+    let tree=std::str::from_utf8(first).map_err(err)?.strip_prefix("tree ").ok_or("missing commit tree")?;
+    if !oid(tree) || tree.len()!=id.len() { return Err("invalid commit tree identity".into()); }
+    Ok(CommitInput {commit:id.into(),tree:tree.into(),message:bytes[end+2..].to_vec()})
+}
+
+/// Bind declaration projection to the extracted file path and actual bytes.
+/// Compiler authenticity still requires independently verified producer evidence.
+pub fn declarations_for_file(file: &FileInput, facts_text: &str) -> Result<Vec<crate::vector_entities::SymbolInput>> {
+    if facts_text.len()>64*1024*1024 { return Err("facts exceed budget".into()); }
+    let unit=crate::facts::parse(facts_text)?;
+    if unit.path!=file.path || unit.sha256!=file.source_sha256 {
+        return Err("facts and pinned file provenance differ".into());
+    }
+    crate::vector_entities::declarations(facts_text,&file.bytes)
 }
