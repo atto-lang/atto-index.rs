@@ -1,0 +1,9 @@
+# Candidate evidence binding (reference)
+
+Run `python3 tools/pr_bind.py --root TRUSTED_CLONE --repository OWNER/REPO --pr N --base FULL_OID --head FULL_OID --static STATIC.json --expected EXPECTED.json --coverage COVERAGE.json`.
+
+The static report is the native snapshot preview (AttoIndex #10) with additive source_sha256_by_unit. The coverage report is the native delta preview (AttoCoverage #6), with candidate passed as its head and additive compiler/config/artifact digests. EXPECTED.json must be independently obtained from trusted orchestration: snapshot_id, static_snapshot_id, static_manifest_sha256, coverage_map_id, compiler_sha256, config_sha256, artifact_sha256, backend, target. Never derive expected identity exclusively from the observed report.
+
+Reference recomputes a clean candidate from full OIDs, reads actual tree blobs (no checkout), and requires exact path/hash equality for every .atto file in the closed profile. Symlinks/gitlinks and LFS pointers for source are rejected. Does not model external dependencies, generated source, package discovery, GitHub auth or compiler configuration; not suitable for qualifying compiler implementation repos merely because they contain .atto fixtures. Trusted clone/config and trusted reports required; report hashes alone do not authenticate producers. Coverage report head must equal candidate tree rather than PR head unless they are identical. No coverage report means NOT_EXECUTED in this reference, not proof no runs exist. Merge authorization always false. No resolved-conflict candidate upload or execution yet. Native CLI/MCP integration pending.
+
+Local Git 2.47.3/Python reference: 14 tests passed (six new, eight inherited fixture tests); 256 coverage identity mutation combinations. Native Rust changes not executed. No backend parity or G8 claim.
