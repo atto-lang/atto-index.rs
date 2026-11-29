@@ -50,6 +50,13 @@ pub fn validate_unit_path(path:&str)->Result<()>{
     }
     Ok(())
 }
+pub fn validate_source_identity(unit:&Unit)->Result<()>{
+    validate_unit_path(&unit.path)?;
+    if unit.sha256.len()!=64 || !unit.sha256.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+        return Err("invalid source SHA-256".into());
+    }
+    Ok(())
+}
 pub fn parse(text: &str) -> Result<Unit> {
     let mut lines = text
         .lines()
@@ -80,10 +87,7 @@ pub fn parse(text: &str) -> Result<Unit> {
         lines: h.get("lines").and_then(Value::as_i64).unwrap_or(0),
         records: Vec::new(),
     };
-    validate_unit_path(&unit.path)?;
-    if unit.sha256.len()!=64 || !unit.sha256.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
-        return Err("invalid source SHA-256".into());
-    }
+    validate_source_identity(&unit)?;
     if !matches!(unit.outcome.as_str(), "accepted" | "rejected") {
         return Err(format!("facts: invalid outcome '{}'", unit.outcome));
     }
