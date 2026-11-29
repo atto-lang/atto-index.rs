@@ -1,4 +1,4 @@
-use atto_index::{dependency_store::{current,publish},dependencies::{Manifest,Entry,Fingerprints,Dependency,Dimension},facts,ingest::{PreparedUnit,apply_refresh_with_identity},store::Store,update::hex_sha256};
+use atto_index::{dependency_store::{current,publish,capture_fact_digest},dependencies::{Manifest,Entry,Fingerprints,Dependency,Dimension},facts,ingest::{PreparedUnit,apply_refresh_with_identity},store::Store,update::hex_sha256};
 use std::collections::BTreeSet;
 fn fixture(name:&str,source:&str)->PreparedUnit{
     let unit=facts::parse(&std::fs::read_to_string(format!("tests/fixtures/{name}")).unwrap()).unwrap();
@@ -28,40 +28,43 @@ fn persistent_manifest_freshness_and_no_rewrites(){
     let mut s=Store::open_memory().unwrap();
     let cfg=hex_sha256(b"config");
     apply_refresh_with_identity(&mut s,0,&[fixture("pay.jsonl","pay.atto"),fixture("actors.jsonl","actors.atto")],&[],Some("config")).unwrap();
+    let facts=capture_fact_digest(&s).unwrap();
     let mut m=manifest(&s);
     let target="src/pay.atto::calculate_tax/1";let owner="src/pay.atto::process/1";
     let consumed=m[target].fingerprints.interface.clone();
     m.get_mut(owner).unwrap().dependencies.insert(Dependency{target:target.into(),dimension:Dimension::Interface,consumed});
     let all=m.keys().cloned().collect();
-    assert!(publish(&mut s,1,&cfg,&m,&BTreeSet::new()).is_err());
-    assert_eq!(publish(&mut s,1,&cfg,&m,&all).unwrap().rewritten,m.len());
+    assert!(publish(&mut s,1,&cfg,&facts,&m,&BTreeSet::new()).is_err());
+    assert_eq!(publish(&mut s,1,&cfg,&facts,&m,&all).unwrap().rewritten,m.len());
     assert_eq!(current(&s).unwrap().unwrap().manifest,m);
     s.conn.execute_batch("CREATE TRIGGER forbid_update BEFORE UPDATE ON dep_declaration_v1 BEGIN SELECT RAISE(ABORT,'unchanged declaration rewritten'); END; CREATE TRIGGER forbid_delete BEFORE DELETE ON dep_declaration_v1 BEGIN SELECT RAISE(ABORT,'unchanged declaration deleted'); END;").unwrap();
-    assert_eq!(publish(&mut s,1,&cfg,&m,&BTreeSet::new()).unwrap().rewritten,0);
+    assert_eq!(publish(&mut s,1,&cfg,&facts,&m,&BTreeSet::new()).unwrap().rewritten,0);
     // Fact changes make old manifests unusable even when the function keys match.
     apply_refresh_with_identity(&mut s,1,&[fixture("pay_v2.jsonl","pay_v2.atto")],&[],Some("config")).unwrap();
     assert!(current(&s).is_err());
+    let next_facts=capture_fact_digest(&s).unwrap();
     let mut next=manifest(&s);
     for (id,e) in &mut next{if let Some(old)=m.get(id){*e=old.clone();}}
     // The pay_v2 fixture may change inventory; preserve only valid edges.
     let keys:BTreeSet<_>=next.keys().cloned().collect();
     for e in next.values_mut(){e.dependencies.retain(|d|keys.contains(&d.target));}
     add_known_calls(&s,&mut next);
-    assert!(publish(&mut s,1,&cfg,&next,&keys).is_err());
-    assert!(publish(&mut s,2,&cfg,&next,&BTreeSet::new()).is_err());
+    assert!(publish(&mut s,1,&cfg,&facts,&next,&keys).is_err());
+    assert!(publish(&mut s,2,&cfg,&next_facts,&next,&BTreeSet::new()).is_err());
     s.conn.execute_batch("DROP TRIGGER forbid_update; DROP TRIGGER forbid_delete;").unwrap();
-    publish(&mut s,2,&cfg,&next,&keys).unwrap();
+    publish(&mut s,2,&cfg,&next_facts,&next,&keys).unwrap();
     assert_eq!(current(&s).unwrap().unwrap().manifest,next);
 }
 #[test]
 fn rejects_missing_and_stale_dependency_and_wrong_configuration(){
     let mut s=Store::open_memory().unwrap();
     apply_refresh_with_identity(&mut s,0,&[fixture("pay.jsonl","pay.atto")],&[],Some("config")).unwrap();
+    let facts=capture_fact_digest(&s).unwrap();
     let mut m=manifest(&s);let all=m.keys().cloned().collect();let cfg=hex_sha256(b"config");
     let id=m.keys().next().unwrap().clone();
-    assert!(publish(&mut s,1,&hex_sha256(b"other"),&m,&all).is_err());
+    assert!(publish(&mut s,1,&hex_sha256(b"other"),&facts,&m,&all).is_err());
     m.get_mut(&id).unwrap().dependencies.insert(Dependency{target:"src/missing.atto::fn/0".into(),dimension:Dimension::Interface,consumed:"0".repeat(64)});
-    assert!(publish(&mut s,1,&cfg,&m,&all).is_err());
+    assert!(publish(&mut s,1,&cfg,&facts,&m,&all).is_err());
     assert!(current(&s).unwrap().is_none());
 }
 
@@ -69,19 +72,34 @@ fn rejects_missing_and_stale_dependency_and_wrong_configuration(){
 fn exact_direct_call_cannot_be_omitted_from_manifest(){
     let mut s=Store::open_memory().unwrap();
     apply_refresh_with_identity(&mut s,0,&[fixture("pay.jsonl","pay.atto")],&[],Some("config")).unwrap();
+    let facts=capture_fact_digest(&s).unwrap();
     let m=manifest(&s);
     let cfg=hex_sha256(b"config");
     let all=m.keys().cloned().collect();
     let (owner,dep)=m.iter().find_map(|(owner,e)|e.dependencies.iter().next().map(|d|(owner.clone(),d.clone()))).expect("fixture has exact direct call");
     let mut missing=m.clone();
     missing.get_mut(&owner).unwrap().dependencies.remove(&dep);
-    assert!(publish(&mut s,1,&cfg,&missing,&all).is_err());
+    assert!(publish(&mut s,1,&cfg,&facts,&missing,&all).is_err());
     assert!(current(&s).unwrap().is_none());
-    publish(&mut s,1,&cfg,&m,&all).unwrap();
+    publish(&mut s,1,&cfg,&facts,&m,&all).unwrap();
     assert_eq!(current(&s).unwrap().unwrap().manifest,m);
     // Simulate a malformed previously persisted manifest. Readers must
     // detect the omitted edge too, not just trust the generation number.
     s.conn.execute("DELETE FROM dep_consumed_v1 WHERE owner=?1 AND target=?2 AND dimension='interface'",
         rusqlite::params![owner,dep.target]).unwrap();
     assert!(current(&s).is_err());
+}
+
+#[test]
+fn same_generation_and_configuration_do_not_identify_different_facts(){
+    let mut a=Store::open_memory().unwrap();let mut b=Store::open_memory().unwrap();
+    apply_refresh_with_identity(&mut a,0,&[fixture("pay.jsonl","pay.atto")],&[],Some("config")).unwrap();
+    apply_refresh_with_identity(&mut b,0,&[fixture("pay_v2.jsonl","pay_v2.atto")],&[],Some("config")).unwrap();
+    let fa=capture_fact_digest(&a).unwrap();let fb=capture_fact_digest(&b).unwrap();
+    assert_ne!(fa,fb);
+    let m=manifest(&b);let all=m.keys().cloned().collect();
+    assert!(publish(&mut b,1,&hex_sha256(b"config"),&fa,&m,&all).is_err());
+    assert!(current(&b).unwrap().is_none());
+    publish(&mut b,1,&hex_sha256(b"config"),&fb,&m,&all).unwrap();
+    assert_eq!(current(&b).unwrap().unwrap().facts_sha256,fb);
 }
