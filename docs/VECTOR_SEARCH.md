@@ -92,3 +92,9 @@ This reference model is not proof of Rust execution, full compiler parity, or
 arbitrary concurrent schedules. The checked-in pair comparison is not a new
 compiler run. The seven-backend gate remains separate; extend its declaration
 projection with this template once the relevant integration branches land.
+
+The abstract transition proof in `formal/vector_publication.smt2` was checked
+with local libz3: six invariant counterexample queries UNSAT and two mutant
+controls SAT. The model assumes atomic publication and correct inventory equality;
+it does not establish that production Rust/SQLite refines the transition or that
+arbitrary provider callbacks and concurrent writers are correct.
