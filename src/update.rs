@@ -145,7 +145,7 @@ fn compiler_outcome(code:Option<i32>)->Result<bool>{
     match code{Some(0)=>Ok(true),Some(1)=>Ok(false),_=>Err("compiler operational failure; no facts admitted".into())}
 }
 fn validate_probe(unit:&crate::facts::Unit,code:Option<i32>,git_sha:Option<&str>)->Result<()>{
-    if compiler_outcome(code)? != true || unit.outcome!="accepted" || unit.diagnostic.is_some()
+    if !compiler_outcome(code)? || unit.outcome!="accepted" || unit.diagnostic.is_some()
         || unit.path!="probe.atto" || unit.sha256!=hex_sha256(PROBE_SOURCE.as_bytes())
         || unit.compiler.trim().is_empty() || unit.compiler_version.trim().is_empty()
         || !unit.records.iter().any(|r|r["kind"]=="function" && r["qname"]=="main")
