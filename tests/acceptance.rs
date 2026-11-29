@@ -191,3 +191,22 @@ fn q_paths_lineage_slice_actors() {
     assert!(ix.sql("DELETE FROM units", 10).is_err());
     assert!(ix.sql("WITH RECURSIVE r(f) AS (SELECT 'x') SELECT f FROM r", 10).is_ok());
 }
+
+#[test]
+fn a7_same_stat_changed_content_is_stale() {
+    let dir=std::env::temp_dir().join(format!("atto-index-same-stat-{}",std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(dir.join("src")).unwrap();
+    let source=fixture("src/pay.atto");
+    let mut changed=source.as_bytes().to_vec();
+    changed[0]=if changed[0]==b'X'{b'Y'}else{b'X'};
+    std::fs::write(dir.join("src/pay.atto"),&changed).unwrap();
+    let stat=atto_index::update::scan(&dir).unwrap().remove(0);
+    let mut s=Store::open_memory().unwrap();
+    let unit=facts::parse(&fixture("pay.jsonl")).unwrap();
+    replace_unit(&mut s,&unit,Some(&source),stat.size,stat.mtime_ns).unwrap();
+    let status=atto_index::update::staleness(&s,&dir).unwrap();
+    assert_eq!(status["fresh"],false);
+    assert_eq!(status["stale"][0],"src/pay.atto");
+    std::fs::remove_dir_all(dir).unwrap();
+}

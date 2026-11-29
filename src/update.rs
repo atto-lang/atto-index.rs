@@ -2,9 +2,8 @@
 //!
 //! 1. Walk `<root>` for `*.atto` (skipping `.git`, `target`, `node_modules`,
 //!    `.atto`).
-//! 2. Stat fast path: unchanged size + mtime + compiler version means the
-//!    unit is fresh, so it is not even hashed.
-//! 3. Otherwise hash; an identical SHA-256 only refreshes the stat record.
+//! 2. Hash every source; size and mtime are advisory, not freshness proof.
+//! 3. Reuse unchanged content without writing stat metadata.
 //! 4. Changed units are compiled by `attoc --check <file> --index <facts>`
 //!    in parallel (`--jobs`), then replaced one transaction each.
 //! 5. Units whose file disappeared are deleted (cascade).
@@ -102,21 +101,15 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
     let known: std::collections::BTreeMap<String, (String, i64, i64, String)> = store.unit_inventory()?
         .into_iter().map(|(p, s, z, m, v)| (p, (s, z, m, v))).collect();
     let mut todo: Vec<(&FileStat, Vec<u8>, String)> = Vec::new();
-    let (mut unchanged, mut touched) = (0usize, 0usize);
+    let mut unchanged = 0usize;
     for f in &files {
         let prior = known.get(&f.rel);
-        if !opts.force {
-            if let Some((_, size, mtime, v)) = prior {
-                if *size == f.size && *mtime == f.mtime_ns && *v == version { unchanged += 1; continue; }
-            }
-        }
         let bytes = std::fs::read(&f.abs).map_err(|e| format!("{}: {e}", f.abs.display()))?;
         let sha = hex_sha256(&bytes);
         if !opts.force {
             if let Some((psha, _, _, v)) = prior {
                 if *psha == sha && *v == version {
-                    store.touch_unit(&f.rel, f.size, f.mtime_ns)?;
-                    touched += 1;
+                    unchanged += 1;
                     continue;
                 }
             }
@@ -159,11 +152,15 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
         match r.and_then(|facts| {
             let text = std::fs::read_to_string(&facts).map_err(err)?;
             let unit = crate::facts::parse(&text)?;
-            if unit.sha256 != *sha {
+            if unit.path != f.rel || unit.compiler_version != version || unit.sha256 != *sha {
                 return Err(format!("{}: file changed while indexing (retry)", f.rel));
             }
-            let src = String::from_utf8_lossy(bytes);
-            crate::ingest::replace_unit(store, &unit, Some(&src), f.size, f.mtime_ns)
+            // Reject a compiler result if the source changed after planning.
+            if hex_sha256(&std::fs::read(&f.abs).map_err(err)?) != *sha {
+                return Err(format!("{}: source changed during refresh (retry)", f.rel));
+            }
+            let src = std::str::from_utf8(bytes).map_err(err)?;
+            crate::ingest::replace_unit(store, &unit, Some(src), f.size, f.mtime_ns)
         }) {
             Ok(s) => { rows += s.rows; reindexed.push(json!({"unit": f.rel})); }
             Err(e) => failed.push(json!({"unit": f.rel, "error": e})),
@@ -176,7 +173,7 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
         "root": root.display().to_string(),
         "compiler_version": version,
         "scanned": files.len(),
-        "unchanged": unchanged + touched,
+        "unchanged": unchanged,
         "reindexed": reindexed.len(),
         "rows_written": rows,
         "removed": removed,
@@ -187,8 +184,7 @@ fn update_inner(store: &mut Store, opts: &UpdateOptions, root: &Path, scratch: &
     }))
 }
 
-/// Units whose on-disk content no longer matches the index (stat check,
-/// then hash), plus missing and unindexed files.
+/// Units whose on-disk content hash no longer matches the index, plus missing and unindexed files.
 pub fn staleness(store: &Store, root: &Path) -> Result<Value> {
     let files = scan(root)?;
     let known: std::collections::BTreeMap<String, (String, i64, i64, String)> = store.unit_inventory()?
@@ -198,8 +194,7 @@ pub fn staleness(store: &Store, root: &Path) -> Result<Value> {
     for f in &files {
         match known.get(&f.rel) {
             None => unindexed.push(f.rel.clone()),
-            Some((sha, size, mtime, _)) => {
-                if *size == f.size && *mtime == f.mtime_ns { continue; }
+            Some((sha, _, _, _)) => {
                 let bytes = std::fs::read(&f.abs).map_err(err)?;
                 if hex_sha256(&bytes) != *sha { stale.push(f.rel.clone()); }
             }
