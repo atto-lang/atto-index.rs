@@ -22,6 +22,7 @@ jobs:
           node formal/ssa_dominance_model.mjs
           node tests/ssa-evidence-v1.test.mjs
           node tests/scalar-cfg-ssa-bridge.test.mjs
+          node tests/ssa-value-slice-v1.test.mjs
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
