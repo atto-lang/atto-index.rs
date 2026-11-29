@@ -3,7 +3,7 @@
 //! For one pull request (or any two commits), fresh compiler facts are
 //! produced for three trees read straight from git objects, so the worktree
 //! is never touched: the merge base, the base tip and the head tip. Facts
-//! are cached by (blob sha, unit path, compiler version), so a re-run only
+//! are cached by (blob sha, unit path, compiler identity and executable digest), so a re-run only
 //! compiles blobs it has not seen. The report is meant for an LLM (or human)
 //! reviewing or merging the PR:
 //!
@@ -29,6 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::process::Command;
 
 use serde_json::{json, Value};
@@ -82,6 +83,90 @@ fn hex(b: &[u8]) -> String {
     format!("{:x}", Sha256::digest(b))
 }
 
+fn resolve_compiler(path: &Path) -> Result<PathBuf> {
+    if path.is_absolute() || path.components().count() > 1 {
+        return path.canonicalize().map_err(err);
+    }
+    for dir in std::env::split_paths(&std::env::var_os("PATH").ok_or("PATH is not set")?) {
+        let p = dir.join(path);
+        if p.is_file() {
+            return p.canonicalize().map_err(err);
+        }
+        #[cfg(windows)]
+        if p.with_extension("exe").is_file() {
+            return p.with_extension("exe").canonicalize().map_err(err);
+        }
+    }
+    Err("compiler not found; supply --attoc".into())
+}
+
+fn compiler_digest(path: &Path) -> Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(err)?;
+    if !file.metadata().map_err(err)?.is_file() {
+        return Err("compiler must be a regular file".into());
+    }
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf).map_err(err)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", h.finalize()))
+}
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Result<Self> {
+        let path = std::env::temp_dir().join(format!(
+            "atto-index-pr-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(err)?
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).map_err(err)?;
+        Ok(Self(path))
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn cache_key(blob: &str, path: &str, identity: &Unit, binary: &str) -> String {
+    hex(json!([
+        "closed-pr-facts-v2",
+        blob,
+        path,
+        identity.compiler,
+        identity.compiler_version,
+        identity.compiler_git_sha,
+        binary
+    ]).to_string().as_bytes())
+}
+
+fn validate_facts(text: &str, source: &str, path: &str, identity: &Unit) -> Result<Unit> {
+    let unit = crate::facts::parse(text)?;
+    if unit.path != path
+        || unit.sha256 != hex(source.as_bytes())
+        || unit.compiler != identity.compiler
+        || unit.compiler_version != identity.compiler_version
+        || unit.compiler_git_sha != identity.compiler_git_sha
+    {
+        return Err(format!("{path}: facts do not match source or compiler identity"));
+    }
+    Ok(unit)
+}
+
 /// `.atto` files of a commit: path -> blob sha.
 fn atto_blobs(repo: &Path, commit: &str) -> Result<BTreeMap<String, String>> {
     let out = git_ok(repo, &["ls-tree", "-r", "--full-tree", commit])?;
@@ -107,63 +192,88 @@ struct Facts {
 
 fn facts_for(
     opts: &PrOptions,
-    version: &str,
+    compiler: &Path,
+    identity: &Unit,
+    binary: &str,
     path: &str,
     blob: &str,
     scratch: &Path,
 ) -> Result<Facts> {
-    let key = hex(format!("{blob}\0{path}\0{version}").as_bytes());
-    let cached = opts.cache.join(format!("{key}.jsonl"));
-    let text = if cached.exists() {
-        std::fs::read_to_string(&cached).map_err(err)?
-    } else {
-        let o = Command::new("git")
-            .arg("-C")
-            .arg(&opts.repo)
-            .args(["cat-file", "blob", blob])
-            .output()
-            .map_err(err)?;
-        if !o.status.success() {
-            return Err(format!("cannot read blob {blob} ({path})"));
-        }
-        let dir = scratch.join(&key);
-        let src = dir.join(path);
-        std::fs::create_dir_all(src.parent().unwrap_or(&dir)).map_err(err)?;
-        std::fs::write(&src, &o.stdout).map_err(err)?;
-        let out = dir.join("facts.jsonl");
-        let r = Command::new(&opts.attoc)
-            .current_dir(&dir)
-            .arg("--check")
-            .arg(path)
-            .arg("--index")
-            .arg(&out)
-            .arg("--index-unit")
-            .arg(path)
-            .output()
-            .map_err(|e| format!("attoc: {e}"))?;
-        if !out.exists() {
-            return Err(format!(
-                "{path}: attoc wrote no facts: {}",
-                String::from_utf8_lossy(&r.stderr).trim()
-            ));
-        }
-        let t = std::fs::read_to_string(&out).map_err(err)?;
-        std::fs::create_dir_all(&opts.cache).map_err(err)?;
-        std::fs::write(&cached, &t).map_err(err)?;
-        t
-    };
+    // Read and verify the source even on cache hits. A blob-keyed filename
+    // alone is not evidence that its contents belong to this compiler input.
     let o = Command::new("git")
         .arg("-C")
         .arg(&opts.repo)
         .args(["cat-file", "blob", blob])
         .output()
         .map_err(err)?;
-    let source = String::from_utf8_lossy(&o.stdout).into_owned();
-    Ok(Facts {
-        unit: crate::facts::parse(&text)?,
-        text,
-        source,
-    })
+    if !o.status.success() {
+        return Err(format!("cannot read blob {blob} ({path})"));
+    }
+    let source = String::from_utf8(o.stdout).map_err(err)?;
+    let key = cache_key(blob, path, identity, binary);
+    let cached = opts.cache.join(format!("{key}.jsonl"));
+    if cached.exists() {
+        let text = std::fs::read_to_string(&cached).map_err(err)?;
+        let unit = validate_facts(&text, &source, path, identity)?;
+        return Ok(Facts { unit, text, source });
+    }
+
+    let dir = scratch.join(&key);
+    let src = dir.join(path);
+    std::fs::create_dir_all(src.parent().unwrap_or(&dir)).map_err(err)?;
+    std::fs::write(&src, source.as_bytes()).map_err(err)?;
+    let out = dir.join("facts.jsonl");
+    let r = Command::new(compiler)
+        .current_dir(&dir)
+        .arg("--check")
+        .arg(path)
+        .arg("--index")
+        .arg(&out)
+        .arg("--index-unit")
+        .arg(path)
+        .output()
+        .map_err(|e| format!("attoc: {e}"))?;
+    if !out.exists() {
+        return Err(format!(
+            "{path}: attoc wrote no facts: {}",
+            String::from_utf8_lossy(&r.stderr).trim()
+        ));
+    }
+    let text = std::fs::read_to_string(&out).map_err(err)?;
+    let unit = validate_facts(&text, &source, path, identity)?;
+    let expected = if unit.outcome == "accepted" { 0 } else { 1 };
+    if r.status.code() != Some(expected) {
+        return Err(format!("{path}: compiler exit does not match fact outcome"));
+    }
+    if compiler_digest(compiler)? != binary {
+        return Err("compiler changed during PR analysis; retry".into());
+    }
+    std::fs::create_dir_all(&opts.cache).map_err(err)?;
+    // Publish the complete validated cache record atomically on the same
+    // filesystem; an interrupted write must not become a cache hit.
+    let tmp = opts.cache.join(format!(
+        ".{key}.{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let published = (|| -> Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(err)?;
+        f.write_all(text.as_bytes()).map_err(err)?;
+        f.sync_all().map_err(err)?;
+        drop(f);
+        std::fs::rename(&tmp, &cached).map_err(err)
+    })();
+    if published.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    published?;
+    Ok(Facts { unit, text, source })
 }
 
 /// Per-function summary used for diffing.
@@ -261,10 +371,17 @@ fn summarize(unit: &Unit, source: &str) -> BTreeMap<String, FnSummary> {
 
 type Side = BTreeMap<String, (String, BTreeMap<String, FnSummary>, Facts)>; // path -> (blob, fns, facts)
 
-fn side(opts: &PrOptions, version: &str, commit: &str, scratch: &Path) -> Result<Side> {
+fn side(
+    opts: &PrOptions,
+    compiler: &Path,
+    identity: &Unit,
+    binary: &str,
+    commit: &str,
+    scratch: &Path,
+) -> Result<Side> {
     let mut s = Side::new();
     for (path, blob) in atto_blobs(&opts.repo, commit)? {
-        let f = facts_for(opts, version, &path, &blob, scratch)?;
+        let f = facts_for(opts, compiler, identity, binary, &path, &blob, scratch)?;
         s.insert(path, (blob, summarize(&f.unit, &f.source), f));
     }
     Ok(s)
@@ -393,17 +510,17 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
     let mb = git_ok(&opts.repo, &["merge-base", &base, &head])?
         .trim()
         .to_string();
-    let scratch = std::env::temp_dir().join(format!(
-        "atto-index-pr-{}-{}",
-        std::process::id(),
-        &head[..12.min(head.len())]
-    ));
-    std::fs::create_dir_all(&scratch).map_err(err)?;
-    let version = crate::update::attoc_version(&opts.attoc, &scratch, None)?.compiler_version;
+    let scratch = Scratch::new()?;
+    let compiler = resolve_compiler(&opts.attoc)?;
+    let binary = compiler_digest(&compiler)?;
+    let identity = crate::update::attoc_version(&compiler, &scratch.0, None)?;
     let result = (|| -> Result<Value> {
-        let s_mb = side(opts, &version, &mb, &scratch)?;
-        let s_base = side(opts, &version, &base, &scratch)?;
-        let s_head = side(opts, &version, &head, &scratch)?;
+        let s_mb = side(opts, &compiler, &identity, &binary, &mb, &scratch.0)?;
+        let s_base = side(opts, &compiler, &identity, &binary, &base, &scratch.0)?;
+        let s_head = side(opts, &compiler, &identity, &binary, &head, &scratch.0)?;
+        if compiler_digest(&compiler)? != binary {
+            return Err("compiler changed during PR analysis; retry".into());
+        }
         let head_changes = diff(&s_mb, &s_head);
         let base_changes = diff(&s_mb, &s_base);
 
@@ -432,6 +549,9 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
                 &head,
             ],
         )?;
+        if code != 0 && code != 1 {
+            return Err(format!("git merge-tree failed (exit {code}); conflict status unknown"));
+        }
         let conflicted: Vec<String> = if code == 1 {
             mt.lines()
                 .skip(1)
@@ -539,14 +659,13 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
         }
         Ok(json!({
             "base": {"ref": opts.base, "commit": base}, "head": {"ref": opts.head, "commit": head}, "merge_base": mb,
-            "compiler_version": version, "summary": summary,
+            "compiler_version": identity.compiler_version, "compiler_binary_sha256": binary, "summary": summary,
             "head_changes": head_changes, "base_changes": base_changes, "impact": impact,
             "textual_conflicts": textual, "semantic_conflicts": semantic,
             "rejected_head_units": rejected, "coverage": coverage,
-            "freshness": "facts were compiled from the exact git blobs of these three commits (cached by blob sha)",
+            "freshness": "facts were compiled from the exact git blobs of these three commits (cache validated against source and compiler identity)",
         }))
     })();
-    let _ = std::fs::remove_dir_all(&scratch);
     result
 }
 
@@ -622,4 +741,30 @@ fn coverage(db: &Path, head: &Side, changes: &Value) -> Result<Value> {
         json!({"available": true, "changed_functions": per_fn, "stale_evidence": stale, "no_evidence": unmeasured,
         "rule": "only maps whose static_manifest_sha256 equals the head unit's facts digest count; stale or missing evidence is never covered"}),
     )
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn cache_identity_includes_binary_and_source_path() {
+        let identity = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        let a = cache_key("blob", "src/pay.atto", &identity, "binary-a");
+        assert_ne!(a, cache_key("blob", "src/pay.atto", &identity, "binary-b"));
+        assert_ne!(a, cache_key("blob", "src/other.atto", &identity, "binary-a"));
+        assert_ne!(a, cache_key("other-blob", "src/pay.atto", &identity, "binary-a"));
+    }
+
+    #[test]
+    fn cached_facts_must_match_source_and_producer() {
+        let text = include_str!("../tests/fixtures/pay.jsonl");
+        let source = include_str!("../tests/fixtures/src/pay.atto");
+        let mut identity = crate::facts::parse(text).unwrap();
+        assert!(validate_facts(text, source, "src/pay.atto", &identity).is_ok());
+        assert!(validate_facts(text, "edited source", "src/pay.atto", &identity).is_err());
+        assert!(validate_facts(text, source, "src/other.atto", &identity).is_err());
+        identity.compiler_version.push_str("-different");
+        assert!(validate_facts(text, source, "src/pay.atto", &identity).is_err());
+    }
 }

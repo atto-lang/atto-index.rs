@@ -9,7 +9,7 @@ atto index pr --pr 42 --runtime .atto/index/runtime.sqlite   # + changed-code co
 atto index serve --mcp --root . --allow-pr          # MCP tool `atto_index_pr`
 ```
 
-It compiles three trees **straight from git objects** (the merge base, the base tip and the head tip), so the worktree is never touched. Facts are cached under `.atto/index/pr-cache/` by `(blob sha, path, compiler version)`, so a re-run compiles only blobs it hasn't seen.
+It compiles three trees **straight from git objects** (the merge base, the base tip and the head tip), so the worktree is never touched. Facts are cached under `.atto/index/pr-cache/` by `(blob sha, path, compiler name/version/revision, executable SHA-256, closed-source profile)`, so a re-run compiles only blobs it hasn't seen for that compiler identity. Cache hits are checked against the exact source bytes and declared producer identity. New facts must agree with the compiler exit status before atomic publication. Compiler executable changes during analysis and non-conflict Git merge-tree errors abort the report. This does not attest dynamically loaded dependencies, environment or a malicious compiler/cache writer.
 
 | Section | Contents |
 | --- | --- |
