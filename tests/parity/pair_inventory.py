@@ -73,6 +73,32 @@ def selftest():
                     pair_inventory(producers,declarations,pairs+[pairs[i]])
             with self.assertRaises(ValueError):
                 pair_inventory(producers,{k:v for k,v in declarations.items() if k!='net'},pairs)
+        def test_five_producer_inventory(self):
+            producers = ("rs", "java", "llvm", "js", "net")
+            declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()} for p in producers}
+            pairs = [(a,b,('%s:%s' % (a,b)).encode()) for a,b in itertools.combinations(producers,2)]
+            expected = pair_inventory(producers,declarations,pairs)
+            self.assertEqual(len(expected),10)
+            for mask in range(1024):
+                subset = [p for i,p in enumerate(pairs) if mask & (1<<i)]
+                if mask == 1023:
+                    self.assertEqual(pair_inventory(producers,declarations,subset),expected)
+                else:
+                    with self.assertRaises(ValueError):
+                        pair_inventory(producers,declarations,subset)
+            for i,j in itertools.combinations(range(10),2):
+                swapped = pairs[:]
+                swapped[i],swapped[j] = swapped[j],swapped[i]
+                self.assertEqual(pair_inventory(producers,declarations,swapped),expected)
+            for bad in (pairs+[pairs[0]], [(pairs[0][1],pairs[0][0],b'report')]+pairs[1:],
+                        [('rs','unknown',b'report')]+pairs[1:], [('rs','java',b'')]+pairs[1:]):
+                with self.assertRaises(ValueError):
+                    pair_inventory(producers,declarations,bad)
+            for i,(left,right,raw) in enumerate(pairs):
+                self.assertEqual(expected[i],{"left":left,"right":right,
+                    "left_fact_sha256":declarations[left]["fact_sha256"],
+                    "right_fact_sha256":declarations[right]["fact_sha256"],
+                    "report_sha256":hashlib.sha256(raw).hexdigest()})
     result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Cases))
     if not result.wasSuccessful(): raise SystemExit(1)
 
