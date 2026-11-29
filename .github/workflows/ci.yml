@@ -19,6 +19,8 @@ jobs:
           python3 -O formal/dependency_edges.py
           node tests/web_browser.test.js
           node formal/source_bound_model.mjs
+          node formal/ssa_dominance_model.mjs
+          node tests/ssa-evidence-v1.test.mjs
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
