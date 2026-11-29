@@ -27,7 +27,9 @@ pub struct ServeOptions {
 
 fn s(props: &[(&str, &str, &str)], required: &[&str]) -> Value {
     let mut p = serde_json::Map::new();
-    for (name, ty, desc) in props { p.insert((*name).into(), json!({"type": ty, "description": desc})); }
+    for (name, ty, desc) in props {
+        p.insert((*name).into(), json!({"type": ty, "description": desc}));
+    }
     json!({"type": "object", "properties": p, "required": required})
 }
 
@@ -48,7 +50,7 @@ pub fn tools() -> Value {
          "inputSchema": s(&[("to","string","file.atto:LINE or function"),("from","string","optional entry function"),("avoid","array","function qnames the path must not pass through"),("max_paths","integer","default 10"),("max_depth","integer","default 30")], &["to"])},
         {"name":"atto_index_conditions","description":"Intraprocedural branch conditions that must hold to reach a line.",
          "inputSchema": s(&[("at","string","file.atto:LINE")], &["at"])},
-        {"name":"atto_index_related","description":"Value lineage independent of names: origins (up), descendants (down) or both, across function and actor boundaries (copy/move/borrow/derive/argument/return/send). Each result labels DIRECT_FLOW, RETURN_FLOW or DERIVED and gives the edge path; none proves value equality.",
+        {"name":"atto_index_related","description":"Value lineage independent of names: origins (up), descendants (down) or both, across function and actor boundaries (copy/move/borrow/derive/argument/return/send). Each result labels DIRECT_FLOW, RETURN_FLOW or DERIVED; none proves value equality.",
          "inputSchema": s(&[("target","string",T),("direction","string","up | down | both (default both)"),("max_depth","integer","default 12"),("limit","integer","default 100")], &["target"])},
         {"name":"atto_index_slice","description":"Program slice from a line: backward = values and conditions that influence it; forward = values and statements it influences (data + control dependence).",
          "inputSchema": s(&[("at","string","file.atto:LINE"),("direction","string","backward | forward (default backward)"),("max_depth","integer","default 12"),("limit","integer","default 200")], &["at"])},
@@ -68,55 +70,108 @@ pub fn tools() -> Value {
     ])
 }
 
-fn num(a: &Value, k: &str, d: usize) -> usize { a.get(k).and_then(Value::as_u64).map(|n| n as usize).unwrap_or(d) }
+fn num(a: &Value, k: &str, d: usize) -> usize {
+    a.get(k)
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(d)
+}
 fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
-    a.get(k).and_then(Value::as_str).ok_or_else(|| format!("missing string argument '{k}'"))
+    a.get(k)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("missing string argument '{k}'"))
 }
 
-pub fn call_tool(store: &Store, root: Option<&std::path::Path>, name: &str, a: &Value) -> Result<Value> {
-    // Pin all reads for one CLI/MCP response to one committed SQLite snapshot.
-    // This transaction also encloses nested query helpers. Never upgrade it.
+pub fn call_tool(
+    store: &Store,
+    root: Option<&std::path::Path>,
+    name: &str,
+    a: &Value,
+) -> Result<Value> {
     let tx=store.conn.unchecked_transaction().map_err(crate::err)?;
     let result=call_tool_snapshot(store,root,name,a)?;
     tx.commit().map_err(crate::err)?;
     Ok(result)
 }
-
-fn call_tool_snapshot(store: &Store, root: Option<&std::path::Path>, name: &str, a: &Value) -> Result<Value> {
+fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Value)->Result<Value>{
     let ix = Index::new(&store.conn);
     match name {
         "atto_index_resolve" => ix.resolve_tool(text(a, "target")?, num(a, "limit", 20)),
         "atto_index_describe" => ix.describe(text(a, "target")?),
         "atto_index_references" => ix.references(text(a, "target")?, num(a, "limit", 100)),
-        "atto_index_callers" => ix.call_tree(text(a, "target")?, true, num(a, "depth", 3), num(a, "limit", 200)),
-        "atto_index_callees" => ix.call_tree(text(a, "target")?, false, num(a, "depth", 3), num(a, "limit", 200)),
+        "atto_index_callers" => ix.call_tree(
+            text(a, "target")?,
+            true,
+            num(a, "depth", 3),
+            num(a, "limit", 200),
+        ),
+        "atto_index_callees" => ix.call_tree(
+            text(a, "target")?,
+            false,
+            num(a, "depth", 3),
+            num(a, "limit", 200),
+        ),
         "atto_index_paths" => {
-            let avoid: Vec<String> = a.get("avoid").and_then(Value::as_array)
-                .map(|v| v.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-            ix.paths(text(a, "to")?, a.get("from").and_then(Value::as_str), &avoid, num(a, "max_paths", 10), num(a, "max_depth", 30))
+            let avoid: Vec<String> = a
+                .get("avoid")
+                .and_then(Value::as_array)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            ix.paths(
+                text(a, "to")?,
+                a.get("from").and_then(Value::as_str),
+                &avoid,
+                num(a, "max_paths", 10),
+                num(a, "max_depth", 30),
+            )
         }
         "atto_index_conditions" => ix.conditions(text(a, "at")?),
-        "atto_index_related" => ix.related(text(a, "target")?, a.get("direction").and_then(Value::as_str).unwrap_or("both"),
-            num(a, "max_depth", 12), num(a, "limit", 100)),
-        "atto_index_slice" => ix.slice(text(a, "at")?, a.get("direction").and_then(Value::as_str) != Some("forward"),
-            num(a, "max_depth", 12), num(a, "limit", 200)),
+        "atto_index_related" => ix.related(
+            text(a, "target")?,
+            a.get("direction").and_then(Value::as_str).unwrap_or("both"),
+            num(a, "max_depth", 12),
+            num(a, "limit", 100),
+        ),
+        "atto_index_slice" => ix.slice(
+            text(a, "at")?,
+            a.get("direction").and_then(Value::as_str) != Some("forward"),
+            num(a, "max_depth", 12),
+            num(a, "limit", 200),
+        ),
         "atto_index_effects" => ix.effects(text(a, "target")?, num(a, "depth", 8)),
         "atto_index_actors" => ix.actors(a.get("name").and_then(Value::as_str)),
-        "atto_index_impact" => ix.impact(text(a, "target")?, num(a, "depth", 4), num(a, "limit", 200)),
-        "atto_index_context" => ix.context(text(a, "target")?, a.get("task").and_then(Value::as_str).unwrap_or("general"),
-            num(a, "max_tokens", 6000)),
+        "atto_index_impact" => {
+            ix.impact(text(a, "target")?, num(a, "depth", 4), num(a, "limit", 200))
+        }
+        "atto_index_context" => ix.context(
+            text(a, "target")?,
+            a.get("task").and_then(Value::as_str).unwrap_or("general"),
+            num(a, "max_tokens", 6000),
+        ),
         "atto_index_coverage_manifest" => crate::coverage::manifest_report(store),
         "atto_index_coverage_maps" => {
-            let (after,limit)=coverage_args(a,false)?;
-            crate::coverage::maps(store,after.as_str().unwrap_or(""),limit)
+            let (after, limit) = coverage_args(a, false)?;
+            crate::coverage::maps(store, after.as_str().unwrap_or(""), limit)
         }
         "atto_index_coverage_gaps" => {
-            let (after,limit)=coverage_args(a,true)?;
-            crate::coverage::gaps(store,text(a,"map_id")?,after.as_i64().unwrap_or(-1),limit)
+            let (after, limit) = coverage_args(a, true)?;
+            crate::coverage::gaps(
+                store,
+                text(a, "map_id")?,
+                after.as_i64().unwrap_or(-1),
+                limit,
+            )
         }
         "atto_index_status" => {
             let mut v = ix.status()?;
-            if let Some(r) = root { v["freshness"] = crate::update::staleness(store, r)?; }
+            if let Some(r) = root {
+                v["freshness"] = crate::update::staleness(store, r)?;
+            }
             Ok(v)
         }
         "atto_index_query" => Err("arbitrary SQL is disabled in MCP; use typed index tools".into()),
@@ -124,16 +179,37 @@ fn call_tool_snapshot(store: &Store, root: Option<&std::path::Path>, name: &str,
     }
 }
 
-fn coverage_args(a:&Value,gaps:bool)->Result<(Value,u32)>{
-    let obj=a.as_object().ok_or("arguments must be object")?;
-    let allowed=if gaps {&["map_id","after","limit"][..]}else{&["after","limit"][..]};
-    if obj.keys().any(|k|!allowed.contains(&k.as_str())){return Err("unknown coverage argument".into());}
-    let limit=match obj.get("limit"){None=>30,Some(v)=>v.as_u64().filter(|n|(1..=100).contains(n)).ok_or("invalid coverage limit")? as u32};
-    let after=obj.get("after").cloned().unwrap_or(if gaps{json!(-1)}else{json!("")});
-    if (gaps&&!after.is_i64())||(!gaps&&!after.is_string()){return Err("invalid coverage cursor".into());}
-    Ok((after,limit))
+fn coverage_args(a: &Value, gaps: bool) -> Result<(Value, u32)> {
+    let obj = a.as_object().ok_or("arguments must be object")?;
+    let allowed = if gaps {
+        &["map_id", "after", "limit"][..]
+    } else {
+        &["after", "limit"][..]
+    };
+    if obj.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return Err("unknown coverage argument".into());
+    }
+    let limit = match obj.get("limit") {
+        None => 30,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=100).contains(n))
+            .ok_or("invalid coverage limit")? as u32,
+    };
+    let after = obj
+        .get("after")
+        .cloned()
+        .unwrap_or(if gaps { json!(-1) } else { json!("") });
+    if (gaps && !after.is_i64()) || (!gaps && !after.is_string()) {
+        return Err("invalid coverage cursor".into());
+    }
+    Ok((after, limit))
 }
-fn reply(out: &mut impl Write, id: &Value, result: std::result::Result<Value, (i64, String)>) -> std::io::Result<()> {
+fn reply(
+    out: &mut impl Write,
+    id: &Value,
+    result: std::result::Result<Value, (i64, String)>,
+) -> std::io::Result<()> {
     let msg = match result {
         Ok(r) => json!({"jsonrpc":"2.0","id":id,"result":r}),
         Err((code, m)) => json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":m}}),
@@ -145,37 +221,54 @@ fn reply(out: &mut impl Write, id: &Value, result: std::result::Result<Value, (i
 pub fn serve(opts: ServeOptions) -> Result<()> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
-    let mut input=stdin.lock();
+    let mut input = stdin.lock();
     loop {
-        let mut line=Vec::new();
+        let mut line = Vec::new();
         loop {
-            let buf=input.fill_buf().map_err(crate::err)?;
+            let buf = input.fill_buf().map_err(crate::err)?;
             if buf.is_empty() {
-                if line.is_empty(){return Ok(());}
+                if line.is_empty() {
+                    return Ok(());
+                }
                 return Err("unterminated MCP message".into());
             }
-            let end=buf.iter().position(|b|*b==b'\n');
-            let n=end.map_or(buf.len(),|i|i+1);
-            if line.len()+n>65536{return Err("MCP message exceeds 64 KiB".into());}
-            line.extend_from_slice(&buf[..n]);input.consume(n);
-            if end.is_some(){break;}
+            let end = buf.iter().position(|b| *b == b'\n');
+            let n = end.map_or(buf.len(), |i| i + 1);
+            if line.len() + n > 65536 {
+                return Err("MCP message exceeds 64 KiB".into());
+            }
+            line.extend_from_slice(&buf[..n]);
+            input.consume(n);
+            if end.is_some() {
+                break;
+            }
         }
-        let line=std::str::from_utf8(&line).map_err(crate::err)?;
-        if line.trim().is_empty() { continue; }
-        let req: Value = match serde_json::from_str(&line) {
+        let line = std::str::from_utf8(&line).map_err(crate::err)?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(line) {
             Ok(v) => v,
-            Err(e) => { reply(&mut stdout, &Value::Null, Err((-32700, format!("parse error: {e}")))).map_err(crate::err)?; continue; }
+            Err(e) => {
+                reply(
+                    &mut stdout,
+                    &Value::Null,
+                    Err((-32700, format!("parse error: {e}"))),
+                )
+                .map_err(crate::err)?;
+                continue;
+            }
         };
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
         if req.get("jsonrpc").and_then(Value::as_str)!=Some("2.0") || method.is_empty() {
             reply(&mut stdout,&id.unwrap_or(Value::Null),Err((-32600,"invalid request".into()))).map_err(crate::err)?;continue;
         }
-        let Some(id) = id else { continue }; // notification
-        if !id.is_string() && !id.is_number() { reply(&mut stdout,&Value::Null,Err((-32600,"invalid request ID".into()))).map_err(crate::err)?;continue; }
+        let Some(id) = id else { continue };
+        if !id.is_string() && !id.is_number() {reply(&mut stdout,&Value::Null,Err((-32600,"invalid request ID".into()))).map_err(crate::err)?;continue;}
         let result = match method {
             "initialize" => Ok(json!({
-                "protocolVersion": match req.pointer("/params/protocolVersion").and_then(Value::as_str) { Some("2025-03-26") => "2025-03-26", _ => "2025-06-18" },
+                "protocolVersion": match req.pointer("/params/protocolVersion").and_then(Value::as_str) {Some("2025-03-26")=>"2025-03-26",_=>"2025-06-18"},
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "atto-index", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": "Compiler-derived semantic index of an AttoLang workspace. Prefer these tools over grep for: who calls X, how can execution reach file:LINE, which variables are related to V (across functions/actors), what conditions guard a line, what a change impacts. Answers carry coverage gaps and certainty; absence of an edge in a 'partial' function is not evidence of absence."
@@ -183,25 +276,44 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tools()})),
             "tools/call" => {
-                let name = req.pointer("/params/name").and_then(Value::as_str).unwrap_or("").to_string();
-                let args = req.pointer("/params/arguments").cloned().unwrap_or(json!({}));
+                let name = req
+                    .pointer("/params/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let args = req
+                    .pointer("/params/arguments")
+                    .cloned()
+                    .unwrap_or(json!({}));
                 let r = (|| -> Result<Value> {
                     if opts.auto_refresh {
                         if let Some(root) = &opts.root {
                             let mut w = Store::open(&opts.db)?;
-                            crate::update::update(&mut w, &crate::update::UpdateOptions {
-                                root: root.clone(), attoc: opts.attoc.clone(), jobs: 4, force: false, compiler_git_sha: None })?;
+                            crate::update::update(
+                                &mut w,
+                                &crate::update::UpdateOptions {
+                                    root: root.clone(),
+                                    attoc: opts.attoc.clone(),
+                                    jobs: 4,
+                                    force: false,
+                                    compiler_git_sha: None,
+                                },
+                            )?;
                         }
                     }
                     let store = Store::open_readonly(&opts.db)?;
                     for (alias, path) in &opts.attach {
-                        store.attach_readonly(alias,path)?;
+                        store.attach_readonly(alias, path)?;
                     }
                     call_tool(&store, opts.root.as_deref(), &name, &args)
                 })();
                 Ok(match r {
-                    Ok(v) if v.to_string().len()<=262144 => json!({"content":[{"type":"text","text": v.to_string()}], "structuredContent": v, "isError": false}),
-                    Ok(_) => json!({"content":[{"type":"text","text":"response exceeds 256 KiB; reduce query budget"}],"isError":true}),
+                    Ok(v) if v.to_string().len() <= 262144 => {
+                        json!({"content":[{"type":"text","text": v.to_string()}], "structuredContent": v, "isError": false})
+                    }
+                    Ok(_) => {
+                        json!({"content":[{"type":"text","text":"response exceeds 256 KiB; reduce query budget"}],"isError":true})
+                    }
                     Err(e) => json!({"content":[{"type":"text","text": e}], "isError": true}),
                 })
             }
@@ -209,5 +321,4 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         };
         reply(&mut stdout, &id, result).map_err(crate::err)?;
     }
-    Ok(())
 }

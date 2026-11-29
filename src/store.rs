@@ -14,6 +14,9 @@ use crate::{err, Result};
 
 pub const SCHEMA_VERSION: i64 = 1;
 
+/// (path, sha256, size, mtime_ns, compiler_version)
+pub type UnitRow = (String, String, i64, i64, String);
+
 const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS units (
@@ -75,6 +78,14 @@ CREATE TABLE IF NOT EXISTS sites (
   unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
   fn TEXT NOT NULL, line INTEGER NOT NULL, col INTEGER NOT NULL, guard TEXT
 );
+-- Explicit compiler-issued site identity; legacy positional sites remain
+-- queryable but cannot be joined to runtime evidence by a guessed key.
+CREATE TABLE IF NOT EXISTS site_keys (
+  unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+  key TEXT NOT NULL PRIMARY KEY, fn TEXT NOT NULL,
+  line INTEGER NOT NULL, col INTEGER NOT NULL, guard TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_site_keys_unit ON site_keys(unit_id);
 CREATE INDEX IF NOT EXISTS ix_functions_unit ON functions(unit_id);
 CREATE INDEX IF NOT EXISTS ix_functions_qname ON functions(qname);
 CREATE INDEX IF NOT EXISTS ix_bindings_unit ON bindings(unit_id);
@@ -103,11 +114,15 @@ pub struct Store {
 impl Store {
     pub fn open(path: &std::path::Path) -> Result<Store> {
         if let Some(dir) = path.parent() {
-            if !dir.as_os_str().is_empty() { std::fs::create_dir_all(dir).map_err(err)?; }
+            if !dir.as_os_str().is_empty() {
+                std::fs::create_dir_all(dir).map_err(err)?;
+            }
         }
         let conn = Connection::open(path).map_err(err)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")
-            .map_err(err)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;",
+        )
+        .map_err(err)?;
         let s = Store { conn };
         s.migrate()?;
         Ok(s)
@@ -116,33 +131,58 @@ impl Store {
     /// Read-only handle for query servers (`PRAGMA query_only`).
     pub fn open_readonly(path: &std::path::Path) -> Result<Store> {
         if !path.exists() {
-            return Err(format!("{}: no index (run `atto-index update <root>` first)", path.display()));
+            return Err(format!(
+                "{}: no index (run `atto-index update <root>` first)",
+                path.display()
+            ));
         }
-        let conn = Connection::open_with_flags(path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX | rusqlite::OpenFlags::SQLITE_OPEN_URI)
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .map_err(err)?;
+        conn.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")
             .map_err(err)?;
-        conn.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;").map_err(err)?;
         Ok(Store { conn })
     }
 
     /// Attach an operator-selected existing file. Bind both filename and alias;
     /// restrict alias names and percent-encode URI components to force mode=ro.
-    pub fn attach_readonly(&self,alias:&str,path:&std::path::Path)->Result<()> {
-        if alias.is_empty() || alias.len()>32 || !alias.bytes().next().is_some_and(|b|b.is_ascii_alphabetic())
-            || !alias.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')
-            || ["main","temp"].iter().any(|n|alias.eq_ignore_ascii_case(n)) {
+    pub fn attach_readonly(&self, alias: &str, path: &std::path::Path) -> Result<()> {
+        if alias.is_empty()
+            || alias.len() > 32
+            || !alias
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic())
+            || !alias
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || ["main", "temp"]
+                .iter()
+                .any(|n| alias.eq_ignore_ascii_case(n))
+        {
             return Err("invalid attachment alias".into());
         }
-        let path=path.canonicalize().map_err(err)?;
-        if !path.is_file(){return Err("attachment must be an existing regular file".into());}
-        let path=path.to_str().ok_or("attachment path must be UTF-8")?;
-        let mut uri=String::from("file:");
-        for b in path.bytes(){
-            if b.is_ascii_alphanumeric() || b"/-_.~:".contains(&b){uri.push(b as char);}
-            else{uri.push_str(&format!("%{b:02X}"));}
+        let path = path.canonicalize().map_err(err)?;
+        if !path.is_file() {
+            return Err("attachment must be an existing regular file".into());
+        }
+        let path = path.to_str().ok_or("attachment path must be UTF-8")?;
+        let mut uri = String::from("file:");
+        for b in path.bytes() {
+            if b.is_ascii_alphanumeric() || b"/-_.~:".contains(&b) {
+                uri.push(b as char);
+            } else {
+                uri.push_str(&format!("%{b:02X}"));
+            }
         }
         uri.push_str("?mode=ro");
-        self.conn.execute("ATTACH DATABASE ?1 AS ?2",params![uri,alias]).map_err(err)?;
+        self.conn
+            .execute("ATTACH DATABASE ?1 AS ?2", params![uri, alias])
+            .map_err(err)?;
         Ok(())
     }
 
@@ -156,9 +196,15 @@ impl Store {
 
     fn migrate(&self) -> Result<()> {
         self.conn.execute_batch(DDL).map_err(err)?;
-        let v: Option<String> = self.conn
-            .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
-            .optional().map_err(err)?;
+        let v: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
         match v {
             None => {
                 self.conn.execute("INSERT INTO meta(key,value) VALUES('schema_version',?1),('generation','0')",
@@ -171,7 +217,11 @@ impl Store {
     }
 
     pub fn generation(&self) -> Result<i64> {
-        let g: String = self.conn.query_row("SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0))
+        let g: String = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key='generation'", [], |r| {
+                r.get(0)
+            })
             .map_err(err)?;
         g.parse().map_err(err)
     }
@@ -179,22 +229,40 @@ impl Store {
     pub(crate) fn bump_generation(tx: &rusqlite::Transaction<'_>) -> Result<i64> {
         tx.execute("UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key='generation'", [])
             .map_err(err)?;
-        let g: String = tx.query_row("SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)).map_err(err)?;
+        let g: String = tx
+            .query_row("SELECT value FROM meta WHERE key='generation'", [], |r| {
+                r.get(0)
+            })
+            .map_err(err)?;
         g.parse().map_err(err)
     }
 
     /// (path, sha256, size, mtime_ns, compiler_version) for every unit.
-    pub fn unit_inventory(&self) -> Result<Vec<(String, String, i64, i64, String)>> {
-        let mut st = self.conn.prepare("SELECT path, sha256, size, mtime_ns, compiler_version FROM units").map_err(err)?;
-        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(err)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)
+    pub fn unit_inventory(&self) -> Result<Vec<UnitRow>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT path, sha256, size, mtime_ns, compiler_version FROM units")
+            .map_err(err)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .map_err(err)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)
     }
 
     pub fn remove_units(&mut self, paths: &[String]) -> Result<usize> {
-        if paths.is_empty() { return Ok(0); }
+        if paths.is_empty() {
+            return Ok(0);
+        }
         let tx = self.conn.transaction().map_err(err)?;
         let mut n = 0;
-        for p in paths { n += tx.execute("DELETE FROM units WHERE path=?1", params![p]).map_err(err)?; }
+        for p in paths {
+            n += tx
+                .execute("DELETE FROM units WHERE path=?1", params![p])
+                .map_err(err)?;
+        }
         Store::bump_generation(&tx)?;
         tx.commit().map_err(err)?;
         Ok(n)
@@ -202,7 +270,11 @@ impl Store {
 
     /// Refresh stat metadata for a unit whose content hash is unchanged.
     pub fn touch_unit(&self, path: &str, size: i64, mtime_ns: i64) -> Result<()> {
-        self.conn.execute("UPDATE units SET size=?2, mtime_ns=?3 WHERE path=?1", params![path, size, mtime_ns])
+        self.conn
+            .execute(
+                "UPDATE units SET size=?2, mtime_ns=?3 WHERE path=?1",
+                params![path, size, mtime_ns],
+            )
             .map_err(err)?;
         Ok(())
     }

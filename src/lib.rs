@@ -19,4 +19,6 @@ pub mod update;
 
 pub type Result<T> = std::result::Result<T, String>;
 
-pub(crate) fn err<E: std::fmt::Display>(e: E) -> String { e.to_string() }
+pub(crate) fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
