@@ -53,6 +53,8 @@ pub struct Affected {
     pub truncated: bool,
 }
 pub struct Index { db: Connection }
+mod slice;
+pub use slice::{Direction, GraphSlice};
 
 fn nonempty(s: &str) -> Result<()> {
     if s.trim().is_empty() || s.contains('\0') { return Err(invalid("empty or invalid identifier")); }
