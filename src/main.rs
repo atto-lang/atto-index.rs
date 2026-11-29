@@ -11,7 +11,7 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
-  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
+  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
   atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto
@@ -97,7 +97,7 @@ impl Args {
 // Reserved local subcommands never fall through to Git/attoc execution.
 fn local_pr_mode(raw: &[String]) -> bool {
     raw.first().map(String::as_str) == Some("pr")
-        && matches!(raw.get(1).map(String::as_str), Some("snapshot" | "delta" | "candidate"))
+        && matches!(raw.get(1).map(String::as_str), Some("snapshot" | "delta" | "candidate" | "affected-sites"))
 }
 
 // Validate the execution-capable lane before any Git or compiler call.
@@ -171,6 +171,17 @@ fn run() -> Result<Value, String> {
                     attoc:PathBuf::from(get("--attoc")?),cache:PathBuf::from(get("--cache")?),
                     runtime:None,impact_depth:3
                 })
+            }
+            Some("affected-sites") if raw.len()==5 => {
+                use std::io::Read;
+                let mut bytes=Vec::new();
+                std::fs::File::open(&raw[4]).map_err(|e|e.to_string())?
+                    .take(8*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+                if bytes.len()>8*1024*1024{return Err("request too large".into());}
+                let request:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
+                let store=Store::open_readonly(std::path::Path::new(&raw[2]))?;
+                store.attach_readonly("runtime",std::path::Path::new(&raw[3]))?;
+                atto_index::coverage::pr_affected_sites(&store,&request)
             }
             Some("snapshot") if raw.len()==3 => {
                 atto_index::coverage::pr_snapshot(&Store::open_readonly(std::path::Path::new(&raw[2]))?)
@@ -433,6 +444,10 @@ fn run() -> Result<Value, String> {
                 ),
                 "coverage-manifest" => ("atto_index_coverage_manifest", json!({})),
                 "coverage-maps" => ("atto_index_coverage_maps", json!({})),
+                "coverage-links" => (
+                    "atto_index_coverage_links",
+                    json!({"map_id":need(1,"MAP_ID")?,"after":p(2).map(|v|v.parse::<i64>()).transpose().map_err(|e|e.to_string())?.unwrap_or(-1)}),
+                ),
                 "coverage-gaps" => (
                     "atto_index_coverage_gaps",
                     json!({"map_id":need(1,"MAP_ID")?,"after":p(2).map(|v|v.parse::<i64>()).transpose().map_err(|e|e.to_string())?.unwrap_or(-1)}),
