@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
+from bounded_process import run_bounded
 import tempfile
 from triad_admission import strict_json, canonical_rows, require_fields, require_report
 from pair_inventory import pair_inventory
@@ -30,12 +30,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 def run(args, root):
-    result=subprocess.run(args,cwd=root,capture_output=True,timeout=60)
-    if result.returncode != 0:
-        raise RuntimeError(f"{args[0]} failed: {result.returncode}: {result.stderr[-4096:]!r}")
-    if len(result.stdout)>16*1024*1024:
-        raise RuntimeError("stdout exceeds fixture profile budget")
-    return result.stdout
+    return run_bounded(args, root)
 
 def projection(facts, source, key, producer):
     rows=[strict_json(line) for line in facts.splitlines() if line.strip()]
