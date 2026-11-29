@@ -66,3 +66,39 @@ material model, not a proof of SHA-256 injectivity or JS refinement.
 The .NET producer #452 has been merged independently, but no fresh
 actual producer-to-fingerprint execution was available locally. Other
 compiler CFG producers and exact-head native qualification remain pending.
+
+## Transitive implementation projections (SCC condensation)
+
+The optional host-only CLI mode is:
+
+    node formal/scalar_cfg_fingerprint_cli.mjs --transitive CFG.json SOURCE.atto LOGICAL_UNIT PRODUCER RECEIPT_SHA256 SOURCE_SHA256
+
+The API transitiveScalarCfg revalidates the raw CFG and exact pins through
+fingerprintScalarCfg before computing any graph evidence. At most 65 functions
+are admitted. Per-root iterative BFS computes reachability; mutual reachability
+partitions strongly connected components (SCCs). In canonical function order,
+hash each component callee-first using JSON.stringify of
+["atto-scalar-cfg-scc-v1", unit, sorted [member, local_digest] pairs,
+ordered internal [caller,callee] edges, ordered external
+[caller,callee,callee_component_digest] edges]. Each function's transitive
+projection hashes ["atto-scalar-cfg-transitive-function-v1",unit,name,
+component_digest]. The module projection hashes
+["atto-scalar-cfg-transitive-module-v1",unit,sorted [name,transitive_digest]
+pairs]. Recursive SCCs are grouped; no recursive hash fixed point or
+unbounded graph recursion. Function identities are retained even inside one SCC.
+All dependency evidence is restricted to the admitted supplied module.
+
+Exact local Node 22 evidence: helper df7c21a51972028774e8ea9f5e61fb5dbde8ae59,
+oracle 0390343dca2cbfecdc3e5df332dc1953bc5e2086. All 512 directed
+three-function graphs, 4608 SCC membership comparisons, 512 declaration
+order checks, 4608 literal mutation/caller comparisons and 13824
+single-edge-toggle/caller comparisons passed against independent
+Floyd-Warshall reachability. Existing fingerprint/graph tests reran unchanged.
+CLI helper 3418c99cb23771dc5f6c3701332fadea4be5ab65 and test
+b406251b922a1a6a2b95158cd92c28940c38e391: 2 positive, 12 negative
+actual child-process tests. Z3 model 14774fb05f2a723b57c2aebeaf6afd154d19797f
+executed with libz3: UNSAT UNSAT UNSAT UNSAT SAT SAT, covering bounded
+SCC equivalence, reachability, condensation cycles and edge mutation.
+The finite graph evidence does not prove SHA-256 injectivity, the general
+JS implementation, compiler lowering, semantic equivalence, or completeness.
+No cache reuse, test exclusion, native/AOT qualification, or merge is authorized.
