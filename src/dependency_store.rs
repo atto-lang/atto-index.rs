@@ -40,6 +40,32 @@ fn fact_digest(db:&Connection)->Result<String>{
 pub fn capture_fact_digest(store:&Store)->Result<String>{
     store.read_snapshot(|s|fact_digest(&s.conn))
 }
+/// Canonical declared static manifest material and receipt pins captured
+/// together from one trusted local index read snapshot. Not attestation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteSnapshotPins {
+    pub manifest_bytes: Vec<u8>,
+    pub manifest_sha256: String,
+    pub facts_sha256: String,
+    pub config_sha256: String,
+}
+
+pub fn capture_site_snapshot(store: &Store) -> Result<SiteSnapshotPins> {
+    store.with_query_budget(|| store.read_snapshot(|s| {
+        let manifest_bytes = crate::coverage::manifest_bytes(&s.conn)?;
+        if manifest_bytes.len() > 16 * 1024 * 1024 {
+            return Err("site manifest byte budget exceeded".into());
+        }
+        let manifest_sha256 = crate::update::hex_sha256(&manifest_bytes);
+        Ok(SiteSnapshotPins {
+            manifest_bytes,
+            manifest_sha256,
+            facts_sha256: fact_digest(&s.conn)?,
+            config_sha256: config(&s.conn)?,
+        })
+    }))
+}
+
 /// Read a compiler-issued site key against the same pinned fact snapshot.
 /// This is declared membership in a trusted local index, not producer
 /// authentication, source equivalence or proof of guest execution.
