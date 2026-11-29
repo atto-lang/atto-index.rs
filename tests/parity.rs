@@ -338,3 +338,33 @@ fn portable_declaration_identifiers_do_not_alias_reserved_key_delimiters() {
         assert!(compare_declarations(source.as_bytes(), &mutate(&l), &mutate(&r)).is_err(), "{name:?}");
     }
 }
+
+#[test]
+fn equal_scalar_streams_with_invalid_call_or_flow_endpoints_are_diagnostic_only() {
+    use atto_index::parity::compare_source_bound;
+    use serde_json::{json,Value};
+    let source = read("pay.atto");
+    let left = read("pay.rs.jsonl");
+    let right = read("pay.java.jsonl");
+    for mutation in 0..8 {
+        let mutate = |text: &str| {
+            let mut rows: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            match mutation {
+                0 => rows.iter_mut().find(|v| v["kind"]=="call").unwrap()["callee"] = json!("absent/1"),
+                1 => rows.iter_mut().find(|v| v["kind"]=="call").unwrap()["args"] = json!([]),
+                2 => rows.iter_mut().find(|v| v["kind"]=="call").unwrap()["certainty"] = json!("UNKNOWN"),
+                3 => rows.iter_mut().find(|v| v["kind"]=="flow" && v["rel"]=="RETURNED_FROM").unwrap()["src"] = json!("absent/1#return"),
+                4 => rows.iter_mut().find(|v| v["kind"]=="flow" && v["rel"]=="PASSED_AS").unwrap()["dst"] = json!("calculate_tax/1#param99"),
+                5 => rows.iter_mut().find(|v| v["kind"]=="flow" && v["rel"]=="PASSED_AS").unwrap()["rel"] = json!("PASSED_DERIVED"),
+                6 => rows.iter_mut().find(|v| v["kind"]=="flow" && v["rel"]=="COPIED_FROM").unwrap()["src"] = json!("main/0#b@0"),
+                7 => rows.iter_mut().find(|v| v["kind"]=="call").unwrap()["args"][0]["reads"] = json!([]),
+                _ => unreachable!(),
+            }
+            rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")
+        };
+        let report = compare_source_bound(&mutate(&left), &mutate(&right), source.as_bytes()).unwrap();
+        assert_eq!(report["equal"], true, "{mutation}");
+        assert_eq!(report["parity_candidate"], false, "{mutation}");
+        assert_eq!(report["source_bound_profile_match"], false, "{mutation}");
+    }
+}
