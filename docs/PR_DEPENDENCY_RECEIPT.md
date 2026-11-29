@@ -32,3 +32,44 @@ Reference model: 1,024 mutations of synthetic SQLite receipt states and 3 WAL
 snapshot checks in both normal and optimized Python. Exact executed blob
 8ef88202a1137b357bbaa9d52b1f7138de2c108a. Native regression tests are authored;
 native compiler build and execution remain pending.
+
+## Compiler-issued direct-call evidence (not a complete manifest)
+
+Rust producer PR #903, stacked on its closed-unit admission PR #896,
+adds an opt-in check-only mode:
+
+    attoc --check SOURCE.atto --index NEW_BUNDLE.json --index-unit src/main.atto --index-dependency-evidence
+
+The output is one JSON object, schema atto-index-dependency-evidence-v1,
+with exact facts_jsonl bytes, facts_sha256, source_sha256, logical unit,
+sorted unique declaration IDs and sorted unique [owner,target] direct calls.
+The producer derives edges from checker-resolved local function indexes,
+not source text. It refuses unsupported scalar profiles, partial or rejected
+records, unresolved calls, nonlocal targets and ambiguous declarations.
+Existing destinations are not overwritten. A failed file write can leave a
+partial file; the consumer checks the whole-bundle digest and strict framing.
+
+Independently verify with a trusted build receipt supplying the bundle digest:
+
+    python3 tools/dependency_evidence.py --bundle NEW_BUNDLE.json --source SOURCE.atto --bundle-sha256 PINNED_SHA256 --unit src/main.atto --compiler atto-source.rs --version VERSION
+
+The validator checks the declared producer/version, exact source bytes,
+embedded fact hash and exact graph projection of the admitted recorded rows.
+It rejects duplicate JSON keys, nonfinite or fractional numbers, malformed
+UTF-8, duplicate declarations, unknown endpoints, nonexact calls, and graph
+omissions/additions. It is not the full native facts parser, nor an executable
+or configuration attestation. No dependency dimension fingerprints are
+invented, and manifest_eligible, dependency_complete, can_skip_tests and
+merge_eligible remain false. A full compiler-issued three-dimension manifest
+is still needed for combined publication. Other backends may implement this
+wire format only when their declared graph actually satisfies the profile.
+
+Local reference evidence: all 512 directed three-node graphs (including
+self-edges), 511 single-edge omission mutations, 1,024 identity/profile
+mutation subsets, and bad-pin/duplicate/number checks passed in both Python
+modes. Exact blobs a32bb28c87e51602158a45c216205d2542c6fd5f and
+300336b21e758c96206f136630672ab1f42230d4. Actual libz3 execution of
+formal/dependency_lower_bound.smt2 (007840e1fc0cff8b0f734ba3659994e9831055af):
+UNSAT UNSAT SAT SAT. The SAT counterexample shows why exact declared
+projection is not actual dependency completeness. Native producer tests
+authored, not executed.
