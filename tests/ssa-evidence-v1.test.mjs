@@ -144,3 +144,36 @@ try{compareSsaEvidence(JSON.stringify(call),JSON.stringify(changed),unit,digest)
 if(!refused)throw Error('source mismatch admitted');
 comparisons++;
 console.log(JSON.stringify({comparisons}));
+
+
+// Edge-argument transposition reference tests for the verified .NET CFG
+// producer. These fixtures are NOT receipts from an executed .NET binary.
+let edgeCases=0,edgeAccepted=0;
+const typed=['int','bool'];
+for(const t0 of typed)for(const t1 of typed)
+for(const p0 of [0,1])for(const p1 of [0,1])
+for(const q0 of [0,1])for(const q1 of [0,1])
+for(const reverse of [false,true]){
+  const left=[p0,p1],right=[q0,q1];
+  const paramTypes=[t0,t1];
+  const edges=reverse?[[2,right],[1,left]]:[[1,left],[2,right]];
+  const phis=paramTypes.map((t,i)=>phi('join'+i,t,...edges.map(([from,slots])=>({from,id:'p'+slots[i]}))));
+  const d=doc([fn('main/3',[param('p0',t0),param('p1',t1),param('choose','bool')],t0,[
+    b(branch('choose',1,2)),b(jump(3)),b(jump(3)),b(ret('join0'),[],phis)
+  ])]);
+  const oracle=left.every((s,i)=>paramTypes[s]===paramTypes[i])&&right.every((s,i)=>paramTypes[s]===paramTypes[i]);
+  expect(JSON.stringify(d),oracle);
+  edgeCases++;edgeAccepted+=Number(oracle);
+}
+let arithmeticCases=0;
+for(const checked of ['checked_add','checked_sub','checked_mul']){
+  const ordinary=checked.slice(8);
+  const d=doc([fn('main/2',[param('a','int'),param('b','int')],'int',[b(ret('r'),[op('r','int',checked,'a','b')])])]);
+  expect(JSON.stringify(d),true);
+  const other=clone(d);other.compiler='atto-source.net';other.functions[0].blocks[0].ops[0].op=ordinary;
+  compareFixture(d,other,false);
+  mutate(d,f=>f[0].blocks[0].ops[0].type='bool');
+  mutate(d,f=>f[0].blocks[0].ops[0].args=['a']);
+  arithmeticCases+=4;
+}
+console.log(JSON.stringify({edgeCases,edgeAccepted,edgeRejected:edgeCases-edgeAccepted,arithmeticCases}));
