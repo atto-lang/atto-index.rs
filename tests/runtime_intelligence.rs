@@ -56,6 +56,20 @@ fn diagnostic_cohort_and_site_receipts() {
     assert!(receipts.iter().any(|r|r["run_id"]=="f1" && r["passed"]==false && r["hit_count"]==1));
     assert!(receipts.iter().any(|r|r["run_id"]=="p1" && r["has_eligible_assertion"]==true));
     assert!(receipts.iter().any(|r|r["run_id"]=="f2" && r["hit_count"].is_null()));
+    let diff=coverage::compare_runs(&store,&map,"f1","p2",-1,2).unwrap();
+    assert_eq!(diff["changes"][0]["change"],"left_only_hit");
+    assert_eq!(diff["changes"][1]["change"],"left_only_hit");
+    assert_eq!(diff["truncated"],true);
+    assert_eq!(diff["next_after"],1);
+    let next=coverage::compare_runs(&store,&map,"f1","p2",1,2).unwrap();
+    assert_eq!(next["changes"][0]["change"],"right_only_hit");
+    assert_eq!(next["truncated"],false);
+    assert!(coverage::compare_runs(&store,&map,"f1","sat",-1,30).is_err());
+    assert!(coverage::compare_runs(&store,&map,"f1","partial",-1,30).is_err());
+    assert!(coverage::compare_runs(&store,&map,"f1","lost",-1,30).is_err());
+    assert!(coverage::compare_runs(&store,&map,"f1","f1",-1,30).is_err());
+    assert_eq!(atto_index::mcp::call_tool(&store,None,"atto_index_compare_runs",
+        &json!({"map_id":map,"left_run":"f1","right_run":"p2","limit":2})).unwrap(),diff);
     assert!(coverage::fault_localization(&store,&"b".repeat(64),30).is_err());
     assert!(coverage::site_test_evidence(&store,&map,"unknown","",30).is_err());
     assert!(store.conn.is_autocommit());

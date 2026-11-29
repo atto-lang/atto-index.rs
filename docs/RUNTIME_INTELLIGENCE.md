@@ -8,3 +8,7 @@ Two new typed read-only MCP tools, CLI commands and AQL calls:
 Both use one read transaction (independent database snapshots), no SQL text from callers, no changes to coverage qualification or guest code. These are not dynamic slices or proof certificates. AQL: `call atto_index_fault_localization` followed by `map_id = "<digest>"`, optional `limit = 30`; analogous `atto_index_site_test_evidence` with `semantic_id` and optional `after`.
 
 Next: explicit test-session inventory, build-matched run comparisons, evidence-enriched static slices and token-budgeted failure context. Counters never establish order or causality.
+
+## Compare selected runs
+
+`compare-runs MAP_ID LEFT_RUN RIGHT_RUN [AFTER]`, or `call atto_index_compare_runs` with map_id, left_run, right_run, optional after and limit. Both receipts must belong to the same exact map, complete, loss-free and unsaturated; selected run IDs are explicit even if the test IDs repeat. Report left-only hits, right-only hits and count changes, with exact static mapping labels and ordinal pagination. No claim of first divergence, actual order or causality. SQL diagnostic ranking was independently executed over 4,096 synthetic cohort inventories and 104,976 exact rational score comparisons; those checks are not Rust integration execution.

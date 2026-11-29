@@ -555,3 +555,68 @@ pub fn site_test_evidence(store: &Store, map: &str, site: &str, after: &str, lim
             "can_skip_tests":false}))
     })
 }
+
+/// Compare exact same-map complete loss-free runs without pretending hit
+/// counters are a trace. Count changes are diagnostic, not a temporal order.
+pub fn compare_runs(store:&Store,map:&str,left:&str,right:&str,after:i64,limit:u32)->Result<Value>{
+    if !hex64(map) || left==right || after< -1 || !(1..=100).contains(&limit)
+        || [left,right].iter().any(|s|s.is_empty()||s.len()>512||s.chars().any(char::is_control)){
+        return Err("invalid run comparison arguments".into());
+    }
+    crate::query_budget::run(&store.conn,5000,std::time::Duration::from_secs(3),||{
+        let tx=store.conn.unchecked_transaction().map_err(err)?;
+        check_runtime(&tx)?;
+        let digest=manifest(&tx)?;
+        let binding:Option<String>=tx.query_row(
+            "SELECT static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
+            [map],|r|r.get(0)).map_err(err)?;
+        if binding.as_deref()!=Some(digest.as_str()){return Err("missing or stale static manifest binding".into());}
+        let mut runs=Vec::new();
+        for id in [left,right] {
+            let (test,complete,passed,lost,saturated):(String,bool,bool,String,bool)=tx.query_row(
+                "SELECT r.test_id,r.complete,r.passed,r.lost_events,
+                 EXISTS(SELECT 1 FROM runtime.cov_hits h WHERE h.map_id=r.map_id AND h.run_id=r.run_id AND h.count>=4294967295)
+                 FROM runtime.cov_runs r WHERE r.map_id=?1 AND r.run_id=?2",
+                params![map,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(err)?;
+            if !complete||lost!="0"||saturated||test.len()>512||test.chars().any(char::is_control){
+                return Err("run comparison requires complete loss-free unsaturated receipts".into());
+            }
+            runs.push(json!({"run_id":id,"test_id":test,"passed":passed}));
+        }
+        let mut rows={
+            let mut q=tx.prepare(include_str!("run_difference.sql")).map_err(err)?;
+            let values=q.query_map(params![map,left,right,after,limit+1],|r|Ok((
+                r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
+                r.get::<_,String>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?,
+                r.get::<_,Option<i64>>(6)?,r.get::<_,Option<i64>>(7)?
+            ))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+            values
+        };
+        let truncated=rows.len()>limit as usize;
+        rows.truncate(limit as usize);
+        let next=rows.last().map(|r|r.0);
+        let mut changes=Vec::new();
+        for (ordinal,id,kind,file,line,col,l,r) in rows {
+            if id.len()>1024||kind.len()>128||file.len()>1024{return Err("oversized site metadata".into());}
+            let change=match(l,r){
+                (Some(_),None)=>"left_only_hit",
+                (None,Some(_))=>"right_only_hit",
+                (Some(_),Some(_))=>"different_count",
+                _=>return Err("invalid run difference".into()),
+            };
+            let mut q=tx.prepare(include_str!("coverage_site_candidates.sql")).map_err(err)?;
+            let candidates=q.query_map(params![&id,&file,line,col,&kind],|r|
+                Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?})))
+                .map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+            let mapping=match candidates.len(){0=>"unmapped",1=>"matched",_=>"ambiguous"};
+            changes.push(json!({"ordinal":ordinal,"semantic_id":id,"kind":kind,"file":file,"line":line,
+                "column":col,"left_count":l,"right_count":r,"change":change,"mapping":mapping,
+                "static_candidates":candidates,"evidence":"OBSERVED"}));
+        }
+        tx.commit().map_err(err)?;
+        Ok(json!({"map_id":map,"static_manifest_sha256":digest,"left":runs[0],"right":runs[1],
+            "changes":changes,"truncated":truncated,"next_after":next,
+            "scope":"same-map counter differences only; no temporal order, causal explanation, reachability or qualification",
+            "can_skip_tests":false}))
+    })
+}
