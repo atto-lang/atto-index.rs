@@ -45,3 +45,37 @@ unresolved and submitted resolution cases, duplicate/nonfinite JSON. Tested
 blobs 6fca1883464ab89337be1b07aec97729f8dbfce8 and
 93de972af3e8a4de6d58f514af77c8578b3a1c67. Native Rust receipt regression
 authored, not executed; full native integration with #29 remains pending.
+
+## Persistent candidate static index
+
+Add `--candidate-db NEW_FILE` to pinned analysis. The operator-selected
+destination parent must already exist and be trusted, with no hostile
+concurrent mutation. The filename and canonical path must be UTF-8. An
+existing destination or SQLite journal/WAL/SHM sidecar is refused. The
+candidate database is built in a fresh same-filesystem staging directory
+(mode 0700 on Unix; database mode 0600). The same native fact ingestion
+and snapshot code is used; source bytes are stored for snippets. After
+switching to DELETE journal mode, integrity checking, closing, and
+read-only reopening to compare the receipt, the sealed database is
+synchronized and hard-linked into the absent destination only after
+analysis succeeds. A competing destination entry cannot be overwritten.
+Rejected, unresolved or empty candidates cannot publish. The successful
+report carries candidate.static_database and candidate.static_receipt.
+Default no-output preview remains unchanged.
+
+This is process-level no-clobber publication, not power-loss durability,
+a hostile-directory sandbox, or transactionally coupled report delivery.
+A crash after linking but before stdout can leave a valid DB without the
+report; reanalyze into a new path and recheck identity. Requires hard-link
+support; a failure does not fall back to overwriting. Linked dependency
+manifests (#31/#34/#36) need separate integration after branch reconciliation;
+no completeness or execution claims.
+
+Executed local reference: 128 real SQLite/filesystem gate states, exactly
+one publication and two no-clobber checks, in both normal and optimized
+Python. Model blob 1d3074c6c25c1086f2a8117c3eb94a6be1057668. Z3 solved
+formal/candidate_publication.smt2 (blob ad8ce01c4e20c558088135850a3ee769fc578015):
+four UNSAT counterexample queries and two SAT nonvacuity witnesses under
+the atomic hard-link assumptions. These are abstract/synthetic reference
+checks, not verification of native Rust implementation. Native regressions
+authored; compiler unavailable locally.
