@@ -132,7 +132,7 @@ pub(crate) fn attoc_version(
     std::fs::write(&probe, "fnc main(): int {\n  return 0;\n}\n").map_err(err)?;
     let out = scratch.join("probe.jsonl");
     let mut cmd = Command::new(attoc);
-    cmd.arg("--check").arg(&probe).arg("--index").arg(&out);
+    cmd.arg("--check").arg(&probe).arg("--index").arg(&out).arg("--index-unit").arg("probe.atto");
     if let Some(sha) = git_sha {
         cmd.arg("--compiler-git-sha").arg(sha);
     }

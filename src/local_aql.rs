@@ -59,6 +59,8 @@ pub fn validate(p:&Plan,required:&[(&str,&str)],optional:&[(&str,&str)])->Result
             "string"=>v.as_str().is_some_and(|s|!s.is_empty()&&s.len()<=512&&!s.chars().any(char::is_control)),
             "cursor"=>v.as_str().is_some_and(|s|s.len()<=512&&!s.chars().any(char::is_control)),
             "integer"=>v.as_i64().is_some_and(|n|n>=-1),
+            "depth"=>v.as_u64().is_some_and(|n|(1..=8).contains(&n)),
+            "digest"=>v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))),
             "limit"=>v.as_u64().is_some_and(|n|(1..=100).contains(&n)),
             _=>false,
         };
