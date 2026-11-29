@@ -93,3 +93,114 @@ pub fn compare(left: &str, right: &str) -> Result<Value> {
         "scope": "position-free facts; spans, condition text and producer identity are not compared",
     }))
 }
+
+#[derive(Debug, PartialEq, Eq)]
+struct Declaration {
+    qname: String,
+    ret: String,
+    parameters: BTreeMap<u64, (String, String)>,
+    arity: u64,
+}
+
+fn required_string<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
+    v.get(field).and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("missing declaration field {field}"))
+}
+
+fn declarations(unit: &crate::facts::Unit) -> Result<BTreeMap<String, Declaration>> {
+    if unit.outcome != "accepted" {
+        return Err("declaration parity requires accepted units".into());
+    }
+    let mut out = BTreeMap::new();
+    for record in &unit.records {
+        if record["kind"] != "function" {
+            continue;
+        }
+        let id = required_string(record, "id")?;
+        let qname = required_string(record, "qname")?;
+        let arity = record["arity"].as_u64().filter(|n| *n <= 1024)
+            .ok_or("invalid declaration arity")?;
+        let ret = required_string(record, "ret")?;
+        if record["owner"] != "top" || record["suspends"] != false
+            || !matches!(ret, "int" | "bool" | "void")
+            || id != format!("{qname}/{arity}")
+            || qname.contains("::") || qname.contains('#') || qname.contains('/')
+            || !record.get("rejected").is_some_and(Value::is_null)
+        {
+            return Err(format!("unsupported declaration {id}"));
+        }
+        if out.insert(id.to_owned(), Declaration {
+            qname: qname.to_owned(), ret: ret.to_owned(), arity,
+            parameters: BTreeMap::new(),
+        }).is_some() {
+            return Err(format!("duplicate declaration {id}"));
+        }
+    }
+    if out.is_empty() {
+        return Err("empty declaration inventory".into());
+    }
+    for record in &unit.records {
+        if record["kind"] != "binding" || record["role"] != "param" {
+            continue;
+        }
+        let f = required_string(record, "fn")?;
+        let declaration = out.get_mut(f).ok_or("parameter owner is missing")?;
+        let name = required_string(record, "name")?;
+        let ty = required_string(record, "type")?;
+        let idx = record["param_index"].as_u64().filter(|n| *n < declaration.arity)
+            .ok_or("parameter index outside arity")?;
+        if record["mutable"] != false || !matches!(ty, "int" | "bool")
+            || required_string(record, "id")? != format!("{f}#{name}@0")
+            || declaration.parameters.values().any(|(prior, _)| prior == name)
+        {
+            return Err(format!("unsupported or duplicate parameter for {f}"));
+        }
+        if declaration.parameters.insert(idx, (name.into(), ty.into())).is_some() {
+            return Err(format!("duplicate parameter index for {f}"));
+        }
+    }
+    for (id, declaration) in &out {
+        if declaration.parameters.len() as u64 != declaration.arity {
+            return Err(format!("incomplete parameter inventory for {id}"));
+        }
+    }
+    Ok(out)
+}
+
+/// Compare only the closed scalar declaration/ordered parameter projection.
+/// Source bytes are mandatory and independently hashed. Equality is explicitly
+/// not body, ownership, effect, runtime, or full fact parity.
+pub fn compare_declarations(source: &[u8], left: &str, right: &str) -> Result<Value> {
+    let l = crate::facts::parse(left)?;
+    let r = crate::facts::parse(right)?;
+    let digest = crate::update::hex_sha256(source);
+    if l.sha256 != digest || r.sha256 != digest || l.path != r.path {
+        return Err("declaration parity source digest or unit identity mismatch".into());
+    }
+    if l.compiler == r.compiler || !l.compiler.starts_with("atto-source.")
+        || !r.compiler.starts_with("atto-source.")
+    {
+        return Err("declaration parity requires distinct declared compiler identities".into());
+    }
+    let a = declarations(&l)?;
+    let b = declarations(&r)?;
+    let differences: Vec<_> = a.keys().chain(b.keys())
+        .collect::<std::collections::BTreeSet<_>>().into_iter()
+        .filter(|id| a.get(*id) != b.get(*id))
+        .cloned().collect();
+    Ok(json!({
+        "equal": differences.is_empty(),
+        "scope": "closed-scalar-declarations-v1",
+        "full_fact_parity": false,
+        "source_sha256": digest,
+        "unit": l.path,
+        "left_compiler": l.compiler,
+        "right_compiler": r.compiler,
+        "left_functions": a.len(),
+        "right_functions": b.len(),
+        "differing_functions": differences,
+        "not_compared": ["function bodies", "source spans", "control flow", "lineage",
+            "ownership", "effects", "runtime behavior", "guest artifacts"],
+    }))
+}
