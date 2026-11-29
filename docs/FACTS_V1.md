@@ -83,3 +83,79 @@ Same-name/arity overloaded Rust functions receive a build-scoped `~<resolved-ind
 
 ### Source-bound parity profile
 `atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto` additionally verifies actual source bytes, distinct named producers, nonempty producer versions, accepted outcomes, nonempty full-function inventories without gaps/rejections, and equality of the canonical position-free multisets. Matching empty/rejected/partial/same-producer streams remain diagnostic only. Producer metadata is self-reported, not authenticated. This is not cross-backend release qualification or a proof of producer completeness; require independently executed exact compiler/tree receipts and guest tests. Input budgets: 64 MiB per fact stream and 16 MiB source.
+
+### Experimental SSA proof boundary (reference model only)
+The executable `formal/ssa_dominance_model.mjs` explores a future separate
+checked CFG/SSA evidence profile. It is not a change to the facts-v1 reader
+or a claim that producers already export SSA. The bounded graph uses dense
+block IDs, one entry, no incoming entry edges, explicit successors and no
+unreachable blocks. Definitions have unique IDs; phi definitions precede
+ordinary operations. An ordinary use requires an earlier same-block
+definition or a dominating definition block. A phi requires exactly one
+input per predecessor, available at the end of that predecessor, rather
+than at the phi's destination. Backedges are allowed.
+
+The reference verifier compares fixed-point dominators with an independent
+path-avoidance oracle on every graph of one through four blocks in this
+domain, plus valid/invalid def-use and phi fixtures. This does not prove
+compiler-generated CFG completeness, types, effects, ownership, exception
+edges, correspondence to source, or runtime equivalence. Those must be
+separately bound to the exact compiler artifact and source manifest.
+
+### Experimental typed SSA evidence v1 (separate host validator)
+`tools/ssa-evidence-v1.mjs` exports `verifySsaEvidence(text, expectedUnit,
+expectedSourceSha256)`. This does not ingest into the facts-v1 SQLite store.
+The caller must independently hash exact source bytes and select the logical
+unit; producer labels are declarations, not attestations.
+
+The document is compact JSON in exact JSON.stringify round-trip form, with
+an optional final LF. Duplicate keys and alternate encodings are rejected.
+Header fields are schema (= atto-ssa-evidence-v1), unit, source_sha256,
+compiler, compiler_version, functions. Each function has id (= name/arity),
+params (ordered {id,type}), result and blocks. Block indices are dense,
+entry is zero. Each block has phis ({id,type,inputs:[{from,id}]}), ops and
+term. Definition IDs are function-local portable ASCII identifiers. Params
+dominate all uses. Phis are simultaneous definitions with an operand per
+predecessor. Every operation has id, type, op, and either value (const),
+args (ordinary operation), or callee and args (call). Types are int/bool;
+integers are canonical decimal strings within signed i64. Terminators are
+{op:jump,to}, {op:branch,cond,yes,no} or {op:return,value}. Terminators alone
+define CFG edges. Entry predecessors, unreachable blocks, duplicate branch
+targets, malformed phis, missing definitions, use before definition,
+non-dominating definitions, incorrect operand/result types and unresolved
+calls reject. Call operation IDs distinguish occurrences within a function;
+callee signatures are resolved against the complete declared function list.
+
+Budget: 1,048,576 UTF-16 code units of JSON, 128 functions and 128 total
+blocks, 4,096 definitions and 16,384 operand uses per document; at most
+1,024 parameters/ordinary operands per function/operation. This is a narrow
+structural profile, not an executable guest format. No integer overflow or
+exception semantics, actor effects, ownership, CFG completeness, compiler
+artifact binding or translation correctness is asserted. The receipt
+explicitly keeps producer_attested, semantic_equivalence_proved and
+g8_certified false. The JS scalar exporter in atto-source.js #375 emits a
+straight-line subset of this format. No backend release qualification.
+
+The experimental `compareSsaEvidence(left,right,expectedUnit,expectedSourceSha256)`
+first validates both inputs. It compares function IDs and signatures, normalizes
+function-local definition names by parameter/block/definition order, sorts
+function declarations by ID and phi inputs by predecessor. Block numbering,
+operation order, types, operand order, constants, call targets and terminator
+targets remain significant. Equal structures from distinct declared producer
+labels constitute a structural candidate only, not semantic equivalence or
+authenticated compiler parity. Optimized equivalent programs may differ.
+The Cranelift pilot in the earlier #291 projects checked scalar expressions into this
+format, including conditional branch/phi joins. Its actual native execution
+and cross-producer qualification require separate exact-head receipts.
+
+### Checked arithmetic and verified CFG block arguments
+The typed SSA structural validator additionally admits checked_add,
+checked_sub and checked_mul with two int operands and an int result.
+These are distinct from add/sub/mul: the structural comparator must not
+erase the producer's checked arithmetic opcode. This is still not an
+overflow/exception translation proof. Explicit exceptional successors
+require a future profile. The .NET producer previously authored on #449 maps verified block
+parameter slots to predecessor-indexed phi inputs and maps entry Argument
+definitions to formal parameters. Duplicate predecessor edges reject
+rather than collapsing potentially different argument payloads. Native
+.NET execution and source-to-artifact correspondence remain unqualified.
