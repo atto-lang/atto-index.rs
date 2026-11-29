@@ -173,3 +173,16 @@ outside the secondary profile. This is not a replacement wire format,
 producer attestation, raw receipt parser or translation equivalence proof.
 It consumes an already parsed document and independently supplied source
 unit/digest; exact raw-byte pins belong to the existing receipt pipeline.
+
+### Complete canonical scalar opcode overlap
+The secondary verifier now admits all thirteen canonical binary opcode
+signatures, including CheckedDivide, NotEqualI64/Bool, the remaining
+integer order comparisons and XorBool. Equal/NotEqual share secondary
+tokens only when the verified operand types retain their identity.
+Checked arithmetic retains a checked token. These are structural/type
+checks, not a proof of arithmetic overflow, division trap, exception or
+native guest semantics. Secondary document/resource/entry restrictions
+still apply. The finite type matrix tests all eight input/result type
+assignments per binary opcode. The bounded SMT model in
+formal/ssa_opcode_projection.smt2 checks typed token injectivity and
+two mutation controls; it is not an implementation refinement proof.
