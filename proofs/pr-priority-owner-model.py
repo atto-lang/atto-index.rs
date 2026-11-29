@@ -1,37 +1,40 @@
-"""Exhaustive finite SQL owner matching model; not native Rust execution."""
-import hashlib
+"""Execute production SQL against a finite independent owner/kind oracle."""
 import itertools
 import pathlib
 import sqlite3
 
 sql = (pathlib.Path(__file__).resolve().parents[1] / 'src/pr_priority_candidates.sql').read_text()
 db = sqlite3.connect(':memory:')
-db.executescript('CREATE TABLE units(id INTEGER PRIMARY KEY,path TEXT); INSERT INTO units VALUES(1,"a.atto"),(2,"b.atto");')
-tables = ['functions','bindings','guards','site_keys']
-kinds = ['function','binding','guard','site']
-for table in tables:
-    db.execute(f'CREATE TABLE {table}(key TEXT,unit_id INT,line INT,col INT,fn TEXT)')
-checks = cases = position_mutant = kind_mutant = ambiguity_mutant = owner_mutant = 0
-variants = [None, (1,1,1,'a::f'), (1,1,1,'a::g'), (2,1,1,'a::f'), (1,2,1,'a::f'), (1,1,2,'a::f')]
-for rows in itertools.product(variants, repeat=4):
-    for table, row in zip(tables, rows):
-        db.execute(f'DELETE FROM {table}')
-        if row is not None:
-            db.execute(f'INSERT INTO {table} VALUES (?,?,?,?,?)', ('key',*row))
-    actual = db.execute(sql, ('key','a.atto',1,1)).fetchall()
-    oracle = [(kind,'key' if kind=='function' else row[3]) for kind,row in zip(kinds,rows) if row is not None and row[:3]==(1,1,1)]
-    assert sorted(actual)==sorted(oracle[:2]); checks+=1
-    for kind, owners in itertools.product(['function','region','branch'],[set(),{'key'},{'a::f'},{'a::g'},{'key','a::f','a::g'}]):
-        cases+=1
-        def admitted(candidates):
-            return len(candidates)==1 and ((kind,candidates[0][0]) in [('function','function'),('region','site')]) and candidates[0][1] in owners
-        expected = len(oracle)==1 and ((kind,oracle[0][0]) in [('function','function'),('region','site')]) and oracle[0][1] in owners
-        assert admitted(actual)==expected; checks+=1
-        any_position=[(k,'key' if k=='function' else row[3]) for k,row in zip(kinds,rows) if row is not None and row[0]==1]
-        position_mutant+=admitted(any_position)!=expected
-        kind_mutant+=(len(oracle)==1 and oracle[0][1] in owners)!=expected
-        ambiguity_mutant+=(any((kind,k) in [('function','function'),('region','site')] and owner in owners for k,owner in oracle))!=expected
-        owner_mutant+=(len(oracle)==1 and (kind,oracle[0][0]) in [('function','function'),('region','site')])!=expected
-assert min(position_mutant,kind_mutant,ambiguity_mutant,owner_mutant)>0
-print(dict(configurations=cases,assertions=checks,position_mutant=position_mutant,kind_mutant=kind_mutant,ambiguity_mutant=ambiguity_mutant,owner_mutant=owner_mutant))
-print('sql blob',hashlib.sha1(b'blob '+str(len(sql.encode())).encode()+b'\0'+sql.encode()).hexdigest())
+db.executescript('''CREATE TABLE units(id INTEGER PRIMARY KEY,path TEXT);
+INSERT INTO units VALUES(1,'a.atto'),(2,'b.atto');
+CREATE TABLE functions(key TEXT,unit_id INT,line INT,col INT,rejected TEXT);
+CREATE TABLE site_keys(key TEXT,unit_id INT,line INT,col INT,fn TEXT);''')
+# Each row may be absent, exact, wrong unit, wrong position, or rejected.
+variants = [None, (1,1,1,None), (2,1,1,None), (1,2,1,None), (1,1,2,None), (1,1,1,'rejected')]
+sites = [None, (1,1,1,'owner'), (2,1,1,'owner'), (1,2,1,'owner'), (1,1,2,'owner'), (1,1,1,'missing')]
+mutants = [sql.replace(" AND f.rejected IS NULL", ''),
+           sql.replace(' AND f.unit_id=s.unit_id', ''),
+           sql.replace(" AND ?5='function'", ''),
+           sql.replace(" AND ?5 IN ('region','error')", ''),
+           sql.replace(' AND s.line=?3 AND s.col=?4', ''),
+           sql.replace(' AND f.line=?3 AND f.col=?4', '')]
+counts = [0]*len(mutants)
+cases = 0
+for entry, owner, other, site, kind in itertools.product(variants, variants, variants, sites, ['function','region','error','branch']):
+    db.execute('DELETE FROM functions'); db.execute('DELETE FROM site_keys')
+    for key, row in [('key',entry),('owner',owner),('owner',other)]:
+        if row is not None: db.execute('INSERT INTO functions VALUES(?,?,?,?,?)',(key,*row))
+    if site is not None: db.execute('INSERT INTO site_keys VALUES(?,?,?,?,?)',('key',*site))
+    expected = []
+    if kind == 'function' and entry == (1,1,1,None): expected.append(('function','key'))
+    if kind in ('region','error') and site == (1,1,1,'owner'):
+        for row in (owner,other):
+            if row is not None and row[0] == 1 and row[3] is None: expected.append(('site','owner'))
+    args = ('key','a.atto',1,1,kind)
+    actual = db.execute(sql,args).fetchall()
+    if sorted(actual) != sorted(expected): raise AssertionError((entry,owner,other,site,kind,actual,expected))
+    for i, mutant in enumerate(mutants):
+        counts[i] += sorted(db.execute(mutant,args).fetchall()) != sorted(expected)
+    cases += 1
+if not all(counts): raise AssertionError(counts)
+print(f'{cases} actual SQL cases passed; mutation counterexamples {counts}')
