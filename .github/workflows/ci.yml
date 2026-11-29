@@ -22,6 +22,7 @@ jobs:
           python3 formal/combined_publication_model.py
           python3 formal/dependency_fixed_point_model.py
           python3 formal/function_retention_model.py
+          python3 -O formal/function_retention_model.py
           python3 formal/retention_key_transfer.py
           python3 -O formal/retention_key_transfer.py
           python3 formal/dependency_edges.py
