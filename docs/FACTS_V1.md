@@ -132,3 +132,37 @@ domain, plus valid/invalid def-use and phi fixtures. This does not prove
 compiler-generated CFG completeness, types, effects, ownership, exception
 edges, correspondence to source, or runtime equivalence. Those must be
 separately bound to the exact compiler artifact and source manifest.
+
+### Experimental typed SSA evidence v1 (separate host validator)
+`tools/ssa-evidence-v1.mjs` exports `verifySsaEvidence(text, expectedUnit,
+expectedSourceSha256)`. This does not ingest into the facts-v1 SQLite store.
+The caller must independently hash exact source bytes and select the logical
+unit; producer labels are declarations, not attestations.
+
+The document is compact JSON in exact JSON.stringify round-trip form, with
+an optional final LF. Duplicate keys and alternate encodings are rejected.
+Header fields are schema (= atto-ssa-evidence-v1), unit, source_sha256,
+compiler, compiler_version, functions. Each function has id (= name/arity),
+params (ordered {id,type}), result and blocks. Block indices are dense,
+entry is zero. Each block has phis ({id,type,inputs:[{from,id}]}), ops and
+term. Definition IDs are function-local portable ASCII identifiers. Params
+dominate all uses. Phis are simultaneous definitions with an operand per
+predecessor. Every operation has id, type, op, and either value (const),
+args (ordinary operation), or callee and args (call). Types are int/bool;
+integers are canonical decimal strings within signed i64. Terminators are
+{op:jump,to}, {op:branch,cond,yes,no} or {op:return,value}. Terminators alone
+define CFG edges. Entry predecessors, unreachable blocks, duplicate branch
+targets, malformed phis, missing definitions, use before definition,
+non-dominating definitions, incorrect operand/result types and unresolved
+calls reject. Call operation IDs distinguish occurrences within a function;
+callee signatures are resolved against the complete declared function list.
+
+Budget: 1,048,576 UTF-16 code units of JSON, 128 functions and 128 total
+blocks, 4,096 definitions and 16,384 operand uses per document; at most
+1,024 parameters/ordinary operands per function/operation. This is a narrow
+structural profile, not an executable guest format. No integer overflow or
+exception semantics, actor effects, ownership, CFG completeness, compiler
+artifact binding or translation correctness is asserted. The receipt
+explicitly keeps producer_attested, semantic_equivalence_proved and
+g8_certified false. The JS scalar exporter in atto-source.js #375 emits a
+straight-line subset of this format. No backend release qualification.
