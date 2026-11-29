@@ -73,3 +73,41 @@ formal/dependency_lower_bound.smt2 (007840e1fc0cff8b0f734ba3659994e9831055af):
 UNSAT UNSAT SAT SAT. The SAT counterexample shows why exact declared
 projection is not actual dependency completeness. Native producer tests
 authored, not executed.
+
+## Portable declared scalar interface projection
+
+`tools/interface_projection.py` separately verifies source-bound facts-v1
+declaration rows, including partial-body producers. The caller pins exact
+fact digest, logical unit, producer and version. Parameter inventory must
+have unique names/keys and exactly the ordinals 0 through arity-1.
+The per-function SHA-256 domain is compact UTF-8 JSON of
+["atto-declared-scalar-interface-v1", unit, key, qname, arity, "top",
+return_type, false, ordered_parameters], with each parameter represented
+as [ordinal, name, type, mutable]. This deliberately omits producer and
+positions to permit cross-producer declaration comparison; it does not
+establish a complete interface/ABI or semantic fingerprint. Source and
+fact hashes are retained separately. It does not authorize analysis reuse,
+manifest admission, test omission or merge. It is not a full facts parser.
+
+Run:
+    python3 tools/interface_projection.py --facts FACTS.jsonl --source SOURCE.atto --unit LOGICAL --producer atto-source.rs --version VERSION --facts-sha256 PIN
+
+The same exact helper is reused in #42's five-producer differential gate;
+that gate compares against independently specified fixture declarations
+and records per-producer digests, not external producer attestation.
+
+Locally executed exact helper/test blobs 9b9051b852d8a199a2acb4fe902ae722e21374c2,
+b8d04f2d4366c678ec12c24dadff2826d570568c, and 56a5299a16780ea27090fbe9b6cde60bfacf242a:
+5/5 tests in each of normal and optimized Python; 96 distinct finite interface
+states, 1,024 mutation subsets and 42 synthetic producer-label/permutation
+cases in each mode. Historical bools source blob 21b6b2c8e23e2d999c891e9544f0c2b21de44b9b,
+Rust fact blob f6d2b4100a6da12f1d1997d25201a1d2a3b3fe5d and Java fact blob
+7a1c03eda821b03419564e18987fe03c56200d40 were independently SHA-verified
+and replayed: two matching function signatures. No fresh compiler build.
+
+Actual libz3 model formal/interface_projection.smt2 (blob
+5343babdf56b82b3140db83fbee346d63b90838e) returned UNSAT SAT SAT SAT SAT:
+equal abstract tuple material cannot differ in a modeled field; omitting
+order can lose distinctions; body and configuration equality do not follow
+from interface equality; a matching full state is possible. No SHA-256
+injectivity or implementation refinement proof is claimed.
