@@ -13,8 +13,9 @@ fn diagnostic_cohort_and_site_receipts() {
     let runtime=rusqlite::Connection::open(root.join("runtime.sqlite")).unwrap();
     runtime.execute_batch(include_str!("fixtures/coverage_v1.sql")).unwrap();
     let map="a".repeat(64);
-    runtime.execute("INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux','tree',3)",
-        params![map,json!({"build":{"static_manifest_sha256":digest}}).to_string()]).unwrap();
+    runtime.execute("INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux',?3,3)",
+        params![map,json!({"build":{"static_manifest_sha256":digest,"artifact_sha256":"b".repeat(64)}}).to_string(),"d".repeat(40)]).unwrap();
+    runtime.execute_batch("CREATE TABLE cov_run_bindings_v1(run_id TEXT PRIMARY KEY,map_id TEXT NOT NULL,test_sha256 TEXT NOT NULL,inventory_sha256 TEXT NOT NULL,artifact_sha256 TEXT NOT NULL);").unwrap();
     for i in 0..3 {
         runtime.execute("INSERT INTO cov_sites VALUES (?1,?2,?3,'region','f','src/pay.atto',2,3)",
             params![map,i,format!("site-{i}")]).unwrap();
@@ -34,6 +35,8 @@ fn diagnostic_cohort_and_site_receipts() {
         runtime.execute("INSERT INTO cov_hits VALUES (?1,?2,?3,?4)",params![run,map,ordinal,count]).unwrap();
     }
     runtime.execute("INSERT INTO cov_assertions VALUES ('p1',?1,1,'asserted',1)",[&map]).unwrap();
+    runtime.execute("INSERT INTO cov_run_bindings_v1 VALUES ('p1',?1,?2,?3,?4)",
+        params![map,"e".repeat(64),"f".repeat(64),"b".repeat(64)]).unwrap();
     drop(runtime);
     store.attach_readonly("runtime",&root.join("runtime.sqlite")).unwrap();
     let v=coverage::fault_localization(&store,&map,100).unwrap();
@@ -88,6 +91,23 @@ fn diagnostic_cohort_and_site_receipts() {
     inventory["obligations"].as_array_mut().unwrap().push(duplicate);
     assert!(coverage::contract_inventory(&store,&inventory).is_err());
     inventory["obligations"].as_array_mut().unwrap().pop();
+    let mut bound=json!({"map_id":map,"snapshot_id":snapshot["snapshot_id"],
+        "static_manifest_sha256":digest,"obligations":[
+        {"semantic_id":"site-1","test_id":"pass1","contract_id":"asserted"}],
+        "content_binding":{"source_tree":"d".repeat(40),"artifact_sha256":"b".repeat(64),
+        "inventory_sha256":"f".repeat(64),"tests":[{"test_id":"pass1","test_sha256":"e".repeat(64)}]}});
+    let matched=coverage::contract_inventory(&store,&bound).unwrap();
+    assert_eq!(matched["all_declared_obligations_match"],true);
+    assert_eq!(matched["obligations"][0]["content_binding_status"],"declared_match");
+    bound["content_binding"]["tests"][0]["test_sha256"]=json!("0".repeat(64));
+    let stale=coverage::contract_inventory(&store,&bound).unwrap();
+    assert_eq!(stale["all_declared_obligations_match"],false);
+    assert_eq!(stale["obligations"][0]["status"],"content_binding_mismatch");
+    bound["content_binding"]["tests"][0]["test_id"]=json!("pass2");
+    assert!(coverage::contract_inventory(&store,&bound).is_err());
+    bound["content_binding"]["tests"][0]["test_id"]=json!("pass1");
+    bound["content_binding"]["source_tree"]=json!("0".repeat(40));
+    assert!(coverage::contract_inventory(&store,&bound).is_err());
     inventory["snapshot_id"]=json!("0".repeat(64));
     assert!(coverage::contract_inventory(&store,&inventory).is_err());
     assert!(store.conn.is_autocommit());
