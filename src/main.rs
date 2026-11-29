@@ -13,6 +13,8 @@ atto-index: incremental, compiler-native semantic index for AttoLang
 USAGE
   atto-index pr snapshot DB\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
+  atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto
+      Compare the declared position-free profile against exact source bytes.
   atto-index ingest FACTS.jsonl... [--db PATH] [--source FILE]
       Ingest atto-index-facts-v1 files produced by `attoc --index`.
   atto-index serve --mcp [--db PATH] [--root DIR] [--auto-refresh] [--attoc PATH] [--attach NAME=DB]
@@ -185,7 +187,7 @@ fn run() -> Result<Value, String> {
         }
         "parity-source" => {
             use std::io::Read;
-            fn bounded(path:&str,max:usize)->Result<Vec<u8>>{
+            fn bounded(path:&str,max:usize)->Result<Vec<u8>,String>{
                 let mut bytes=Vec::new();
                 std::fs::File::open(path).map_err(|e|e.to_string())?
                     .take((max+1) as u64).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
