@@ -11,7 +11,7 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
-  atto-index pr snapshot DB\n  atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR [--resolution-commit OID]\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
+  atto-index pr snapshot DB\n  atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR [--resolution-commit OID] [--candidate-db NEW_FILE]\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
   atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto
@@ -140,13 +140,13 @@ fn pinned_pr_mode(raw: &[String]) -> bool {
     raw.first().map(String::as_str) == Some("pr") && raw.get(1).map(String::as_str) == Some("analyze")
 }
 
-fn pinned_pr_options(raw: &[String]) -> Result<(atto_index::pr::PrOptions, Option<String>), String> {
+fn pinned_pr_options(raw: &[String]) -> Result<(atto_index::pr::PrOptions, Option<String>, Option<PathBuf>), String> {
     if !pinned_pr_mode(raw) { return Err("expected pr analyze".into()); }
     let mut flags=std::collections::BTreeMap::new();
     for pair in raw[2..].chunks(2) {
-        if pair.len()!=2 || !matches!(pair[0].as_str(),"--repo"|"--base"|"--head"|"--attoc"|"--cache"|"--resolution-commit")
+        if pair.len()!=2 || !matches!(pair[0].as_str(),"--repo"|"--base"|"--head"|"--attoc"|"--cache"|"--resolution-commit"|"--candidate-db")
             || pair[1].is_empty() || pair[1].starts_with('-') || flags.insert(pair[0].as_str(),pair[1].as_str()).is_some() {
-            return Err("usage: atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR [--resolution-commit OID]".into());
+            return Err("usage: atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR [--resolution-commit OID] [--candidate-db NEW_FILE]".into());
         }
     }
     let get=|k:&str| flags.get(k).copied().ok_or_else(||format!("missing {k}"));
@@ -166,14 +166,14 @@ fn pinned_pr_options(raw: &[String]) -> Result<(atto_index::pr::PrOptions, Optio
         repo:PathBuf::from(get("--repo")?),base,head,
         attoc:PathBuf::from(get("--attoc")?),cache:PathBuf::from(get("--cache")?),
         runtime:None,impact_depth:3
-    },resolution))
+    },resolution,flags.get("--candidate-db").map(|p|PathBuf::from(*p))))
 }
 
 fn run() -> Result<Value, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if pinned_pr_mode(&raw) {
-        let (opts, resolution) = pinned_pr_options(&raw)?;
-        return atto_index::pr::analyze_pinned(&opts, resolution.as_deref());
+        let (opts, resolution, destination) = pinned_pr_options(&raw)?;
+        return atto_index::pr::analyze_pinned_to_db(&opts, resolution.as_deref(),destination.as_deref());
     }
     // Strict local PR evidence commands: no arbitrary flags, Git fetch or execution.
     if local_pr_mode(&raw) {
@@ -574,7 +574,10 @@ mod pinned_pr_tests {
         assert!(pinned_pr_mode(&raw));
         assert!(!local_pr_mode(&raw));
         assert!(validate_git_pr(&raw).is_err());
-        let (opts,r)=pinned_pr_options(&raw).unwrap();
+        let (opts,r,dest)=pinned_pr_options(&raw).unwrap();
+        assert!(dest.is_none());
+        let mut with_db=raw.clone();with_db.extend(["--candidate-db".into(),"candidate.sqlite".into()]);
+        assert_eq!(pinned_pr_options(&with_db).unwrap().2,Some(PathBuf::from("candidate.sqlite")));
         assert_eq!(opts.base,a); assert_eq!(opts.head,b); assert_eq!(r,Some(c));
         let mut duplicate=raw.clone(); duplicate.extend(["--base".into(),"main".into()]);
         assert!(pinned_pr_options(&duplicate).is_err());
