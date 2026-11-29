@@ -222,6 +222,7 @@ impl Store {
 
     fn migrate(&self) -> Result<()> {
         self.conn.execute_batch(DDL).map_err(err)?;
+        self.conn.execute_batch(include_str!("../schema/function_retention_indexes_v1.sql")).map_err(err)?;
         self.migrate_dependency_schema()?;
         let v: Option<String> = self
             .conn
