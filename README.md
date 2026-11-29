@@ -24,6 +24,20 @@ Semantic query results expose applicable evidence and uncertainty (not every res
 - rejected units;
 - a store snapshot.
 
+## Verified status (2026-11-29, main `cc8f790`)
+
+| Check | Result |
+| --- | --- |
+| `cargo test --release --locked` | **66 passed, 0 failed** (macOS arm64, stable Rust, offline). The PR end-to-end case in `tests/pr.rs` needs `ATTOC` and prints `SKIP` without it. |
+| `cargo clippy --all-targets -- -D warnings` | clean |
+| `web/` crate | `cargo test` 2/2, clippy clean; `web/formal/host_model.mjs` 10,240 cases, all mutants killed |
+| README commands | The smoke test, `pr --base/--head`, `parity` and `aql` below were executed as written. |
+| Hosted CI | atto-lang Actions are billing-blocked (zero-step jobs are NOT_EXECUTED). Earlier heads ran on a parentless tree mirror (memebank/atto-ci, no secrets): e.g. run 46286255517, fmt + clippy + tests in debug and release, 36/36. |
+
+**Compiler producers are not merged yet.** `attoc --index` is atto-lang/atto-source.rs#892, and `attoc --coverage=full` is atto-source.rs#897 (stacked on #892). The Java `--index-facts-v1` producer is atto-lang/atto-source.java#2139 (stacked on #2136). The checked-in fixtures under `tests/fixtures` and `tests/parity` are real output of those branches: rs and Java agree on all 264 position-free facts of the parity corpus. Until those PRs land, `update` needs an `attoc` built from #892.
+
+**Reference tooling language.** `tools/*.py` and parts of `formal/` are Python and Node reference models. Under the organization's Rust-first tooling rule they are migration debt to port to Rust, not precedent.
+
 ## Current implementation and quick start
 
 The Rust host implementation is present on `main` (crate version 0.1.0, Rust 1.82 or newer, bundled SQLite). This is development software, not a qualified AttoLang 1.0 release. Build from this checkout:
@@ -105,10 +119,12 @@ Static and runtime databases are physically separate; the proofs database and co
 - [docs/ROADMAP.md](docs/ROADMAP.md): milestones
 - [docs/AQL_V0.md](docs/AQL_V0.md): experimental typed-call grammar (distinct from the workbench preview)
 - [docs/PR_SNAPSHOT_V1.md](docs/PR_SNAPSHOT_V1.md): local Git snapshot reference and identity limits
+- [docs/PR_BINDING_V1.md](docs/PR_BINDING_V1.md): binding static and runtime evidence to an exact Git candidate
+- [docs/DECLARATION_PARITY.md](docs/DECLARATION_PARITY.md): scoped declaration parity (LLVM pilot)
 
 ## Implementation status
 
-The current source includes the incremental facts store, query engine, stdio MCP, dependency-dimension planner, bounded reference proof checks, facts parity comparison, PR evidence snapshots and local web/AQL preview. Compiler-native Rust producer fixtures exist; Java producer work and differential fixtures are tracked separately. This README does not certify any producer's current exact-head execution or Tier 1 parity. The dependency-dimension planner and restricted proof checker are host reference components, not live linked-package invalidation or a general SSA proof system. Source-bound parity and the scoped LLVM declaration pilot are tracked in [#16](https://github.com/atto-lang/atto-index.rs/pull/16) and [#15](https://github.com/atto-lang/atto-index.rs/pull/15). See the acceptance criteria and roadmap for open work; older branch-specific statements in linked documents may lag main.
+The current source includes the incremental facts store, query engine, stdio MCP, dependency-dimension planner, bounded reference proof checks, facts parity comparison, PR evidence snapshots and local web/AQL preview. Compiler-native Rust producer fixtures exist; Java producer work and differential fixtures are tracked separately. This README does not certify any producer's current exact-head execution or Tier 1 parity. The dependency-dimension planner and restricted proof checker are host reference components, not live linked-package invalidation or a general SSA proof system. Source-bound parity ([#16](https://github.com/atto-lang/atto-index.rs/pull/16), `parity-source`) and the scoped LLVM declaration pilot ([#15](https://github.com/atto-lang/atto-index.rs/pull/15), `parity-declarations`) are on main. See the acceptance criteria and roadmap for open work; older branch-specific statements in linked documents may lag main.
 
 ### MCP trust boundary
 
@@ -141,7 +157,12 @@ atto-index pr delta ANCESTOR_DB BASE_DB HEAD_DB ANCESTOR_ID BASE_ID HEAD_ID
 atto-index pr candidate ANCESTOR_DB BASE_DB HEAD_DB MERGE_DB ANCESTOR_ID BASE_ID HEAD_ID MERGE_ID
 ```
 
-Use the returned `snapshot_id` for each expected identity. Reports describe declared static facts and merge-candidate differences, not an authorization to merge, proof of feasibility or fresh GitHub attestation. The older Git/compile analyzer remains in the library and opt-in MCP surface. **Current CLI limitation:** the strict `pr` dispatcher intercepts all `pr` invocations, so the older `--base/--head` and `--pr N` forms in docs/PR.md are not currently reachable from the binary.
+Use the returned `snapshot_id` for each expected identity. Reports describe declared static facts and merge-candidate differences, not an authorization to merge, proof of feasibility or fresh GitHub attestation. The Git-aware analyzer is also available from the binary and the opt-in MCP tool `atto_index_pr` (`serve --mcp --root DIR --allow-pr`). It compiles the merge base, base and head straight from git objects (cached by blob), and reports semantic diffs, caller impact, `git merge-tree` conflicts and the semantic conflicts git cannot see ([docs/PR.md](docs/PR.md)):
+
+```sh
+ATTOC=/path/to/attoc atto-index pr --base main --head feature [--repo DIR] [--runtime runtime.sqlite]
+atto-index pr --pr 42 [--remote origin]     # uses the local gh and git logins only
+```
 
 ## Local web console (preview)
 
@@ -150,7 +171,7 @@ export ATTO_WEB_TOKEN="$(openssl rand -hex 32)"
 atto-index serve --db .atto/index/static.sqlite --port 7402
 ```
 
-Open http://127.0.0.1:7402/ and supply the token to the local console. Add `--attach runtime=.atto/index/runtime.sqlite` to query coverage. The server binds IPv4 loopback only, validates Host/Origin and bearer token for query requests, and accepts bounded typed read-only AQL preview queries. It is not an HTTP MCP endpoint; keep the token private and do not expose the server remotely. Socket/authentication tests exist in source; their presence is not evidence of current-head execution. The cooperative SQLite execution-budget work in [#13](https://github.com/atto-lang/atto-index.rs/pull/13) is a draft, not a guarantee of the main implementation.
+Open http://127.0.0.1:7402/ and supply the token to the local console. Add `--attach runtime=.atto/index/runtime.sqlite` to query coverage. The server binds IPv4 loopback only, validates Host/Origin and bearer token for query requests, and accepts bounded typed read-only AQL preview queries. It is not an HTTP MCP endpoint; keep the token private and do not expose the server remotely. Socket/authentication tests exist in source; their presence is not evidence of current-head execution. The cooperative SQLite execution budget ([#13](https://github.com/atto-lang/atto-index.rs/pull/13)) is on main; see the last section.
 
 ## Release-blocking acceptance
 
@@ -162,7 +183,7 @@ Remaining priorities:
 - Emit independently validated interface/implementation/analysis fingerprints and versioned SSA def-use identities, including ownership, actor and error edges.
 - Extend real compiler-native producers across Tier 1 backends, run differential fixtures on exact commits, and verify index-on/off guest artifact independence.
 - Check proof certificates independently. Structural paths, reference dominance checks and restricted contradiction models are not general feasibility proofs; unknown must remain explicit.
-- Execute exact-head tests, crash-recovery tests and real MCP interoperability tests. A queued or zero-step/no-runner job is NOT_EXECUTED. At the time of this audit, the CI transport-equivalence step referred to `tools/test_web_db.py`, absent from the audited main tree; check the [current workflow](.github/workflows/ci.yml) and [actual runs](https://github.com/atto-lang/atto-index.rs/actions) before claiming a pass.
+- Execute exact-head tests, crash-recovery tests and real MCP interoperability tests. A queued or zero-step/no-runner job is NOT_EXECUTED. Check the [current workflows](.github/workflows/) and [actual runs](https://github.com/atto-lang/atto-index.rs/actions) before claiming a pass.
 
 The host index is designed to add no guest GC, runtime linkage or JIT dependency and preserve full AOT compilation. This is a release acceptance requirement, not a claim of verified parity on every target. Keep static, observed, possible, proven and unknown evidence distinct.
 

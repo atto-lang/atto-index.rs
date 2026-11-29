@@ -47,8 +47,7 @@ pub(crate) fn canonical(v: &Value) -> String {
     v.to_string() // serde_json maps are sorted: canonical key order
 }
 
-fn multiset(text: &str) -> Result<BTreeMap<String, i64>> {
-    let unit = crate::facts::parse(text)?;
+fn multiset(unit: &crate::facts::Unit) -> Result<BTreeMap<String, i64>> {
     let mut m = BTreeMap::new();
     let header = json!({"kind": "unit", "unit": unit.path, "source_sha256": unit.sha256, "outcome": unit.outcome});
     *m.entry(canonical(&header)).or_insert(0) += 1;
@@ -59,7 +58,20 @@ fn multiset(text: &str) -> Result<BTreeMap<String, i64>> {
 }
 
 pub fn compare(left: &str, right: &str) -> Result<Value> {
-    let (a, b) = (multiset(left)?, multiset(right)?);
+    let left = crate::facts::parse(left)?;
+    let right = crate::facts::parse(right)?;
+    let declared_full = |u: &crate::facts::Unit| {
+        let functions: Vec<_> = u.records.iter().filter(|r| r["kind"] == "function").collect();
+        u.outcome == "accepted" && !functions.is_empty()
+            && functions.iter().all(|r| r["coverage"] == "full"
+                && r["gaps"].as_array().is_some_and(Vec::is_empty))
+    };
+    let distinct_producer_labels = !left.compiler.is_empty() && !right.compiler.is_empty()
+        && left.compiler != right.compiler;
+    let matching_source_claim = left.path == right.path && left.sha256 == right.sha256
+        && left.sha256.len() == 64 && left.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let full_declared_profile = declared_full(&left) && declared_full(&right);
+    let (a, b) = (multiset(&left)?, multiset(&right)?);
     let mut only_left = Vec::new();
     let mut only_right = Vec::new();
     let mut by_kind: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new(); // (left, right, matched)
@@ -88,6 +100,11 @@ pub fn compare(left: &str, right: &str) -> Result<Value> {
     let equal = only_left.is_empty() && only_right.is_empty();
     Ok(json!({
         "equal": equal,
+        "distinct_producer_labels": distinct_producer_labels,
+        "matching_source_claim": matching_source_claim,
+        "full_declared_profile": full_declared_profile,
+        "parity_candidate": equal && distinct_producer_labels && matching_source_claim && full_declared_profile,
+        "parity_certified": false,
         "by_kind": by_kind.iter().map(|(k, (l, r, m))| json!({"kind": k, "left": l, "right": r, "matched": m})).collect::<Vec<_>>(),
         "only_left": only_left, "only_right": only_right,
         "scope": "position-free facts; spans, condition text and producer identity are not compared",
@@ -109,7 +126,7 @@ fn required_string<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
 }
 
 fn declarations(unit: &crate::facts::Unit) -> Result<BTreeMap<String, Declaration>> {
-    if unit.outcome != "accepted" {
+    if unit.outcome != "accepted" || unit.diagnostic.is_some() {
         return Err("declaration parity requires accepted units".into());
     }
     let mut out = BTreeMap::new();
@@ -178,10 +195,13 @@ pub fn compare_declarations(source: &[u8], left: &str, right: &str) -> Result<Va
     if l.sha256 != digest || r.sha256 != digest || l.path != r.path {
         return Err("declaration parity source digest or unit identity mismatch".into());
     }
-    if l.compiler == r.compiler || !l.compiler.starts_with("atto-source.")
-        || !r.compiler.starts_with("atto-source.")
+    let producer = |name: &str| name.strip_prefix("atto-source.")
+        .is_some_and(|suffix| !suffix.is_empty()
+            && suffix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+    if l.compiler == r.compiler || !producer(&l.compiler) || !producer(&r.compiler)
+        || l.compiler_version.trim().is_empty() || r.compiler_version.trim().is_empty()
     {
-        return Err("declaration parity requires distinct declared compiler identities".into());
+        return Err("declaration parity requires distinct canonical declared compiler identities and versions".into());
     }
     let a = declarations(&l)?;
     let b = declarations(&r)?;
@@ -203,4 +223,46 @@ pub fn compare_declarations(source: &[u8], left: &str, right: &str) -> Result<Va
         "not_compared": ["function bodies", "source spans", "control flow", "lineage",
             "ownership", "effects", "runtime behavior", "guest artifacts"],
     }))
+}
+
+/// Evidence admission for the *declared position-free profile*, not compiler
+/// attestation. The caller supplies independently acquired exact source bytes.
+/// A match between two rejected, empty, partial, or same-producer streams is
+/// useful for diagnosis but cannot count as accepted cross-backend parity.
+pub fn compare_source_bound(left:&str,right:&str,source:&[u8])->Result<Value>{
+    let l=crate::facts::parse(left)?;
+    let r=crate::facts::parse(right)?;
+    let hash=crate::update::hex_sha256(source);
+    let mut report=compare(left,right)?;
+    let mut blockers=Vec::new();
+    if l.sha256!=hash || r.sha256!=hash {blockers.push("source_digest_mismatch");}
+    // Names are opaque declared producer identities, but whitespace/control
+    // aliases must not manufacture a second producer from the same name.
+    let valid_name = |name: &str| !name.is_empty()
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control());
+    if !valid_name(&l.compiler) || !valid_name(&r.compiler) || l.compiler==r.compiler {
+        blockers.push("distinct_producers_required");
+    }
+    if l.compiler_version.trim().is_empty() || r.compiler_version.trim().is_empty() {
+        blockers.push("producer_version_required");
+    }
+    for (unit,label) in [(&l,"left"),(&r,"right")] {
+        if unit.outcome!="accepted" || unit.diagnostic.is_some(){
+            blockers.push(if label=="left"{"left_not_accepted"}else{"right_not_accepted"});
+        }
+        let functions:Vec<_>=unit.records.iter().filter(|v|v["kind"]=="function").collect();
+        if functions.is_empty() || functions.iter().any(|f|f["coverage"]!="full"
+            || !f["gaps"].as_array().is_some_and(Vec::is_empty)
+            || !f.get("rejected").is_some_and(Value::is_null)){
+            blockers.push(if label=="left"{"left_empty_or_partial"}else{"right_empty_or_partial"});
+        }
+    }
+    if report["equal"]!=true {blockers.push("position_free_fact_difference");}
+    report["source_bound_profile_match"]=json!(blockers.is_empty());
+    report["blockers"]=json!(blockers);
+    report["source_sha256"]=json!(hash);
+    report["producer_identity"]=json!([{"name":l.compiler,"version":l.compiler_version,"reported_revision":l.compiler_git_sha},
+        {"name":r.compiler,"version":r.compiler_version,"reported_revision":r.compiler_git_sha}]);
+    report["qualification"]=json!("position-free declared full profile only; independently executed pinned producer receipts, semantic completeness, source spans, guest behavior, and release qualification are not established");
+    Ok(report)
 }

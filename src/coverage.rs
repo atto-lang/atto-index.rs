@@ -140,18 +140,18 @@ fn site_report(store: &Store, map: &str, after: i64, limit: u32, only_gaps: bool
     let next = rows.last().map(|r| r.0);
     let mut gaps = Vec::new();
     for (ordinal, id, kind, symbol, file, line, col, covered, asserted) in rows {
-        // Only explicit compiler-issued keys can join; never guess from source positions.
-        let mut q=tx.prepare("SELECT 'function',f.key,u.path FROM functions f JOIN units u ON f.unit_id=u.id WHERE f.key=?1 AND u.path=?2 UNION ALL SELECT 'binding',b.key,u.path FROM bindings b JOIN units u ON b.unit_id=u.id WHERE b.key=?1 AND u.path=?2 UNION ALL SELECT 'guard',g.key,u.path FROM guards g JOIN units u ON g.unit_id=u.id WHERE g.key=?1 AND u.path=?2 UNION ALL SELECT 'site',s.key,u.path FROM site_keys s JOIN units u ON s.unit_id=u.id WHERE s.key=?1 AND u.path=?2 LIMIT 2").map_err(err)?;
-        let candidates=q.query_map(params![id,file],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+        // Require explicit compiler-issued key plus independent unit/start-position consistency; never guess from positions.
+        let mut q=tx.prepare(include_str!("coverage_site_candidates.sql")).map_err(err)?;
+        let candidates=q.query_map(params![&id,&file,line,col],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
         let (mapping, reason) = match candidates.as_slice() {
-            [] => ("unmapped", "no_exact_key_in_declared_unit"),
+            [] => ("unmapped", "no_exact_key_unit_and_position"),
             [candidate] => {
                 let actual = candidate["kind"].as_str().unwrap_or("");
                 if (kind == "function" && actual != "function") ||
                    (kind == "region" && actual != "site") {
                     ("unmapped", "incompatible_static_kind")
                 } else {
-                    ("matched", "exact_declared_key_and_unit")
+                    ("matched", "exact_declared_key_unit_and_position")
                 }
             }
             _ => ("ambiguous", "multiple_exact_candidates"),
@@ -159,7 +159,7 @@ fn site_report(store: &Store, map: &str, after: i64, limit: u32, only_gaps: bool
         gaps.push(json!({"ordinal":ordinal,"semantic_id":id,"kind":kind,"symbol":symbol,"file":file,"line":line,"column":col,"covered":covered,"has_eligible_assertion":asserted,"mapping":mapping,"mapping_reason":reason,"static_candidates":candidates}));
     }
     tx.commit().map_err(err)?;
-    let mut result = json!({"map_id":map,"static_manifest_sha256":digest,"truncated":truncated,"next_after":next,"scope":"declared exact key/unit correspondence and coverage observations; not compiler completeness, semantic equivalence, or release qualification"});
+    let mut result = json!({"map_id":map,"static_manifest_sha256":digest,"truncated":truncated,"next_after":next,"scope":"declared exact key/unit/position correspondence and coverage observations; not compiler completeness, semantic equivalence, or release qualification"});
     result[if only_gaps { "gaps" } else { "links" }] = json!(gaps);
     Ok(result)
 }
@@ -168,10 +168,13 @@ fn site_report(store: &Store, map: &str, after: i64, limit: u32, only_gaps: bool
 // PR snapshots reuse the exact manifest algorithm above and capture fact
 // receipts in the same SQLite read transaction. A digest binds the declared
 // snapshot, not a Git tree or independently authenticated compiler output.
-fn pr_snapshot_inner(store: &Store) -> Result<(String, String, std::collections::BTreeMap<String,String>)> {
+/// (manifest digest, receipt digest, per-unit receipts, per-unit fact digests)
+type PrSnapshot = (String, String, std::collections::BTreeMap<String,String>, std::collections::BTreeMap<String,String>);
+fn pr_snapshot_inner(store: &Store) -> Result<PrSnapshot> {
     let tx=store.conn.unchecked_transaction().map_err(err)?;
     let digest=manifest(&tx)?;
     let mut units=std::collections::BTreeMap::new();
+    let mut sources=std::collections::BTreeMap::new();
     {
         let mut q=tx.prepare("SELECT u.path,u.sha256,u.compiler,u.compiler_version,u.compiler_git_sha,u.schema,u.outcome,r.fact_sha256 FROM units u LEFT JOIN unit_fact_receipts r ON r.unit_id=u.id ORDER BY u.path COLLATE BINARY LIMIT 100001").map_err(err)?;
         let mut rows=q.query([]).map_err(err)?;
@@ -187,18 +190,19 @@ fn pr_snapshot_inner(store: &Store) -> Result<(String, String, std::collections:
             let facts=facts.filter(|f|hex64(f)).ok_or("missing or invalid unit fact receipt; re-index required")?;
             if path.is_empty() || units.len()>=100000 {return Err("invalid path or PR snapshot exceeds unit budget".into());}
             let fingerprint=hash(&json!([source,compiler,version,git,schema,outcome,facts]))?;
+            sources.insert(path.clone(), source);
             if units.insert(path,fingerprint).is_some(){return Err("duplicate unit identity".into());}
         }
     }
     if units.is_empty(){return Err("empty PR snapshot".into());}
     let id=hash(&json!({"schema":"atto-pr-static-snapshot-v1","manifest":digest,"units":units}))?;
     tx.commit().map_err(err)?;
-    Ok((id,digest,units))
+    Ok((id,digest,units,sources))
 }
 
 pub fn pr_snapshot(store:&Store)->Result<Value>{
-    let (id,manifest,units)=pr_snapshot_inner(store)?;
-    Ok(json!({"schema":"atto-pr-static-snapshot-v1","snapshot_id":id,"static_manifest_sha256":manifest,"units":units,
+    let (id,manifest,units,sources)=pr_snapshot_inner(store)?;
+    Ok(json!({"schema":"atto-pr-static-snapshot-v1","snapshot_id":id,"static_manifest_sha256":manifest,"units":units,"source_sha256_by_unit":sources,
         "scope":"declared static unit and fact receipts; source tree and producer authenticity not established"}))
 }
 
@@ -212,9 +216,9 @@ fn classify(a:Option<&str>,b:Option<&str>,h:Option<&str>)->&'static str{
 
 pub fn pr_delta(ancestor:&Store,base:&Store,head:&Store,expected:[&str;3])->Result<Value>{
     if expected.iter().any(|x|!hex64(x)){return Err("invalid expected snapshot identity".into());}
-    let (a_id,a_manifest,a)=pr_snapshot_inner(ancestor)?;
-    let (b_id,b_manifest,b)=pr_snapshot_inner(base)?;
-    let (h_id,h_manifest,h)=pr_snapshot_inner(head)?;
+    let (a_id,a_manifest,a,_)=pr_snapshot_inner(ancestor)?;
+    let (b_id,b_manifest,b,_)=pr_snapshot_inner(base)?;
+    let (h_id,h_manifest,h,_)=pr_snapshot_inner(head)?;
     if [a_id.as_str(),b_id.as_str(),h_id.as_str()]!=expected{return Err("stale or mismatched PR snapshot".into());}
     let keys:std::collections::BTreeSet<_>=a.keys().chain(b.keys()).chain(h.keys()).collect();
     let mut changes=Vec::new();
@@ -270,10 +274,10 @@ fn candidate_class(a:Option<&str>,b:Option<&str>,h:Option<&str>,m:Option<&str>)-
 /// Four independently pinned declared snapshots, not an atomic multi-DB read.
 pub fn pr_candidate(ancestor:&Store,base:&Store,head:&Store,candidate:&Store,expected:[&str;4])->Result<Value>{
     if expected.iter().any(|x|!hex64(x)){return Err("invalid expected snapshot identity".into());}
-    let (a_id,a_manifest,a)=pr_snapshot_inner(ancestor)?;
-    let (b_id,b_manifest,b)=pr_snapshot_inner(base)?;
-    let (h_id,h_manifest,h)=pr_snapshot_inner(head)?;
-    let (m_id,m_manifest,m)=pr_snapshot_inner(candidate)?;
+    let (a_id,a_manifest,a,_)=pr_snapshot_inner(ancestor)?;
+    let (b_id,b_manifest,b,_)=pr_snapshot_inner(base)?;
+    let (h_id,h_manifest,h,_)=pr_snapshot_inner(head)?;
+    let (m_id,m_manifest,m,_)=pr_snapshot_inner(candidate)?;
     if [a_id.as_str(),b_id.as_str(),h_id.as_str(),m_id.as_str()]!=expected{
         return Err("stale or mismatched candidate snapshot".into());
     }
