@@ -732,19 +732,19 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
         let head_modified = keys(&head_changes, "modified");
         for (caller, callee) in calls_added(&head_changes) {
             if base_gone.contains(&callee) {
-                semantic.push(json!({"kind": "call_to_removed_or_resignatured", "caller": caller, "callee": callee, "side": "head",
-                    "why": "the PR adds a call to a function that the base branch removed or re-signatured since the merge base; a clean textual merge will not compile or will call the wrong overload"}));
+                semantic.push(json!({"kind": "call_to_removed_or_resignatured", "requires_review":true, "caller": caller, "callee": callee, "side": "head",
+                    "why": "the PR adds a call to a function that the base branch removed or re-signatured since the merge base; a clean textual merge may fail to compile or may resolve a different overload; inspect the candidate"}));
             } else if base_modified.contains(&callee) {
-                semantic.push(json!({"kind": "new_caller_of_changed_behavior", "caller": caller, "callee": callee, "side": "head",
+                semantic.push(json!({"kind": "new_caller_of_changed_behavior", "requires_review":true, "caller": caller, "callee": callee, "side": "head",
                     "why": "the PR adds a call to a function whose body changed on the base branch; check the PR's assumptions against the new behavior"}));
             }
         }
         for (caller, callee) in calls_added(&base_changes) {
             if head_gone.contains(&callee) {
-                semantic.push(json!({"kind": "call_to_removed_or_resignatured", "caller": caller, "callee": callee, "side": "base",
+                semantic.push(json!({"kind": "call_to_removed_or_resignatured", "requires_review":true, "caller": caller, "callee": callee, "side": "base",
                     "why": "the base branch adds a call to a function this PR removes or re-signatures"}));
             } else if head_modified.contains(&callee) {
-                semantic.push(json!({"kind": "new_caller_of_changed_behavior", "caller": caller, "callee": callee, "side": "base",
+                semantic.push(json!({"kind": "new_caller_of_changed_behavior", "requires_review":true, "caller": caller, "callee": callee, "side": "base",
                     "why": "the base branch adds a call to a function whose body this PR changes"}));
             }
         }
