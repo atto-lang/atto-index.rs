@@ -40,6 +40,42 @@ fn fact_digest(db:&Connection)->Result<String>{
 pub fn capture_fact_digest(store:&Store)->Result<String>{
     store.read_snapshot(|s|fact_digest(&s.conn))
 }
+/// Read a compiler-issued site key against the same pinned fact snapshot.
+/// This is declared membership in a trusted local index, not producer
+/// authentication, source equivalence or proof of guest execution.
+/// Missing or mismatched snapshot pins are errors; a missing key is false.
+pub fn site_membership(store: &Store, expected_manifest: &str,
+    expected_facts: &str, expected_config: &str, unit: &str,
+    local_site: &str) -> Result<bool> {
+    for digest in [expected_manifest, expected_facts, expected_config] {
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err("invalid site snapshot digest".into());
+        }
+    }
+    crate::facts::validate_unit_path(unit)?;
+    if unit.len() > 512 || local_site.len() > 512 || local_site.contains("::") ||
+        local_site.chars().any(char::is_control) {
+        return Err("invalid site identity".into());
+    }
+    let (owner, ordinal) = local_site.rsplit_once("/site/").ok_or("invalid site identity")?;
+    if owner.is_empty() || ordinal.is_empty() || !ordinal.bytes().all(|b| b.is_ascii_digit()) ||
+        (ordinal.len() > 1 && ordinal.starts_with('0')) || ordinal.parse::<u64>().is_err() {
+        return Err("invalid site identity".into());
+    }
+    let key = format!("{unit}::{local_site}");
+    let owner = format!("{unit}::{owner}");
+    store.with_query_budget(|| store.read_snapshot(|s| {
+        if crate::coverage::manifest(&s.conn)? != expected_manifest ||
+            fact_digest(&s.conn)? != expected_facts || config(&s.conn)? != expected_config {
+            return Err("stale or mismatched site snapshot".into());
+        }
+        let found: bool = s.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM site_keys k JOIN units u ON u.id=k.unit_id JOIN functions f ON f.unit_id=k.unit_id AND f.key=k.fn WHERE u.path=?1 AND k.key=?2 AND k.fn=?3 AND u.outcome='accepted' AND f.rejected IS NULL)",
+            params![unit,key,owner], |r| r.get(0)).map_err(err)?;
+        Ok(found)
+    }))
+}
+
 fn load(db:&Connection)->Result<Option<Snapshot>>{
     let meta:Option<(i64,String,String)>=db.query_row("SELECT fact_generation,config_sha256,facts_sha256 FROM dep_snapshot_v1 WHERE singleton=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(err)?;
     let mut manifest=Manifest::new();

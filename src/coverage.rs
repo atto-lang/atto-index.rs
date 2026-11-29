@@ -16,7 +16,7 @@ fn hash(v: &Value) -> Result<String> {
         Sha256::digest(serde_json::to_vec(v).map_err(err)?)
     ))
 }
-fn manifest(db: &Connection) -> Result<String> {
+pub(crate) fn manifest(db: &Connection) -> Result<String> {
     let mut q=db.prepare("SELECT path,sha256,compiler,compiler_version,compiler_git_sha,schema,outcome FROM units ORDER BY path COLLATE BINARY LIMIT 100001").map_err(err)?;
     let rows = q
         .query_map([], |r| {
