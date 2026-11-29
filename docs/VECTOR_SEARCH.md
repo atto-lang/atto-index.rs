@@ -141,3 +141,10 @@ an extracted file before projecting compiler declarations. Rust integration test
 cover pinned history, literal paths, LFS/size rejection and source binding;
 execution remains pending. A separate synthetic Git CLI reference exercised
 6 positive and 11 rejection cases locally (not production Rust execution).
+
+The finite design model `formal/vector_provenance_model.py` enumerates all
+1,024 combinations of binary repository, commit, path and digest identities,
+and facts path/digest. Both normal and optimized Python execution passed:
+16 accepted states, 240 digest-only mutant witnesses and 16 commit-blind
+mutant witnesses. The model specifies the intended admission contract, not
+production refinement: persistent repository/scope binding is still missing.
