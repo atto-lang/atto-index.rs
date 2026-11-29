@@ -4,7 +4,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
-from pr_snapshot import snapshot, match_evidence
+from pr_snapshot import snapshot, match_evidence, parse_merge_tree, digest
 
 
 class SnapshotTests(unittest.TestCase):
@@ -53,6 +53,31 @@ class SnapshotTests(unittest.TestCase):
         self.assertIsNone(s['snapshot']['candidate_tree'])
         self.assertIsNone(s['candidate_changes'])
         self.assertEqual(s['semantic_status'], 'UNKNOWN')
+        stages = s['conflict_stages']
+        self.assertEqual([r['stage'] for r in stages], [1, 2, 3])
+        for r, commit in zip(stages, (self.o, b, h)):
+            self.assertEqual(r['object_id'], self.git('rev-parse', commit + ':shared'))
+            self.assertEqual(r['path_hex'], 'shared'.encode().hex())
+        self.assertEqual(s['snapshot']['conflict_stages_sha256'], digest(stages))
+
+    def test_delete_modify_conflict(self):
+        self.git('rm', '--', 'shared')
+        self.git('commit', '-qm', 'delete')
+        b = self.git('rev-parse', 'HEAD')
+        self.git('checkout', '-qb', 'topic', self.o)
+        h = self.commit('shared', 'modified\n')
+        s = self.snap(b, h)
+        self.assertEqual(s['snapshot']['state'], 'conflicted')
+        self.assertEqual([r['stage'] for r in s['conflict_stages']], [1, 3])
+
+    def test_conflict_path_with_tabs_and_newlines(self):
+        name = 'tab\tline\nfile'
+        o = self.commit(name, 'original\n')
+        b = self.commit(name, 'base\n')
+        self.git('checkout', '-qb', 'topic', o)
+        h = self.commit(name, 'head\n')
+        s = self.snap(b, h)
+        self.assertEqual({r['path_hex'] for r in s['conflict_stages']}, {name.encode().hex()})
 
     def test_base_advance_changes_identity(self):
         b, h = self.branches()
@@ -74,6 +99,20 @@ class SnapshotTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             subprocess.check_call(['git','clone','-q','--depth=1',self.root.as_uri(),d])
             with self.assertRaises(ValueError): snapshot(d,'atto-lang/example',1,self.o,self.o)
+
+
+class StageParserTests(unittest.TestCase):
+    def test_stage_subsets_and_order(self):
+        tree = b'a' * 40 + b'\0'
+        records = [b'100644 ' + b'b' * 40 + b' ' + str(i).encode() + b'\tfile\0' for i in (1, 2, 3)]
+        for mask in range(8):
+            selected = [r for i, r in enumerate(records) if mask & (1 << i)]
+            for perm in itertools.permutations(selected):
+                _, stages = parse_merge_tree(tree + b''.join(perm), 40, 1)
+                self.assertEqual([r['stage'] for r in stages], [i+1 for i in range(3) if mask & (1 << i)])
+        for bad in (records[0] + records[0], records[0].replace(b' 1\t', b' 4\t'), b'bad\0', records[0][:-1]):
+            with self.assertRaises(ValueError): parse_merge_tree(tree + bad, 40, 1)
+        with self.assertRaises(ValueError): parse_merge_tree(tree + records[0], 40, 0)
 
 
 class EvidenceTests(unittest.TestCase):
