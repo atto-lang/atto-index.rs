@@ -8,6 +8,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Web boundary model and browser asset
         run: |
+          python3 tests/parity/vector_projection.py
+          python3 -O tests/parity/vector_projection.py
           python3 tests/parity/triad_admission.py
           python3 tests/parity/frozen_inputs.py
           python3 -O tests/parity/frozen_inputs.py

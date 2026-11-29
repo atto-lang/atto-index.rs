@@ -48,3 +48,41 @@ def projection(rows):
             raise ValueError("incomplete parameter inventory")
         out[key]=digest([TEMPLATE,name,owner,ret,suspends,[ordered[i] for i in range(arity)]])
     return out
+
+
+def selftest():
+    from itertools import permutations
+    fn=["function","f/2","日本語",2,"top","int",False]
+    a=["param","f/2#a@0","f/2","a","int",0,False]
+    b=["param","f/2#b@0","f/2","b","int",1,True]
+    rows=[fn,a,b]
+    expected={"f/2":digest([TEMPLATE,"日本語","top","int",False,[["a","int",False],["b","int",True]]])}
+    for order in permutations(rows):
+        if projection(list(order))!=expected:
+            raise RuntimeError("order-dependent projection")
+    rejected=0
+    for bad in ([fn,a],[fn,a,b,a],[fn,fn,a,b],[fn,a,[*b[:5],0,True]],
+                [fn,a,[*b[:5],True,True]],[fn,a,[*b[:6],1]],
+                [fn,a,[*b[:2],"other/2",*b[3:]]],
+                [[*fn[:2],"bad\x00name",*fn[3:]],a,b]):
+        try:
+            projection(bad)
+        except ValueError:
+            rejected+=1
+        else:
+            raise RuntimeError("invalid projection accepted")
+    mutations=0
+    for changed in ([[*fn[:4],"class",*fn[5:]],a,b],
+                    [[*fn[:5],"bool",False],a,b],
+                    [[*fn[:6],True],a,b],
+                    [fn,[*a[:4],"bool",0,False],b],
+                    [fn,a,[*b[:6],False]],
+                    [fn,[*a[:5],1,False],[*b[:5],0,True]]):
+        if projection(changed)==expected:
+            raise RuntimeError("semantic mutation ignored")
+        mutations+=1
+    print(f"6 orderings, {rejected} rejects, {mutations} mutations")
+
+
+if __name__ == "__main__":
+    selftest()
