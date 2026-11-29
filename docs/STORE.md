@@ -37,3 +37,5 @@ Manifest publication additionally requires the canonical SHA-256 of the ordered 
 
 ### Atomic combined publication (host API)
 `dependency_store::apply_combined` stages unit replacements/deletions and the complete manifest inside one IMMEDIATE transaction. Requires expected base generation, base inventory digest, compiler refresh identity and independently prepared final fact digest. Any error rolls back both layers. A no-op does not advance generation or rewrite rows. Compiler-produced fingerprints, normal CLI update integration and authenticated reanalysis receipts remain pending.
+
+Combined publication also checks the expected *base* configuration SHA-256 (or explicit absence) in the transaction. The intended new identity alone cannot identify a prior snapshot. The monotone fixed-point reference model assumes finite dimension changes and explicit transfer edges; it is not a proof that arbitrary compiler summaries converge.

@@ -186,6 +186,8 @@ fn publish_in_tx(tx:&rusqlite::Transaction<'_>,expected:i64,config_sha256:&str,f
 pub struct CombinedRefresh<'a>{
     pub base_generation:i64,
     pub base_facts_sha256:&'a str,
+    /// None only for a store without a published refresh identity.
+    pub base_config_sha256:Option<&'a str>,
     pub units:&'a [crate::ingest::PreparedUnit],
     pub removed:&'a [String],
     pub identity:&'a str,
@@ -204,6 +206,9 @@ pub struct CombinedPublication{
 pub fn apply_combined(store:&mut Store,change:&CombinedRefresh<'_>)->Result<CombinedPublication>{
     if change.identity.is_empty(){return Err("empty refresh identity".into());}
     let tx=store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let prior:Option<String>=tx.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
+    let prior=prior.map(|v|crate::update::hex_sha256(v.as_bytes()));
+    if prior.as_deref()!=change.base_config_sha256{return Err("base compiler configuration changed; retry".into());}
     if fact_digest(&tx)?!=change.base_facts_sha256{return Err("base fact inventory changed; retry".into());}
     let (fact_rows,removed_units,generation)=crate::ingest::apply_refresh_in_tx(
         &tx,change.base_generation,change.units,change.removed,Some(change.identity))?;

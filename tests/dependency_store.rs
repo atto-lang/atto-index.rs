@@ -120,8 +120,12 @@ fn combined_publication_rolls_back_facts_on_manifest_failure(){
     let next=manifest(&staged);let all=next.keys().cloned().collect();
     let units=[fixture("pay_v2.jsonl","pay_v2.atto")];
     let empty=BTreeSet::new();
-    let mut change=CombinedRefresh{base_generation:1,base_facts_sha256:&before,units:&units,removed:&[],identity:"config",
+    let cfg=hex_sha256(b"config");
+    let mut change=CombinedRefresh{base_generation:1,base_facts_sha256:&before,base_config_sha256:Some(&cfg),units:&units,removed:&[],identity:"config",
         final_facts_sha256:&after,manifest:&next,reanalyzed:&empty};
+    change.base_config_sha256=None;
+    assert!(apply_combined(&mut s,&change).is_err());
+    change.base_config_sha256=Some(&cfg);
     assert!(apply_combined(&mut s,&change).is_err());
     assert_eq!(s.generation().unwrap(),1);
     assert_eq!(capture_fact_digest(&s).unwrap(),before);
@@ -141,7 +145,7 @@ fn combined_publication_rolls_back_facts_on_manifest_failure(){
     assert_eq!(current(&s).unwrap().unwrap().manifest,next);
     assert_eq!(capture_fact_digest(&s).unwrap(),after);
     assert!(apply_combined(&mut s,&change).is_err());
-    let noop=CombinedRefresh{base_generation:2,base_facts_sha256:&after,units:&[],removed:&[],identity:"config",
+    let noop=CombinedRefresh{base_generation:2,base_facts_sha256:&after,base_config_sha256:Some(&cfg),units:&[],removed:&[],identity:"config",
         final_facts_sha256:&after,manifest:&next,reanalyzed:&empty};
     let p=apply_combined(&mut s,&noop).unwrap();
     assert_eq!((p.fact_rows,p.removed_units,p.manifest.rewritten,p.manifest.removed,p.manifest.generation),(0,0,0,0,2));

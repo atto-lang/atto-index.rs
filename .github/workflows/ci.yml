@@ -14,6 +14,8 @@ jobs:
           python3 formal/coverage_site_model.py
           python3 formal/refresh_admission_model.py
           python3 formal/dependency_sqlite_transitions.py
+          python3 formal/combined_publication_model.py
+          python3 formal/dependency_fixed_point_model.py
           python3 formal/dependency_edges.py
           python3 -O formal/dependency_edges.py
           node tests/web_browser.test.js
