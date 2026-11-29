@@ -1,0 +1,53 @@
+"""Exact pair inventory for scoped declaration parity, not producer attestation."""
+import itertools
+import hashlib
+
+def pair_inventory(producers, declarations, receipts):
+    if len(producers) not in (3, 4) or len(set(producers)) != len(producers):
+        raise ValueError("invalid producer inventory")
+    if set(declarations) != set(producers):
+        raise ValueError("incomplete declaration inventory")
+    expected = list(itertools.combinations(producers, 2))
+    seen = {}
+    for left, right, report_bytes in receipts:
+        pair = (left, right)
+        if pair not in expected or pair in seen or not isinstance(report_bytes, bytes) or not report_bytes:
+            raise ValueError("missing, duplicate or invalid pair receipt")
+        seen[pair] = {
+            "left": left, "right": right,
+            "left_fact_sha256": declarations[left]["fact_sha256"],
+            "right_fact_sha256": declarations[right]["fact_sha256"],
+            "report_sha256": hashlib.sha256(report_bytes).hexdigest(),
+        }
+    if set(seen) != set(expected):
+        raise ValueError("incomplete pair inventory")
+    return [seen[pair] for pair in expected]
+
+
+def selftest():
+    import unittest
+    class Cases(unittest.TestCase):
+        def test_subsets_and_permutations(self):
+            producers = ("rs", "java", "llvm", "js")
+            declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()} for p in producers}
+            pairs = [(a,b,b'report') for a,b in itertools.combinations(producers,2)]
+            count = 0
+            for mask in range(64):
+                subset = [p for i,p in enumerate(pairs) if mask & (1<<i)]
+                for permutation in itertools.permutations(subset):
+                    if mask == 63:
+                        self.assertEqual(pair_inventory(producers,declarations,permutation),
+                                         pair_inventory(producers,declarations,pairs))
+                    else:
+                        with self.assertRaises(ValueError):
+                            pair_inventory(producers,declarations,permutation)
+                    count += 1
+            self.assertEqual(count,1957)
+            for bad in (pairs+[pairs[0]], [(pairs[0][1],pairs[0][0],b'report')]+pairs[1:],
+                        [('rs','unknown',b'report')]+pairs[1:], [('rs','java',b'')]+pairs[1:]):
+                with self.assertRaises(ValueError):
+                    pair_inventory(producers,declarations,bad)
+    result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Cases))
+    if not result.wasSuccessful(): raise SystemExit(1)
+
+if __name__ == "__main__": selftest()
