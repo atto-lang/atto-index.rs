@@ -58,6 +58,7 @@ pub fn parse(text: &str) -> Result<Unit> {
         return Err(format!("facts: invalid outcome '{}'", unit.outcome));
     }
     let mut fns = std::collections::BTreeSet::new();
+    let mut sites = std::collections::BTreeSet::new();
     for (i, l) in lines {
         let n = i + 1;
         let v: Value = serde_json::from_str(l).map_err(|e| format!("facts line {n}: {e}"))?;
@@ -75,6 +76,18 @@ pub fn parse(text: &str) -> Result<Unit> {
         }
         if v.get("line").and_then(Value::as_i64).is_none() {
             return Err(format!("facts line {n}: missing integer field 'line'"));
+        }
+        if kind == "site" {
+            if let Some(id)=v.get("id") {
+                let key=id.as_str().ok_or("site id must be a string")?;
+                let owner=s(&v,"fn",n)?;
+                let prefix=format!("{owner}/site/");
+                let ordinal=key.strip_prefix(&prefix).ok_or("site key must belong to its function")?;
+                let parsed=ordinal.parse::<u64>().map_err(|_|"invalid site ordinal")?;
+                if ordinal!=parsed.to_string() || key.contains("::") || key.starts_with("builtin:") || key.len()>512 || !sites.insert(key.to_owned()) {
+                    return Err("invalid or duplicate site key".into());
+                }
+            }
         }
         unit.records.push(v);
     }

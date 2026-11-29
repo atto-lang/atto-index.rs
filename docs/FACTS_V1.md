@@ -59,3 +59,17 @@ A function whose body contains constructs the exporter does not model lists them
 ## Positions
 
 Positions are 1-based lines and Unicode-scalar columns (the compiler's `Pos`). The current producer has start positions only (`precision: "start-pos"`). `end_line` is derived from the last statement site.
+
+### Optional compiler-issued site key (v1 additive)
+A site may carry an explicit local `id` of form `<fn>/site/<ordinal>`,
+where ordinal is canonical unsigned decimal, assigned by the checked-body
+site enumeration. The store qualifies it as `<unit>::<id>`. Legacy sites
+without IDs remain unbound; duplicate or foreign-function site keys reject
+the unit. The identifier is position-independent within the same checked
+body traversal but edits can change enumeration; exact manifest/map binding
+is still mandatory. This is a region candidate, not a claim that branch,
+error or cleanup obligations are complete or that any probe executed.
+Other compiler producers must implement equivalent checked site enumeration
+and versioned identity; cross-backend identity parity is not established.
+Reopen a legacy store with the writer to install the additive site_keys table,
+then reingest compiler facts carrying IDs.

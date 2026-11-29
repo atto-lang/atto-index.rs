@@ -75,6 +75,14 @@ CREATE TABLE IF NOT EXISTS sites (
   unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
   fn TEXT NOT NULL, line INTEGER NOT NULL, col INTEGER NOT NULL, guard TEXT
 );
+-- Explicit compiler-issued site identity; legacy positional sites remain
+-- queryable but cannot be joined to runtime evidence by a guessed key.
+CREATE TABLE IF NOT EXISTS site_keys (
+  unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+  key TEXT NOT NULL PRIMARY KEY, fn TEXT NOT NULL,
+  line INTEGER NOT NULL, col INTEGER NOT NULL, guard TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_site_keys_unit ON site_keys(unit_id);
 CREATE INDEX IF NOT EXISTS ix_functions_unit ON functions(unit_id);
 CREATE INDEX IF NOT EXISTS ix_functions_qname ON functions(qname);
 CREATE INDEX IF NOT EXISTS ix_bindings_unit ON bindings(unit_id);

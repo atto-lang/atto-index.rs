@@ -62,9 +62,8 @@ pub fn gaps(store:&Store,map:&str,after:i64,limit:u32)->Result<Value>{
     let next=rows.last().map(|r|r.0);
     let mut gaps=Vec::new();
     for (ordinal,id,kind,symbol,file,line,col,covered,asserted) in rows {
-        // v1 site records have no stable individual key. Only exact function,
-        // binding or guard keys can join; never guess by source line/name.
-        let mut q=tx.prepare("SELECT 'function',f.key,u.path FROM functions f JOIN units u ON f.unit_id=u.id WHERE f.key=?1 UNION ALL SELECT 'binding',b.key,u.path FROM bindings b JOIN units u ON b.unit_id=u.id WHERE b.key=?1 UNION ALL SELECT 'guard',g.key,u.path FROM guards g JOIN units u ON g.unit_id=u.id WHERE g.key=?1 LIMIT 2").map_err(err)?;
+        // Only explicit compiler-issued keys can join; never guess from source positions.
+        let mut q=tx.prepare("SELECT 'function',f.key,u.path FROM functions f JOIN units u ON f.unit_id=u.id WHERE f.key=?1 UNION ALL SELECT 'binding',b.key,u.path FROM bindings b JOIN units u ON b.unit_id=u.id WHERE b.key=?1 UNION ALL SELECT 'guard',g.key,u.path FROM guards g JOIN units u ON g.unit_id=u.id WHERE g.key=?1 UNION ALL SELECT 'site',s.key,u.path FROM site_keys s JOIN units u ON s.unit_id=u.id WHERE s.key=?1 LIMIT 2").map_err(err)?;
         let candidates=q.query_map([&id],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
         let mapping=if candidates.len()==1{"matched"}else if candidates.is_empty(){"unmapped"}else{"ambiguous"};
         gaps.push(json!({"ordinal":ordinal,"semantic_id":id,"kind":kind,"symbol":symbol,"file":file,"line":line,"column":col,"covered":covered,"has_eligible_assertion":asserted,"mapping":mapping,"static_candidates":candidates}));

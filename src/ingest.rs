@@ -108,6 +108,7 @@ fn insert_unit(tx: &rusqlite::Transaction<'_>, unit: &Unit, source: Option<&str>
         let mut fl_ins = tx.prepare("INSERT INTO flows(unit_id,fn,dst,src,rel,line,col,guard) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)").map_err(err)?;
         let mut g_ins = tx.prepare("INSERT INTO guards(unit_id,key,fn,parent,form,arm,line,col,text,reads,negates) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)").map_err(err)?;
         let mut s_ins = tx.prepare("INSERT INTO sites(unit_id,fn,line,col,guard) VALUES(?1,?2,?3,?4,?5)").map_err(err)?;
+        let mut sk_ins=tx.prepare("INSERT INTO site_keys(unit_id,key,fn,line,col,guard) VALUES(?1,?2,?3,?4,?5,?6)").map_err(err)?;
         for v in &unit.records {
             let fnk = q_opt(u, v, "fn");
             let (line, col) = (int(v, "line"), int(v, "col"));
@@ -160,6 +161,10 @@ fn insert_unit(tx: &rusqlite::Transaction<'_>, unit: &Unit, source: Option<&str>
                 }
                 "site" => {
                     s_ins.execute(params![uid, fnk, line, col, guard]).map_err(err)?;
+                    if let Some(key)=v.get("id").and_then(Value::as_str) {
+                        sk_ins.execute(params![uid,qualify(u,key),fnk,line,col,guard]).map_err(err)?;
+                        rows+=1;
+                    }
                 }
                 other => return Err(format!("unreachable record kind {other}")),
             }
