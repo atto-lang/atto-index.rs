@@ -1,3 +1,4 @@
+import {verifyScalarCfg} from '../formal/scalar_cfg_checker.mjs';
 import {verifyScalarCfgViaSsa} from '../tools/scalar-cfg-ssa-bridge.mjs';
 const unit='src/μ.atto',hash='a'.repeat(64);
 const edge=(target,...args)=>({target,args});
@@ -67,3 +68,30 @@ for(const order of [0,1,2,3]){
  matrix++;valid+=Number(expected);
 }
 console.log(JSON.stringify({cases,admitted,rejected:cases-admitted,matrix,matrixAdmitted:valid}));
+
+// Direct primary-checker admission, before any secondary normalization.
+let lexicalCases=0,lexicalAdmitted=0;
+function primaryExpect(d,ok){
+ let got=false;
+ try{verifyScalarCfg(d);got=true;}catch(e){if(ok)throw e;}
+ if(got!==ok)throw Error('primary lexical admission mismatch');
+ lexicalCases++;lexicalAdmitted+=Number(got);
+}
+const single=()=>doc([fn('main',[],'int',[b('entry',[],[c(0,1)],ret(0))])]);
+for(const cp of [...Array.from({length:256},(_,i)=>i),0x2028,0x2029,0xd800,0xdc00,0xfffd,0x1f600]){
+ const s=String.fromCodePoint(cp);
+ let d=single();d.functions[0].entry='entry'+s;d.functions[0].blocks[0].id='entry'+s;
+ primaryExpect(d,(cp>=65&&cp<=90)||(cp>=97&&cp<=122)||(cp>=48&&cp<=57)||cp===95);
+ d=single();d.source_sha256+=s;primaryExpect(d,false);
+ d=single();d.functions[0].blocks[0].ops[0].integer='1'+s;primaryExpect(d,cp>=48&&cp<=57);
+}
+for(const mutate of [
+ d=>d.functions[0].blocks[0].ops[0].id=-0,
+ d=>d.functions[0].blocks[0].term.value=-0,
+ d=>d.functions[0].blocks[0].ops[0].id=65536,
+ d=>d.functions[0].blocks[0].term.value=0.5
+]){const d=single();mutate(d);primaryExpect(d,false);}
+primaryExpect(single(),true);
+const minusZeroConstant=single();minusZeroConstant.functions[0].blocks[0].ops[0].integer='-0';
+primaryExpect(minusZeroConstant,true); // existing decimal normalization contract
+console.log(JSON.stringify({lexicalCases,lexicalAdmitted,lexicalRejected:lexicalCases-lexicalAdmitted}));
