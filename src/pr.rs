@@ -763,20 +763,104 @@ fn choose_candidate(repo: &Path, base: &str, head: &str, merge_code: i32,
 
 /// Backward-compatible branch-only preview; does not analyze an integrated tree.
 pub fn analyze(opts: &PrOptions) -> Result<Value> {
-    analyze_inner(opts, false, None)
+    analyze_inner(opts, false, None, None)
 }
 
 /// Local pinned analysis: no remote fetch. Compiler and Git object store
 /// must be trusted. A conflict without a submitted resolution has no candidate.
 pub fn analyze_pinned(opts: &PrOptions, resolution: Option<&str>) -> Result<Value> {
+    analyze_pinned_to_db(opts, resolution, None)
+}
+
+pub fn analyze_pinned_to_db(opts: &PrOptions, resolution: Option<&str>, destination: Option<&Path>) -> Result<Value> {
     if !valid_oid(&opts.base) || !valid_oid(&opts.head) || opts.base.len() != opts.head.len()
         || resolution.is_some_and(|r| !valid_oid(r) || r.len() != opts.base.len()) {
         return Err("full same-format Git commit OIDs required".into());
     }
-    analyze_inner(opts, true, resolution)
+    analyze_inner(opts, true, resolution, destination)
 }
 
-fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&str>) -> Result<Value> {
+// Stage a self-contained DB on the destination filesystem. Only a complete
+// analysis can publish it, and hard_link never replaces an existing entry.
+// Operator owns the destination directory; concurrent hostile filesystem
+// mutation is outside this profile. No claim of power-loss durability.
+struct CandidateDb {
+    dir: PathBuf,
+    destination: PathBuf,
+}
+impl CandidateDb {
+    fn new(destination: &Path) -> Result<Self> {
+        let name = destination.file_name().ok_or("candidate DB must name a file")?;
+        let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let parent = parent.canonicalize().map_err(err)?;
+        let destination = parent.join(name);
+        Self::check_destination(&destination)?;
+        let dir = parent.join(format!(".atto-pr-db-{}-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)] {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir).map_err(err)?;
+        Ok(Self { dir, destination })
+    }
+    fn check_destination(path: &Path) -> Result<()> {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(suffix);
+            match std::fs::symlink_metadata(PathBuf::from(name)) {
+                Ok(_) => return Err("candidate DB destination or sidecar already exists".into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(err(e)),
+            }
+        }
+        Ok(())
+    }
+    fn path(&self) -> PathBuf { self.dir.join("candidate.sqlite") }
+    fn build(&self, side: &Side) -> Result<Value> {
+        if side.is_empty() || side.values().any(|(_,_,f)| f.unit.outcome != "accepted") {
+            return Err("cannot publish empty or rejected candidate index".into());
+        }
+        let path = self.path();
+        let mut store = crate::store::Store::open(&path)?;
+        for (_,_,f) in side.values() {
+            crate::ingest::replace_unit(&mut store, &f.unit, Some(&f.source), 0, 0)?;
+        }
+        let receipt = crate::coverage::pr_snapshot(&store)?;
+        // A hard-linked SQLite file must not depend on an unlinked WAL.
+        let mode: String = store.conn.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0)).map_err(err)?;
+        if !mode.eq_ignore_ascii_case("delete") { return Err("cannot seal candidate SQLite journal".into()); }
+        let integrity: String = store.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(err)?;
+        if integrity != "ok" { return Err("candidate SQLite integrity check failed".into()); }
+        store.conn.close().map_err(|(_,e)|err(e))?;
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut name=path.as_os_str().to_os_string(); name.push(suffix);
+            match std::fs::symlink_metadata(PathBuf::from(name)) {
+                Ok(_) => return Err("unsealed candidate SQLite sidecar".into()),
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(err(e)),
+            }
+        }
+        let sealed=crate::store::Store::open_readonly(&path)?;
+        if crate::coverage::pr_snapshot(&sealed)? != receipt {
+            return Err("sealed candidate snapshot changed".into());
+        }
+        drop(sealed);
+        std::fs::File::open(&path).map_err(err)?.sync_all().map_err(err)?;
+        Ok(receipt)
+    }
+    fn publish(&self) -> Result<()> {
+        Self::check_destination(&self.destination)?;
+        std::fs::hard_link(self.path(), &self.destination).map_err(err)
+    }
+}
+impl Drop for CandidateDb {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); }
+}
+
+fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&str>, destination: Option<&Path>) -> Result<Value> {
     if git_ok(&opts.repo, &["rev-parse", "--is-shallow-repository"])?.trim() != "false" {
         return Err("shallow Git history is insufficient for PR analysis".into());
     }
@@ -818,6 +902,10 @@ fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&
     let candidate_tree = if include_candidate {
         choose_candidate(&opts.repo, &base, &head, code, &mt, resolution)?
     } else { None };
+    if destination.is_some() && candidate_tree.is_none() {
+        return Err("cannot publish unresolved candidate index".into());
+    }
+    let staged = destination.map(CandidateDb::new).transpose()?;
     let scratch = Scratch::new()?;
     let compiler = resolve_compiler(&opts.attoc)?;
     let binary = compiler_digest(&compiler)?;
@@ -838,10 +926,14 @@ fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&
             (Some(tree), Some(m)) => {
                 // Reuse native ingestion and snapshot receipt algorithms; do not
                 // independently reimplement canonical fact/manifest hashing.
-                let receipt = candidate_static_receipt(m)?;
+                let receipt = match &staged {
+                    Some(db) => db.build(m)?,
+                    None => candidate_static_receipt(m)?,
+                };
                 json!({
                 "status":"analyzed_declared_facts", "tree":tree, "resolution_commit":resolution,
                 "requires_resolution_review":resolution.is_some(), "static_receipt":receipt,
+                "static_database":staged.as_ref().map(|db|db.destination.to_string_lossy().into_owned()),
                 "base_to_candidate":diff(&s_base,m),
                 "head_to_candidate":diff(&s_head,m), "ancestor_to_candidate":diff(&s_mb,m),
                 "rejected_units":m.iter().filter(|(_,(_,_,f))|f.unit.outcome=="rejected")
@@ -963,7 +1055,7 @@ fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&
                 rejected.len()
             ));
         }
-        Ok(json!({
+        let report = json!({
             "base": {"ref": opts.base, "commit": base}, "head": {"ref": opts.head, "commit": head}, "merge_base": mb,
             "compiler_version": identity.compiler_version, "compiler_binary_sha256": binary, "summary": summary,
             "head_changes": head_changes, "base_changes": base_changes, "impact": impact,
@@ -972,7 +1064,9 @@ fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&
             "textual_conflicts": textual, "semantic_conflicts": semantic,
             "rejected_head_units": rejected, "coverage": coverage,
             "freshness": "facts from pinned Git objects; cache headers validated against source and compiler identity; trusted cache required; no remote freshness or semantic completeness claim",
-        }))
+        });
+        if let Some(db) = &staged { db.publish()?; }
+        Ok(report)
     })()
 }
 
@@ -1133,5 +1227,46 @@ mod candidate_receipt_tests {
         assert!(candidate_static_receipt(&Side::new()).unwrap().is_null());
         side.values_mut().next().unwrap().2.unit.outcome="rejected".into();
         assert!(candidate_static_receipt(&side).unwrap().is_null());
+    }
+}
+
+#[cfg(test)]
+mod candidate_db_tests {
+    use super::*;
+    #[test]
+    fn staged_db_is_sealed_and_never_clobbers() {
+        let scratch=Scratch::new().unwrap();
+        let dest=scratch.0.join("out.sqlite");
+        let unit=crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        let source=include_str!("../tests/fixtures/src/pay.atto").to_owned();
+        let mut side=Side::new();
+        side.insert(unit.path.clone(),("blob".into(),summarize(&unit,&source),
+            Facts{unit,source,fact_bytes:0}));
+        let db=CandidateDb::new(&dest).unwrap();
+        assert!(!dest.exists());
+        let receipt=db.build(&side).unwrap();
+        assert_eq!(receipt,candidate_static_receipt(&side).unwrap());
+        assert!(!dest.exists());
+        std::fs::write(&dest,b"existing").unwrap();
+        assert!(db.publish().is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(),b"existing");
+        std::fs::remove_file(&dest).unwrap();
+        db.publish().unwrap();
+        drop(db);
+        let read=crate::store::Store::open_readonly(&dest).unwrap();
+        assert_eq!(receipt,crate::coverage::pr_snapshot(&read).unwrap());
+        assert!(CandidateDb::new(&dest).is_err());
+    }
+    #[test]
+    fn stage_drop_and_stale_sidecar_leave_no_publication() {
+        let scratch=Scratch::new().unwrap();
+        let dest=scratch.0.join("out.sqlite");
+        let db=CandidateDb::new(&dest).unwrap();
+        let path=db.dir.clone();
+        assert!(db.build(&Side::new()).is_err());
+        drop(db);
+        assert!(!path.exists() && !dest.exists());
+        std::fs::write(scratch.0.join("out.sqlite-wal"),b"stale").unwrap();
+        assert!(CandidateDb::new(&dest).is_err());
     }
 }
