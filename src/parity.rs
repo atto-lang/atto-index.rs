@@ -216,7 +216,11 @@ pub fn compare_source_bound(left:&str,right:&str,source:&[u8])->Result<Value>{
     let mut report=compare(left,right)?;
     let mut blockers=Vec::new();
     if l.sha256!=hash || r.sha256!=hash {blockers.push("source_digest_mismatch");}
-    if l.compiler.trim().is_empty() || r.compiler.trim().is_empty() || l.compiler==r.compiler {
+    // Names are opaque declared producer identities, but whitespace/control
+    // aliases must not manufacture a second producer from the same name.
+    let valid_name = |name: &str| !name.is_empty()
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control());
+    if !valid_name(&l.compiler) || !valid_name(&r.compiler) || l.compiler==r.compiler {
         blockers.push("distinct_producers_required");
     }
     if l.compiler_version.trim().is_empty() || r.compiler_version.trim().is_empty() {
@@ -229,7 +233,7 @@ pub fn compare_source_bound(left:&str,right:&str,source:&[u8])->Result<Value>{
         let functions:Vec<_>=unit.records.iter().filter(|v|v["kind"]=="function").collect();
         if functions.is_empty() || functions.iter().any(|f|f["coverage"]!="full"
             || !f["gaps"].as_array().is_some_and(Vec::is_empty)
-            || !f["rejected"].is_null()){
+            || !f.get("rejected").is_some_and(Value::is_null)){
             blockers.push(if label=="left"{"left_empty_or_partial"}else{"right_empty_or_partial"});
         }
     }
