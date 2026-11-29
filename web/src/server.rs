@@ -135,7 +135,7 @@ mod tests {
                             for path in ["/","/api/v1/schema","/api/v1/query"] {
                                 for extra in [false,true] {
                                     let uri=if extra {format!("{path}?x=1")}else{path.into()};
-                                    let mut b=Request::builder().method(method.clone()).uri(uri);
+                                    let mut b=axum::http::Request::builder().method(method.clone()).uri(uri);
                                     for (k,v) in [("host",host),("origin",origin),("authorization",auth),("content-type",mime)] {
                                         if let Some(v)=v {b=b.header(k,v);}
                                     }
@@ -159,8 +159,8 @@ mod tests {
         let a=App{host:"127.0.0.1:7420".into(),origin:"http://127.0.0.1:7420".into(),
             bearer:"Bearer session".into(),schema:Value::Null,
             query:Box::new(|_|Ok(Value::Null)),slots:Arc::new(Semaphore::new(1))};
-        let r=Request::builder().uri("/api/v1/schema").header("host",&a.host)
-            .header("authorization",&a.bearer).header("authorization",&a.bearer).body(Body::empty()).unwrap();
+        let r=axum::http::Request::builder().uri("/api/v1/schema").header("host",a.host.as_str())
+            .header("authorization",a.bearer.as_str()).header("authorization",a.bearer.as_str()).body(Body::empty()).unwrap();
         assert_eq!(authorize(&a,&r),Err(StatusCode::UNAUTHORIZED));
     }
 }
