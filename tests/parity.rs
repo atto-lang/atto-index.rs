@@ -40,8 +40,10 @@ fn rs_and_java_facts_are_identical_position_free() {
                 .collect();
             assert!(!functions.is_empty(), "{c}: empty function inventory");
             assert!(
-                functions.iter().all(|r| r["coverage"] == "full"
-                    && r["gaps"].as_array().is_some_and(Vec::is_empty)),
+                functions
+                    .iter()
+                    .all(|r| r["coverage"] == "full"
+                        && r["gaps"].as_array().is_some_and(Vec::is_empty)),
                 "{c}: incomplete fixture is not full-profile evidence"
             );
         }

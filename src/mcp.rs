@@ -23,6 +23,8 @@ pub struct ServeOptions {
     pub attoc: PathBuf,
     /// Extra databases ATTACHed read-only (e.g. `runtime` = atto-coverage).
     pub attach: Vec<(String, PathBuf)>,
+    /// Expose PR analysis only with operator opt-in.
+    pub allow_pr: bool,
 }
 
 fn s(props: &[(&str, &str, &str)], required: &[&str]) -> Value {
@@ -65,6 +67,7 @@ pub fn tools() -> Value {
         {"name":"atto_index_coverage_manifest","description":"Declared static manifest fingerprint for the compiler-native facts v1 profile.","inputSchema":s(&[],&[])},
         {"name":"atto_index_coverage_maps","description":"List coverage maps in the operator-attached runtime database and compare declared static manifests.","inputSchema":s(&[("after","string","map ID cursor"),("limit","integer","1..100")],&[])},
         {"name":"atto_index_coverage_gaps","description":"Find unhit or unasserted critical sites for an exact map with matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
+        {"name":"atto_query","description":"Read-only AQL preview","inputSchema":s(&[("query","string","AQL query")],&["query"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
     ])
@@ -88,6 +91,12 @@ pub fn call_tool(
     name: &str,
     a: &Value,
 ) -> Result<Value> {
+    if name == "atto_query" {
+        if a.as_object().map(|o| o.len()) != Some(1) {
+            return Err("expected only query".into());
+        }
+        return crate::web_queries::query(store, text(a, "query")?);
+    }
     // Coverage helpers already own their complete multi-database read transaction.
     if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps") {
         return call_tool_snapshot(store,root,name,a);
@@ -275,7 +284,15 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                 "instructions": "Compiler-derived semantic index of an AttoLang workspace. Prefer these tools over grep for: who calls X, how can execution reach file:LINE, which variables are related to V (across functions/actors), what conditions guard a line, what a change impacts. Answers carry coverage gaps and certainty; absence of an edge in a 'partial' function is not evidence of absence."
             })),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tools()})),
+            "tools/list" => {
+                let mut t = tools();
+                if opts.allow_pr && opts.root.is_some() {
+                    if let Some(a) = t.as_array_mut() {
+                        a.push(pr_tool());
+                    }
+                }
+                Ok(json!({"tools": t}))
+            }
             "tools/call" => {
                 let name = req
                     .pointer("/params/name")
@@ -287,6 +304,9 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     .cloned()
                     .unwrap_or(json!({}));
                 let r = (|| -> Result<Value> {
+                    if name == "atto_index_pr" {
+                        return pr_call(&opts, &args);
+                    }
                     if opts.auto_refresh {
                         if let Some(root) = &opts.root {
                             let mut w = Store::open(&opts.db)?;
@@ -322,4 +342,33 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         };
         reply(&mut stdout, &id, result).map_err(crate::err)?;
     }
+}
+
+fn pr_tool() -> Value {
+    json!({"name":"atto_index_pr",
+        "description":"Fresh, PR-scoped semantic report for merging or reviewing: compiles the merge base, base tip and head tip straight from git objects (cached by blob), then reports functions added/removed/modified on each side (with signature, call, guard and lineage changes), transitive callers of what the PR changed, textual conflicts (git merge-tree) with the functions involved, semantic conflicts git cannot see (both sides changed a function; one side calls what the other removed/re-signatured or changed), and changed-code coverage from exact-build atto-coverage evidence. Use before resolving conflicts or approving a merge.",
+        "inputSchema": s(&[("base","string","base ref, e.g. main or origin/main"),("head","string","head ref, e.g. refs/atto-index/pr/42 or a branch"),("depth","integer","caller depth for impact (default 3)")], &["base","head"])})
+}
+
+fn pr_call(opts: &ServeOptions, a: &Value) -> Result<Value> {
+    let root = opts
+        .root
+        .as_ref()
+        .ok_or("atto_index_pr needs serve --root")?;
+    if !opts.allow_pr {
+        return Err("atto_index_pr is disabled (start the server with --allow-pr)".into());
+    }
+    crate::pr::analyze(&crate::pr::PrOptions {
+        repo: root.clone(),
+        base: text(a, "base")?.to_string(),
+        head: text(a, "head")?.to_string(),
+        attoc: opts.attoc.clone(),
+        cache: root.join(".atto").join("index").join("pr-cache"),
+        runtime: opts
+            .attach
+            .iter()
+            .find(|(n, _)| n == "runtime")
+            .map(|(_, p)| p.clone()),
+        impact_depth: num(a, "depth", 3),
+    })
 }

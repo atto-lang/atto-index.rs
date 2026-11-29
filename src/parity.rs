@@ -31,7 +31,7 @@ const DROP: &[&str] = &[
     "diagnostic",
 ];
 
-fn canonical(v: &Value) -> String {
+pub(crate) fn canonical(v: &Value) -> String {
     let mut v = v.clone();
     if let Some(m) = v.as_object_mut() {
         for k in DROP {
