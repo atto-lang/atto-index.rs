@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 from triad_admission import strict_json, canonical_rows, require_fields, require_report
+from frozen_inputs import read_regular, verify_frozen
 
 def executable(key, default=None):
     value=os.environ.get(key,default)
@@ -37,7 +38,7 @@ def run(args, root):
 
 def projection(facts, source, key, producer):
     rows=[strict_json(line) for line in facts.splitlines() if line.strip()]
-    if not rows or rows[0].get("kind")!="unit":
+    if not rows or any(not isinstance(row, dict) for row in rows) or rows[0].get("kind")!="unit":
         raise RuntimeError("missing unit header")
     header=rows[0]
     expected={"schema":"atto-index-facts-v1","unit":key,"source_sha256":sha(source),
@@ -47,6 +48,8 @@ def projection(facts, source, key, producer):
         raise RuntimeError("missing producer version")
     result=[]
     for r in rows[1:]:
+        if r["kind"]=="unit":
+            raise RuntimeError("duplicate unit header")
         if r["kind"]=="function":
             result.append(["function",r["id"],r["qname"],r["arity"],r["owner"],r["ret"],r["suspends"]])
         elif r["kind"]=="binding" and r["role"]=="param":
@@ -101,33 +104,41 @@ def main():
             src.write_bytes(source)
             logical="src/"+src.name
             paths={k:root/(name+"."+k+".jsonl") for k in producers}
-            run([rs,"--check",str(src),"--index",str(paths["rs"]),"--index-unit",logical],root)
-            paths["java"].write_bytes(run([java,"-cp",cp,"dev.oreslang.launcher.OresMain","--index-facts-v1",str(src),logical],root))
-            paths["llvm"].write_bytes(run([llvm,"--index-facts-v1",str(src),logical],root))
+            frozen={src:sha(source)}
+            commands={
+                "rs":[rs,"--check",str(src),"--index",str(paths["rs"]),"--index-unit",logical],
+                "java":[java,"-cp",cp,"dev.oreslang.launcher.OresMain","--index-facts-v1",str(src),logical],
+                "llvm":[llvm,"--index-facts-v1",str(src),logical],
+            }
             if with_js:
-                paths["js"].write_bytes(run([node,js,"--index-facts-v1",str(src),logical],root))
+                commands["js"]=[node,js,"--index-facts-v1",str(src),logical]
             declarations={}
-            for kind,path in paths.items():
-                if path.stat().st_size>16*1024*1024:
-                    raise RuntimeError("fact stream exceeds fixture profile budget")
-                data=path.read_bytes()
+            for kind in producers:
+                verify_frozen(frozen)
+                path=paths[kind]
+                output=run(commands[kind],root)
+                verify_frozen(frozen)
+                if kind!="rs":
+                    with path.open("xb") as out:
+                        out.write(output)
+                data=read_regular(path)
                 actual,header=projection(data,source,logical,"atto-source."+kind)
                 if actual!=canonical_rows(expected):
                     raise RuntimeError(f"{name}/{kind}: declaration inventory differs from independent oracle")
                 declarations[kind]={"fact_sha256":sha(data),"declared_version":header["compiler_version"],
                                     "declared_revision":header.get("compiler_git_sha"),"rows":len(actual)}
+                frozen[path]=sha(data)
+                verify_frozen(frozen)
             pairs=0
             for left,right in itertools.combinations(paths,2):
+                verify_frozen(frozen)
                 report=strict_json(run([index,"parity-declarations",str(src),str(paths[left]),str(paths[right])],root))
+                verify_frozen(frozen)
                 require_report(report,source,logical,left,right,sum(row[0]=="function" for row in expected))
                 pairs+=1
             if pairs!=len(producers)*(len(producers)-1)//2:
                 raise RuntimeError("missing pair comparison")
-            if src.read_bytes()!=source:
-                raise RuntimeError("fixture source changed during comparison")
-            for kind,path in paths.items():
-                if sha(path.read_bytes())!=declarations[kind]["fact_sha256"]:
-                    raise RuntimeError("fact stream changed during comparison")
+            verify_frozen(frozen)
             evidence.append({"case":name,"source_sha256":sha(source),"producers":declarations,"pairs":pairs})
     for key,entry in identities.items():
         if sha(Path(entry["path"]).read_bytes())!=entry["sha256"]:
