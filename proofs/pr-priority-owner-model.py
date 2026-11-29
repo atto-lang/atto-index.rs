@@ -4,6 +4,7 @@ import pathlib
 import sqlite3
 
 sql = (pathlib.Path(__file__).resolve().parents[1] / 'src/pr_priority_candidates.sql').read_text()
+link_sql = (pathlib.Path(__file__).resolve().parents[1] / 'src/coverage_site_candidates.sql').read_text()
 db = sqlite3.connect(':memory:')
 db.executescript('''CREATE TABLE units(id INTEGER PRIMARY KEY,path TEXT);
 INSERT INTO units VALUES(1,'a.atto'),(2,'b.atto');
@@ -32,6 +33,11 @@ for entry, owner, other, site, kind in itertools.product(variants, variants, var
             if row is not None and row[0] == 1 and row[3] is None: expected.append(('site','owner'))
     args = ('key','a.atto',1,1,kind)
     actual = db.execute(sql,args).fetchall()
+    linked = db.execute(link_sql,args).fetchall()
+    # Both production SQL paths must make identical match/ambiguity decisions.
+    # In this finite fixture all matching region/error candidates have owner "owner".
+    projected = [(k, key if k == 'function' else 'owner') for k,key,unit in linked]
+    if sorted(projected) != sorted(actual): raise AssertionError((entry,owner,other,site,kind,projected,actual))
     if sorted(actual) != sorted(expected): raise AssertionError((entry,owner,other,site,kind,actual,expected))
     for i, mutant in enumerate(mutants):
         counts[i] += sorted(db.execute(mutant,args).fetchall()) != sorted(expected)

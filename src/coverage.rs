@@ -142,18 +142,16 @@ fn site_report(store: &Store, map: &str, after: i64, limit: u32, only_gaps: bool
     for (ordinal, id, kind, symbol, file, line, col, covered, asserted) in rows {
         // Require explicit compiler-issued key plus independent unit/start-position consistency; never guess from positions.
         let mut q=tx.prepare(include_str!("coverage_site_candidates.sql")).map_err(err)?;
-        let candidates=q.query_map(params![&id,&file,line,col],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+        let candidates=q.query_map(params![&id,&file,line,col,&kind],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+        // Broad lookup is diagnostic only; it can never authorize a match.
         let (mapping, reason) = match candidates.as_slice() {
-            [] => ("unmapped", "no_exact_key_unit_and_position"),
-            [candidate] => {
-                let actual = candidate["kind"].as_str().unwrap_or("");
-                if (kind == "function" && actual != "function") ||
-                   (kind == "region" && actual != "site") {
-                    ("unmapped", "incompatible_static_kind")
-                } else {
-                    ("matched", "exact_declared_key_unit_and_position")
-                }
+            [] => {
+                let mut diagnostic=tx.prepare(include_str!("coverage_site_diagnostics.sql")).map_err(err)?;
+                let has_exact=diagnostic.exists(params![&id,&file,line,col]).map_err(err)?;
+                if has_exact { ("unmapped", "incompatible_static_kind_or_owner") }
+                else { ("unmapped", "no_exact_key_unit_and_position") }
             }
+            [_] => ("matched", "exact_declared_key_unit_and_position"),
             _ => ("ambiguous", "multiple_exact_candidates"),
         };
         gaps.push(json!({"ordinal":ordinal,"semantic_id":id,"kind":kind,"symbol":symbol,"file":file,"line":line,"column":col,"covered":covered,"has_eligible_assertion":asserted,"mapping":mapping,"mapping_reason":reason,"static_candidates":candidates}));
@@ -329,7 +327,6 @@ mod pr_candidate_tests {
         assert_eq!(candidate_class(Some("a"),Some("a"),None,Some("a")).1,"expected_fingerprint_not_preserved");
     }
 }
-
 
 /// Produce a historical test-priority request using only exact declared
 /// function and statement keys. Callers must independently pin the historical

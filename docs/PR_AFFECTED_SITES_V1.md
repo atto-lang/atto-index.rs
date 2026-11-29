@@ -4,3 +4,5 @@
  
 
 Executed production SQL against an independent SQLite oracle: 5,184/5,184 finite inventories; all six predicate-removal mutants detected (348, 132, 648, 324, 648, 432 counterexamples). SQL blob 48a431a51363758cbd47e6618c64e526fa5b0123; model blob b3064506ac4888a64b51fc3f692de38c28aaa2e2. Native Rust unexecuted. Aligns typed candidate semantics with #26; overlapping coverage.rs/tests must be reconciled before merge.
+
+Reconciled the bridge with #26 typed coverage linkage and the expanded eight-site transport fixture. Both query paths retain exact key/unit/position/kind and same-unit non-rejected owner requirements. A SQL differential model compares the two paths on bounded candidate inventories; historical priority cannot omit required tests.
