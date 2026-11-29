@@ -7,6 +7,9 @@ fn run() -> Result<()> {
     let path = Path::new(p(2)?);
     match (command,a.len()) {
         ("init",4) => println!("{}",serde_json::to_string(&Index::initialize(path,p(3)?)?.status()?)?),
+        ("mcp",3) => atto_index::mcp::serve(&mut Index::open(path,false)?)?,
+        ("related",7) | ("reverse-related",7) => println!("{}",serde_json::to_string(
+            &Index::open(path,false)?.related(p(3)?,p(4)?,p(5)?.parse()?,p(6)?.parse()?,command=="reverse-related")?)?),
         ("status",3) => println!("{}",serde_json::to_string(&Index::open(path,false)?.status()?)?),
         ("apply",4) => {
             let delta: Delta = serde_json::from_slice(&fs::read(p(3)?)?)?;
@@ -19,7 +22,7 @@ fn run() -> Result<()> {
         ("paths",8) | ("reverse-paths",8) => println!("{}",serde_json::to_string(
             &Index::open(path,false)?.paths(p(3)?,p(4)?,p(5)?,p(6)?.parse()?,p(7)?.parse()?,command=="reverse-paths")?)?),
         _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
-            "usage: atto-index init DB CONFIG | status DB | apply DB DELTA | affected DB LIMIT ROOT... | find DB NAME LIMIT | paths/reverse-paths DB FROM TO KIND DEPTH BUDGET").into()),
+            "usage: atto-index mcp DB | related/reverse-related DB ROOT KIND DEPTH LIMIT | init DB CONFIG | status DB | apply DB DELTA | affected DB LIMIT ROOT... | find DB NAME LIMIT | paths/reverse-paths DB FROM TO KIND DEPTH BUDGET").into()),
     }
     Ok(())
 }
