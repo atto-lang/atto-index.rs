@@ -54,7 +54,7 @@ fn authorized(r:&Request,port:u16,token:&str)->bool{
     host(r,port)&&r.headers.get("origin").is_some_and(|o|o==&format!("http://{}",r.headers["host"]))
     &&r.headers.get("authorization").and_then(|v|v.strip_prefix("Bearer ")).is_some_and(|v|equal(v,token))
     &&r.headers.get("content-type").is_some_and(|v|v=="application/json")
-    &&r.headers.get("sec-fetch-site").map_or(true,|v|v=="same-origin")
+    &&r.headers.get("sec-fetch-site").is_none_or(|v|v=="same-origin")
 }
 fn send(s:&mut TcpStream,status:&str,ty:&str,body:&[u8])->io::Result<()>{
     let head=format!("HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n\r\n",body.len());
@@ -116,5 +116,44 @@ pub fn serve(port:u16,title:&str,schema:Value,query:impl Fn(&str)->Result<Value,
             let headers=BTreeMap::from([("host".into(),if h{"localhost:7401"}else{"evil.test:7401"}.into()),("origin".into(),if o{"http://localhost:7401"}else{"http://evil.test"}.into()),("authorization".into(),format!("Bearer {}",if a{token.as_str()}else{"wrong"})),("content-type".into(),if c{"application/json"}else{"text/plain"}.into()),("sec-fetch-site".into(),if f{"same-origin"}else{"cross-site"}.into())]);
             let r=Request{method:"POST".into(),path:"/api/query".into(),headers,body:vec![]};assert_eq!(authorized(&r,7401,&token),h&&o&&a&&c&&f);
         }}}}}
+    }
+}
+
+#[cfg(test)]
+mod socket_tests {
+    use super::*;
+    use std::net::Shutdown;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[test]
+    fn actual_loopback_socket_enforces_dispatch_boundary() {
+        let listener=TcpListener::bind((std::net::Ipv4Addr::LOCALHOST,0)).unwrap();
+        let port=listener.local_addr().unwrap().port();
+        let token="x".repeat(40);
+        let worker_token=token.clone();
+        let worker=std::thread::spawn(move||{
+            let calls=AtomicUsize::new(0);
+            for _ in 0..4{
+                let (mut socket,_)=listener.accept().unwrap();
+                handle(&mut socket,port,&worker_token,"Atto",&json!({}),&|q|{
+                    calls.fetch_add(1,Ordering::Relaxed);
+                    assert_eq!(q,"FROM coverage.maps");Ok(json!([{"ok":true}]))
+                }).unwrap();
+            }
+            assert_eq!(calls.load(Ordering::Relaxed),1);
+        });
+        let exchange=|origin:&str,bearer:&str,body:&str|{
+            let mut s=TcpStream::connect((std::net::Ipv4Addr::LOCALHOST,port)).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(s,"POST /api/query HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+            s.shutdown(Shutdown::Write).unwrap();
+            let mut out=String::new();s.read_to_string(&mut out).unwrap();out
+        };
+        let origin=format!("http://127.0.0.1:{port}");
+        assert!(exchange("http://evil.test",&token,r#""FROM coverage.maps""#).starts_with("HTTP/1.1 403"));
+        assert!(exchange(&origin,"wrong",r#""FROM coverage.maps""#).starts_with("HTTP/1.1 403"));
+        assert!(exchange(&origin,&token,r#"{"query":"FROM coverage.maps"}"#).starts_with("HTTP/1.1 400"));
+        let out=exchange(&origin,&token,r#""FROM coverage.maps""#);
+        assert!(out.starts_with("HTTP/1.1 200"));assert!(out.contains(r#"{"data":[{"ok":true}]}"#));
+        worker.join().unwrap();
     }
 }
