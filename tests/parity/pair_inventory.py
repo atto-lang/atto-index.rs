@@ -3,7 +3,7 @@ import itertools
 import hashlib
 
 def pair_inventory(producers, declarations, receipts):
-    if len(producers) not in (3, 4, 5) or len(set(producers)) != len(producers):
+    if len(producers) not in (3, 4, 5, 7) or len(set(producers)) != len(producers):
         raise ValueError("invalid producer inventory")
     if set(declarations) != set(producers):
         raise ValueError("incomplete declaration inventory")
@@ -99,6 +99,31 @@ def selftest():
                     "left_fact_sha256":declarations[left]["fact_sha256"],
                     "right_fact_sha256":declarations[right]["fact_sha256"],
                     "report_sha256":hashlib.sha256(raw).hexdigest()})
+        def test_seven_producer_complete_inventory(self):
+            producers = ("rs","java","llvm","js","net","cranelift","forge")
+            declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()} for p in producers}
+            pairs = [(a,b,(a+":"+b).encode()) for a,b in itertools.combinations(producers,2)]
+            full = pair_inventory(producers,declarations,pairs)
+            self.assertEqual(len(full),21)
+            # Every single missing edge, duplicate edge, reversed edge and
+            # adjacent interchange is covered. Complete sets are order-independent.
+            for i in range(21):
+                omitted=pairs[:i]+pairs[i+1:]
+                a,b,raw=pairs[i]
+                for bad in (omitted,pairs+[pairs[i]],pairs[:i]+[(b,a,raw)]+pairs[i+1:],
+                            pairs[:i]+[(a,b,b"")]+pairs[i+1:]):
+                    with self.assertRaises(ValueError):
+                        pair_inventory(producers,declarations,bad)
+                rotated=pairs[i:]+pairs[:i]
+                self.assertEqual(pair_inventory(producers,declarations,rotated),full)
+                self.assertEqual(pair_inventory(producers,declarations,list(reversed(rotated))),full)
+                self.assertEqual(full[i],{"left":a,"right":b,
+                    "left_fact_sha256":declarations[a]["fact_sha256"],
+                    "right_fact_sha256":declarations[b]["fact_sha256"],
+                    "report_sha256":hashlib.sha256(raw).hexdigest()})
+            for missing in producers:
+                with self.assertRaises(ValueError):
+                    pair_inventory(producers,{k:v for k,v in declarations.items() if k!=missing},pairs)
     result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Cases))
     if not result.wasSuccessful(): raise SystemExit(1)
 
