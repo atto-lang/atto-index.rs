@@ -23,8 +23,8 @@ jobs:
           python3 formal/dependency_fixed_point_model.py
           python3 -B formal/pr_dependency_receipt_model.py
           python3 -B -O formal/pr_dependency_receipt_model.py
-          PYTHONPATH=tools python3 -B -m unittest test_dependency_evidence test_dependency_json
-          PYTHONPATH=tools python3 -B -O -m unittest test_dependency_evidence test_dependency_json
+          PYTHONPATH=tools python3 -B -m unittest test_dependency_evidence test_dependency_json test_dependency_depth
+          PYTHONPATH=tools python3 -B -O -m unittest test_dependency_evidence test_dependency_json test_dependency_depth
           PYTHONPATH=tools python3 -B -m unittest test_interface_projection test_interface_fixture test_revision_inputs
           PYTHONPATH=tools python3 -B -O -m unittest test_interface_projection test_interface_fixture test_revision_inputs
           python3 formal/dependency_edges.py
