@@ -114,7 +114,8 @@ def main():
             src=root/(name+".atto")
             src.write_bytes(source)
             # Exercise the shared logical identity contract through every CLI.
-            logical=('src/日本語/é 😀 "quoted"/'+name if name in ("scalar_chain","main_arithmetic") else "src/"+src.name)
+            logical=('src/日本語/é 😀 "quoted"/scalar_chain.atto' if name=="scalar_chain" else
+                     'src/日本語/é 😀 "quoted"/main_arithmetic' if name=="main_arithmetic" else "src/"+src.name)
             paths={k:root/(name+"."+k+".jsonl") for k in producers}
             frozen={src:sha(source)}
             commands={

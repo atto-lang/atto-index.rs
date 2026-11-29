@@ -91,6 +91,13 @@ pub fn maps(store: &Store, after: &str, limit: u32) -> Result<Value> {
     Ok(json!({"maps":rows,"truncated":truncated,"next_after":next}))
 }
 pub fn gaps(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
+    site_report(store, map, after, limit, true)
+}
+/// Inspect every declared site, not just uncovered/unasserted sites.
+pub fn links(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
+    site_report(store, map, after, limit, false)
+}
+fn site_report(store: &Store, map: &str, after: i64, limit: u32, only_gaps: bool) -> Result<Value> {
     if !hex64(map) || after < -1 || !(1..=100).contains(&limit) {
         return Err("invalid coverage pagination".into());
     }
@@ -108,9 +115,9 @@ pub fn gaps(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
         return Err("missing or stale static manifest binding".into());
     }
     let mut rows = {
-        let mut q=tx.prepare("SELECT s.ordinal,s.semantic_id,s.kind,s.symbol,s.file,s.line,s.column_no,s.covered,EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=s.map_id AND a.ordinal=s.ordinal) FROM runtime.cov_index_sites_v1 s WHERE s.map_id=?1 AND s.ordinal>?2 AND (s.covered=0 OR (s.kind IN ('error','cleanup','ownership','cancellation','actor','resource') AND NOT EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=s.map_id AND a.ordinal=s.ordinal))) ORDER BY s.ordinal LIMIT ?3").map_err(err)?;
+        let mut q=tx.prepare("SELECT s.ordinal,s.semantic_id,s.kind,s.symbol,s.file,s.line,s.column_no,s.covered,EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=s.map_id AND a.ordinal=s.ordinal) FROM runtime.cov_index_sites_v1 s WHERE s.map_id=?1 AND s.ordinal>?2 AND (?4=0 OR s.covered=0 OR (s.kind IN ('error','cleanup','ownership','cancellation','actor','resource') AND NOT EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=s.map_id AND a.ordinal=s.ordinal))) ORDER BY s.ordinal LIMIT ?3").map_err(err)?;
         let v = q
-            .query_map(params![map, after, limit + 1], |r| {
+            .query_map(params![map, after, limit + 1, only_gaps], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
@@ -133,22 +140,26 @@ pub fn gaps(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
     let next = rows.last().map(|r| r.0);
     let mut gaps = Vec::new();
     for (ordinal, id, kind, symbol, file, line, col, covered, asserted) in rows {
-        // Only explicit compiler-issued keys can join, and the declared unit and start position must agree. Never guess from positions alone.
+        // Require explicit compiler-issued key plus independent unit/start-position consistency; never guess from positions.
         let mut q=tx.prepare(include_str!("coverage_site_candidates.sql")).map_err(err)?;
-        let candidates=q.query_map(params![&id,&file,line,col],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
-        let mapping = if candidates.len() == 1 {
-            "matched"
-        } else if candidates.is_empty() {
-            "unmapped"
-        } else {
-            "ambiguous"
+        let candidates=q.query_map(params![&id,&file,line,col,&kind],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+        // Broad lookup is diagnostic only; it can never authorize a match.
+        let (mapping, reason) = match candidates.as_slice() {
+            [] => {
+                let mut diagnostic=tx.prepare(include_str!("coverage_site_diagnostics.sql")).map_err(err)?;
+                let has_exact=diagnostic.exists(params![&id,&file,line,col]).map_err(err)?;
+                if has_exact { ("unmapped", "incompatible_static_kind_or_owner") }
+                else { ("unmapped", "no_exact_key_unit_and_position") }
+            }
+            [_] => ("matched", "exact_declared_key_unit_and_position"),
+            _ => ("ambiguous", "multiple_exact_candidates"),
         };
-        gaps.push(json!({"ordinal":ordinal,"semantic_id":id,"kind":kind,"symbol":symbol,"file":file,"line":line,"column":col,"covered":covered,"has_eligible_assertion":asserted,"mapping":mapping,"static_candidates":candidates}));
+        gaps.push(json!({"ordinal":ordinal,"semantic_id":id,"kind":kind,"symbol":symbol,"file":file,"line":line,"column":col,"covered":covered,"has_eligible_assertion":asserted,"mapping":mapping,"mapping_reason":reason,"static_candidates":candidates}));
     }
     tx.commit().map_err(err)?;
-    Ok(
-        json!({"map_id":map,"static_manifest_sha256":digest,"gaps":gaps,"truncated":truncated,"next_after":next,"scope":"declared coverage and assertion observations; not an independently supplied contract gate or source attestation"}),
-    )
+    let mut result = json!({"map_id":map,"static_manifest_sha256":digest,"truncated":truncated,"next_after":next,"scope":"declared exact key/unit/position correspondence and coverage observations; not compiler completeness, semantic equivalence, or release qualification"});
+    result[if only_gaps { "gaps" } else { "links" }] = json!(gaps);
+    Ok(result)
 }
 
 
@@ -159,7 +170,12 @@ pub fn gaps(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
 type PrSnapshot = (String, String, std::collections::BTreeMap<String,String>, std::collections::BTreeMap<String,String>);
 fn pr_snapshot_inner(store: &Store) -> Result<PrSnapshot> {
     let tx=store.conn.unchecked_transaction().map_err(err)?;
-    let digest=manifest(&tx)?;
+    let result=pr_snapshot_read(&tx)?;
+    tx.commit().map_err(err)?;
+    Ok(result)
+}
+fn pr_snapshot_read(tx:&Connection)->Result<PrSnapshot>{
+    let digest=manifest(tx)?;
     let mut units=std::collections::BTreeMap::new();
     let mut sources=std::collections::BTreeMap::new();
     {
@@ -183,7 +199,6 @@ fn pr_snapshot_inner(store: &Store) -> Result<PrSnapshot> {
     }
     if units.is_empty(){return Err("empty PR snapshot".into());}
     let id=hash(&json!({"schema":"atto-pr-static-snapshot-v1","manifest":digest,"units":units}))?;
-    tx.commit().map_err(err)?;
     Ok((id,digest,units,sources))
 }
 
@@ -311,4 +326,103 @@ mod pr_candidate_tests {
         assert_eq!(candidate_class(None,None,None,Some("extra")).1,"candidate_only_change");
         assert_eq!(candidate_class(Some("a"),Some("a"),None,Some("a")).1,"expected_fingerprint_not_preserved");
     }
+}
+
+/// Produce a historical test-priority request using only exact declared
+/// function and statement keys. Callers must independently pin the historical
+/// tree, snapshot, map and full test inventory. This is never a test skip gate.
+pub fn pr_affected_sites(store:&Store,request:&Value)->Result<Value>{
+    use std::collections::BTreeSet;
+    let fields=["map_id","source_tree","static_manifest_sha256","snapshot_id","affected_functions","expected_tests"];
+    let obj=request.as_object().ok_or("expected request object")?;
+    if obj.len()!=fields.len() || fields.iter().any(|k|!obj.contains_key(*k)){
+        return Err("invalid affected-sites request fields".into());
+    }
+    let get=|k:&str|request[k].as_str().ok_or_else(||format!("missing string {k}"));
+    let map=get("map_id")?;
+    let tree=get("source_tree")?;
+    let expected_manifest=get("static_manifest_sha256")?;
+    let snapshot=get("snapshot_id")?;
+    if !hex64(map)||!hex64(expected_manifest)||!hex64(snapshot)||
+       !matches!(tree.len(),40|64)||!tree.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))||
+       tree.bytes().all(|b|b==b'0') {return Err("invalid pinned evidence identity".into());}
+    fn ids(v:&Value,empty:bool)->Result<BTreeSet<String>>{
+        let a=v.as_array().ok_or("expected identity array")?;
+        if a.len()>4096||(!empty&&a.is_empty()){return Err("identity array budget or empty inventory".into());}
+        let mut out=BTreeSet::new();
+        for x in a{
+            let s=x.as_str().ok_or("expected string identity")?;
+            if s.is_empty()||s.len()>512||s.chars().any(char::is_control)||!out.insert(s.to_owned()){
+                return Err("invalid or duplicate identity".into());
+            }
+        }
+        Ok(out)
+    }
+    let affected=ids(&request["affected_functions"],true)?;
+    let tests=ids(&request["expected_tests"],false)?;
+    store.with_query_budget(|| {
+        let tx=store.conn.unchecked_transaction().map_err(err)?;
+        check_runtime(&tx)?;
+        let (actual_snapshot,digest,_,_)=pr_snapshot_read(&tx)?;
+        if actual_snapshot!=snapshot||digest!=expected_manifest{
+            return Err("stale static snapshot or manifest".into());
+        }
+        let (map_tree,binding,n):(String,Option<String>,i64)=tx.query_row(
+            "SELECT source_tree,static_manifest_sha256,site_count FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
+            [map],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
+        if map_tree!=tree||binding.as_deref()!=Some(expected_manifest)||!(1..=100000).contains(&n){
+            return Err("map/tree/manifest mismatch or map budget exceeded".into());
+        }
+        let mut unknown_functions=BTreeSet::new();
+        let mut no_mapped_sites=affected.clone();
+        let mut selected=BTreeSet::new();
+        let mut unmapped_count=0usize;
+        let mut seen_ids=BTreeSet::new();
+        {
+            let mut check=tx.prepare("SELECT EXISTS(SELECT 1 FROM functions WHERE key=?1)").map_err(err)?;
+            for key in &affected {
+                let exists:bool=check.query_row([key],|r|r.get(0)).map_err(err)?;
+                if !exists {unknown_functions.insert(key.clone());}
+            }
+            let mut q=tx.prepare("SELECT ordinal,semantic_id,kind,file,line,column_no FROM runtime.cov_index_sites_v1 WHERE map_id=?1 ORDER BY ordinal LIMIT 100001").map_err(err)?;
+            let mut rows=q.query([map]).map_err(err)?;
+            let mut candidates=tx.prepare(include_str!("pr_priority_candidates.sql")).map_err(err)?;
+            let mut count=0i64;
+            while let Some(r)=rows.next().map_err(err)? {
+                let ordinal:i64=r.get(0).map_err(err)?;
+                let id:String=r.get(1).map_err(err)?;
+                let kind:String=r.get(2).map_err(err)?;
+                let file:String=r.get(3).map_err(err)?;
+                let line:i64=r.get(4).map_err(err)?;
+                let col:i64=r.get(5).map_err(err)?;
+                if ordinal!=count||count>=n||id.is_empty()||id.len()>512||
+                   id.chars().any(char::is_control)||!seen_ids.insert(id.clone()) {
+                    return Err("invalid declared site inventory".into());
+                }
+                count+=1;
+                let found=candidates.query_map(params![id,file,line,col,kind],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))
+                    .map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+                match found.as_slice(){
+                    [(actual,owner)] if (kind=="function"&&actual=="function")||(matches!(kind.as_str(),"region"|"error")&&actual=="site")=>{
+                        if affected.contains(owner)&&!unknown_functions.contains(owner){
+                            selected.insert(id);
+                            no_mapped_sites.remove(owner);
+                            if selected.len()>4096{return Err("affected site budget exceeded".into());}
+                        }
+                    }
+                    _=>unmapped_count+=1
+                }
+            }
+            if count!=n{return Err("incomplete declared map inventory".into());}
+        }
+        let report=json!({"schema":"atto-pr-affected-sites-v1","snapshot_id":actual_snapshot,
+            "priority_request":{"map_id":map,"source_tree":tree,"static_manifest_sha256":digest,
+                "expected_tests":tests,"affected_sites":selected},
+            "unknown_affected_functions":unknown_functions,"affected_functions_without_mapped_sites":no_mapped_sites,
+            "unmapped_or_unsupported_map_sites":unmapped_count,"full_inventory_required":true,
+            "can_skip_tests":false,"merge_eligible":false,
+            "scope":"historical declared function/region/error correspondence only; no complete dependency or current test evidence claim"});
+        tx.commit().map_err(err)?;
+        Ok(report)
+    })
 }
