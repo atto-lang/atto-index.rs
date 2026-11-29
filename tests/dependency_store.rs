@@ -150,3 +150,65 @@ fn combined_publication_rolls_back_facts_on_manifest_failure(){
     let p=apply_combined(&mut s,&noop).unwrap();
     assert_eq!((p.fact_rows,p.removed_units,p.manifest.rewritten,p.manifest.removed,p.manifest.generation),(0,0,0,0,2));
 }
+
+#[test]
+fn combined_publication_pins_reader_and_rejects_stale_writer() {
+    use atto_index::dependency_store::{apply_combined, CombinedRefresh};
+    // Separate SQLite connections, not independent in-memory databases.
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let root = std::env::temp_dir().join(format!(
+        "atto-index-combined-wal-{}-{:?}", std::process::id(), std::thread::current().id()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let temp = Temp(root);
+    let path = temp.0.join("index.db");
+    let mut writer = Store::open(&path).unwrap();
+    let mut staged = Store::open_memory().unwrap();
+    for db in [&mut writer, &mut staged] {
+        apply_refresh_with_identity(db, 0, &[fixture("pay.jsonl", "pay.atto")], &[], Some("config")).unwrap();
+    }
+    let before = capture_fact_digest(&writer).unwrap();
+    let old = manifest(&writer);
+    let all = old.keys().cloned().collect();
+    let cfg = hex_sha256(b"config");
+    publish(&mut writer, 1, &cfg, &before, &old, &all).unwrap();
+    let reader = Store::open_readonly(&path).unwrap();
+    let mut stale_writer = Store::open(&path).unwrap();
+    let old_snapshot = current(&reader).unwrap().unwrap();
+    assert_eq!(old_snapshot.generation, 1);
+    apply_refresh_with_identity(&mut staged, 1, &[fixture("pay_v2.jsonl", "pay_v2.atto")], &[], Some("config")).unwrap();
+    let after = capture_fact_digest(&staged).unwrap();
+    let next = manifest(&staged);
+    let receipts = next.keys().cloned().collect();
+    let units = [fixture("pay_v2.jsonl", "pay_v2.atto")];
+    let change = CombinedRefresh {
+        base_generation: 1, base_facts_sha256: &before, base_config_sha256: Some(&cfg),
+        units: &units, removed: &[], identity: "config",
+        final_facts_sha256: &after, manifest: &next, reanalyzed: &receipts,
+    };
+    // read_snapshot must pin both the facts generation and manifest generation.
+    // Read SQL directly here: current() itself opens a read transaction.
+    reader.read_snapshot(|s| {
+        let pinned = |db: &Store| -> (i64, i64, String) {
+            let (manifest_generation, digest) = db.conn.query_row(
+                "SELECT fact_generation,facts_sha256 FROM dep_snapshot_v1 WHERE singleton=1",
+                [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            ).unwrap();
+            (db.generation().unwrap(), manifest_generation, digest)
+        };
+        assert_eq!(pinned(s), (1, 1, before.clone()));
+        assert_eq!(apply_combined(&mut writer, &change).unwrap().manifest.generation, 2);
+        assert!(apply_combined(&mut stale_writer, &change).is_err());
+        assert_eq!(pinned(s), (1, 1, before.clone()));
+        Ok(())
+    }).unwrap();
+    let fresh = current(&reader).unwrap().unwrap();
+    assert_eq!(fresh.generation, 2);
+    assert_eq!(fresh.facts_sha256, after);
+    assert_eq!(fresh.manifest, next);
+    assert_eq!(capture_fact_digest(&stale_writer).unwrap(), after);
+    assert_eq!(current(&stale_writer).unwrap().unwrap(), fresh);
+}
