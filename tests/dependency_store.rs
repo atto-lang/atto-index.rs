@@ -150,3 +150,40 @@ fn combined_publication_rolls_back_facts_on_manifest_failure(){
     let p=apply_combined(&mut s,&noop).unwrap();
     assert_eq!((p.fact_rows,p.removed_units,p.manifest.rewritten,p.manifest.removed,p.manifest.generation),(0,0,0,0,2));
 }
+
+#[test]
+fn pinned_pr_receipt_requires_exact_static_and_dependency_inventory(){
+    use atto_index::{coverage::pr_snapshot,dependency_store::pr_dependency_receipt};
+    let mut s=Store::open_memory().unwrap();
+    apply_refresh_with_identity(&mut s,0,&[fixture("pay.jsonl","pay.atto")],&[],Some("config")).unwrap();
+    let m=manifest(&s);
+    let all=m.keys().cloned().collect();
+    let facts=capture_fact_digest(&s).unwrap();
+    let cfg=hex_sha256(b"config");
+    let static_report=pr_snapshot(&s).unwrap();
+    let rows:Vec<_>=m.iter().map(|(id,e)|{
+        let f=&e.fingerprints;
+        let edges:Vec<_>=e.dependencies.iter().map(|d|{
+            let label=match d.dimension{Dimension::Interface=>"interface",Dimension::Implementation=>"implementation",Dimension::Analysis=>"analysis"};
+            serde_json::json!([d.target,label,d.consumed])
+        }).collect();
+        serde_json::json!([id,f.interface,f.implementation,f.analysis,edges])
+    }).collect();
+    let dep=hex_sha256(&serde_json::to_vec(&serde_json::json!(["atto-pr-dependency-manifest-v1",rows])).unwrap());
+    let pins=[static_report["snapshot_id"].as_str().unwrap(),static_report["static_manifest_sha256"].as_str().unwrap(),cfg.as_str(),facts.as_str(),dep.as_str()];
+    assert!(pr_dependency_receipt(&s,pins).is_err());
+    publish(&mut s,1,&cfg,&facts,&m,&all).unwrap();
+    let report=pr_dependency_receipt(&s,pins).unwrap();
+    assert_eq!(report["status"],"DECLARED_IDENTITY_MATCH");
+    assert_eq!(report["dependency_complete"],false);
+    assert_eq!(report["can_skip_tests"],false);
+    assert_eq!(report["merge_eligible"],false);
+    let other="f".repeat(64);
+    for i in 0..pins.len(){
+        let mut wrong=pins;
+        wrong[i]=&other;
+        assert!(pr_dependency_receipt(&s,wrong).is_err());
+    }
+    apply_refresh_with_identity(&mut s,1,&[fixture("pay_v2.jsonl","pay_v2.atto")],&[],Some("config")).unwrap();
+    assert!(pr_dependency_receipt(&s,pins).is_err());
+}
