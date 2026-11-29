@@ -13,6 +13,7 @@ atto-index: incremental, compiler-native semantic index for AttoLang
 USAGE
   atto-index pr snapshot DB\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
+  atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
   atto-index ingest FACTS.jsonl... [--db PATH] [--source FILE]
       Ingest atto-index-facts-v1 files produced by `attoc --index`.
   atto-index serve --mcp [--db PATH] [--root DIR] [--auto-refresh] [--attoc PATH] [--attach NAME=DB]
@@ -182,6 +183,20 @@ fn run() -> Result<Value, String> {
                 runtime: a.get("--runtime").map(PathBuf::from),
                 impact_depth: a.get("--depth").and_then(|d| d.parse().ok()).unwrap_or(3),
             })
+        }
+        "parity-declarations" => {
+            if a.pos.len() != 4 || !a.flags.is_empty() {
+                return Err("usage: atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl".into());
+            }
+            let source = std::fs::read(need(1, "SOURCE")?).map_err(|e| e.to_string())?;
+            let l = std::fs::read_to_string(need(2, "LEFT.jsonl")?).map_err(|e| e.to_string())?;
+            let r = std::fs::read_to_string(need(3, "RIGHT.jsonl")?).map_err(|e| e.to_string())?;
+            let v = atto_index::parity::compare_declarations(&source, &l, &r)?;
+            if v["equal"] != true {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                return Err("declaration facts differ".into());
+            }
+            Ok(v)
         }
         "parity" => {
             let l = std::fs::read_to_string(need(1, "LEFT.jsonl")?).map_err(|e| e.to_string())?;
