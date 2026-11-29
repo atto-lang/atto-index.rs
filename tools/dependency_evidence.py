@@ -6,6 +6,7 @@ import json
 import re
 import sys
 import unicodedata
+from dependency_json import strict_json
 
 MAX_FACTS = 16 * 1024 * 1024
 MAX_BUNDLE = 128 * 1024 * 1024
@@ -25,18 +26,6 @@ def require(ok, reason):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
-
-
-def strict_json(raw):
-    def pairs(items):
-        result = {}
-        for k, v in items:
-            require(k not in result, 'duplicate JSON key')
-            result[k] = v
-        return result
-    def bad(value):
-        raise ValueError('unsupported JSON number: ' + value)
-    return json.loads(raw, object_pairs_hook=pairs, parse_constant=bad, parse_float=bad)
 
 
 def canonical_unit(unit):
