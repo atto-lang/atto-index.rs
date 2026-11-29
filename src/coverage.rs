@@ -403,10 +403,10 @@ pub fn pr_affected_sites(store:&Store,request:&Value)->Result<Value>{
                     return Err("invalid declared site inventory".into());
                 }
                 count+=1;
-                let found=candidates.query_map(params![id,file,line,col],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))
+                let found=candidates.query_map(params![id,file,line,col,kind],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))
                     .map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
                 match found.as_slice(){
-                    [(actual,owner)] if (kind=="function"&&actual=="function")||(kind=="region"&&actual=="site")=>{
+                    [(actual,owner)] if (kind=="function"&&actual=="function")||(matches!(kind.as_str(),"region"|"error")&&actual=="site")=>{
                         if affected.contains(owner)&&!unknown_functions.contains(owner){
                             selected.insert(id);
                             no_mapped_sites.remove(owner);
@@ -424,7 +424,7 @@ pub fn pr_affected_sites(store:&Store,request:&Value)->Result<Value>{
             "unknown_affected_functions":unknown_functions,"affected_functions_without_mapped_sites":no_mapped_sites,
             "unmapped_or_unsupported_map_sites":unmapped_count,"full_inventory_required":true,
             "can_skip_tests":false,"merge_eligible":false,
-            "scope":"historical declared function/region correspondence only; no complete dependency or current test evidence claim"});
+            "scope":"historical declared function/region/error correspondence only; no complete dependency or current test evidence claim"});
         tx.commit().map_err(err)?;
         Ok(report)
     })
