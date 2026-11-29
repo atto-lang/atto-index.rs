@@ -267,9 +267,9 @@ fn run() -> Result<Value, String> {
                 if bytes.len()>max{return Err("parity input exceeds budget".into());}
                 Ok(bytes)
             }
-            let l=String::from_utf8(bounded(need(1,"LEFT.jsonl")?,64*1024*1024)?).map_err(|e|e.to_string())?;
-            let r=String::from_utf8(bounded(need(2,"RIGHT.jsonl")?,64*1024*1024)?).map_err(|e|e.to_string())?;
-            let src=bounded(need(3,"SOURCE.atto")?,16*1024*1024)?;
+            let l=String::from_utf8(bounded(&need(1,"LEFT.jsonl")?,64*1024*1024)?).map_err(|e|e.to_string())?;
+            let r=String::from_utf8(bounded(&need(2,"RIGHT.jsonl")?,64*1024*1024)?).map_err(|e|e.to_string())?;
+            let src=bounded(&need(3,"SOURCE.atto")?,16*1024*1024)?;
             let v=atto_index::parity::compare_source_bound(&l,&r,&src)?;
             if v["source_bound_profile_match"]!=true{
                 println!("{}",serde_json::to_string_pretty(&v).unwrap_or_default());
