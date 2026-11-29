@@ -185,6 +185,13 @@ fn declarations(unit: &crate::facts::Unit) -> Result<BTreeMap<String, Declaratio
     Ok(out)
 }
 
+// A shared declared-identity grammar for both parity profiles. This checks
+// spelling only; it does not authenticate the producer or its revision.
+fn canonical_producer(name: &str) -> bool {
+    name.strip_prefix("atto-source.").is_some_and(|suffix| !suffix.is_empty()
+        && suffix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+}
+
 /// Compare only the closed scalar declaration/ordered parameter projection.
 /// Source bytes are mandatory and independently hashed. Equality is explicitly
 /// not body, ownership, effect, runtime, or full fact parity.
@@ -195,10 +202,7 @@ pub fn compare_declarations(source: &[u8], left: &str, right: &str) -> Result<Va
     if l.sha256 != digest || r.sha256 != digest || l.path != r.path {
         return Err("declaration parity source digest or unit identity mismatch".into());
     }
-    let producer = |name: &str| name.strip_prefix("atto-source.")
-        .is_some_and(|suffix| !suffix.is_empty()
-            && suffix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
-    if l.compiler == r.compiler || !producer(&l.compiler) || !producer(&r.compiler)
+    if l.compiler == r.compiler || !canonical_producer(&l.compiler) || !canonical_producer(&r.compiler)
         || l.compiler_version.trim().is_empty() || r.compiler_version.trim().is_empty()
     {
         return Err("declaration parity requires distinct canonical declared compiler identities and versions".into());
@@ -236,11 +240,7 @@ pub fn compare_source_bound(left:&str,right:&str,source:&[u8])->Result<Value>{
     let mut report=compare(left,right)?;
     let mut blockers=Vec::new();
     if l.sha256!=hash || r.sha256!=hash {blockers.push("source_digest_mismatch");}
-    // Names are opaque declared producer identities, but whitespace/control
-    // aliases must not manufacture a second producer from the same name.
-    let valid_name = |name: &str| !name.is_empty()
-        && !name.chars().any(|c| c.is_whitespace() || c.is_control());
-    if !valid_name(&l.compiler) || !valid_name(&r.compiler) || l.compiler==r.compiler {
+    if !canonical_producer(&l.compiler) || !canonical_producer(&r.compiler) || l.compiler==r.compiler {
         blockers.push("distinct_producers_required");
     }
     if l.compiler_version.trim().is_empty() || r.compiler_version.trim().is_empty() {
