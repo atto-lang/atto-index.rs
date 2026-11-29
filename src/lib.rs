@@ -419,3 +419,5 @@ pub mod mcp;
 mod slice;
 pub use slice::{Direction, GraphSlice};
 pub mod coverage;
+
+pub mod pilot_compare;

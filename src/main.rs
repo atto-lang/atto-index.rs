@@ -6,6 +6,18 @@ fn run() -> Result<()> {
     let command = p(1)?;
     let path = Path::new(p(2)?);
     match (command,a.len()) {
+        ("compare-pilots",4) => {
+            use std::io::Read;
+            fn read_unit(path:&Path)->Result<atto_index::Unit>{
+                let mut bytes=Vec::new();
+                fs::File::open(path)?.take(16*1024*1024+1).read_to_end(&mut bytes)?;
+                if bytes.len()>16*1024*1024 {return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"pilot input too large").into());}
+                Ok(serde_json::from_slice(&bytes)?)
+            }
+            let comparison=atto_index::pilot_compare::compare(&read_unit(path)?,&read_unit(Path::new(p(3)?))?)?;
+            println!("{}",serde_json::to_string(&comparison)?);
+            if !comparison.matches{return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"pilot projection mismatch").into());}
+        }
         ("init",4) => println!("{}",serde_json::to_string(&Index::initialize(path,p(3)?)?.status()?)?),
         ("mcp",3) => atto_index::mcp::serve(&mut Index::open(path,false)?)?,
         ("mcp",4) => {
@@ -46,7 +58,7 @@ fn run() -> Result<()> {
         ("paths",8) | ("reverse-paths",8) => println!("{}",serde_json::to_string(
             &Index::open(path,false)?.paths(p(3)?,p(4)?,p(5)?,p(6)?.parse()?,p(7)?.parse()?,command=="reverse-paths")?)?),
         _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
-            "usage: atto index mcp STATIC_DB [RUNTIME_DB] | coverage-manifest STATIC_DB | coverage-gaps STATIC_DB RUNTIME_DB MAP_ID AFTER LIMIT | related/reverse-related DB ROOT KIND DEPTH LIMIT | init DB CONFIG | status DB | freshness DB MANIFEST | apply DB DELTA | affected DB LIMIT ROOT... | slice DB ROOT DIRECTION DEPTH NODES EDGES KIND... | find DB NAME LIMIT | paths/reverse-paths DB FROM TO KIND DEPTH BUDGET").into()),
+            "usage: atto index compare-pilots LEFT.json RIGHT.json | mcp STATIC_DB [RUNTIME_DB] | coverage-manifest STATIC_DB | coverage-gaps STATIC_DB RUNTIME_DB MAP_ID AFTER LIMIT | related/reverse-related DB ROOT KIND DEPTH LIMIT | init DB CONFIG | status DB | freshness DB MANIFEST | apply DB DELTA | affected DB LIMIT ROOT... | slice DB ROOT DIRECTION DEPTH NODES EDGES KIND... | find DB NAME LIMIT | paths/reverse-paths DB FROM TO KIND DEPTH BUDGET").into()),
     }
     Ok(())
 }
