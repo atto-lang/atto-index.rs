@@ -12,7 +12,7 @@ signal, never a call edge, ownership fact, proof, or merge authorization.
 - Explicit repository, immutable Git commit, model/revision/template/dimensions;
   content input digest and entity key. Caller identity/digest assertions are not
   authenticated. No external network access or automatic source disclosure.
-- Complete snapshot/profile replacement in a transaction, exact cosine top-k,
+- Immutable snapshot/profile publication in a transaction, exact cosine top-k,
   stable kind/key tie breaks, nonfinite/zero/dimension rejection, missing versus
   empty publication distinction, finite row/component/result budgets.
 - No new dependencies, compiler-runtime linkage or guest GC/JIT requirement.
@@ -62,9 +62,9 @@ atto index history "mailbox admission"
 operator-supplied `EmbeddingProvider`. Cache keys include repository and full
 profile; repeated content within a batch or across Git revisions avoids inference.
 The provider lane's cache is separate from arbitrary caller-supplied vectors in
-`publish`. Cache inserts and the complete snapshot replacement share one write
+`publish`. Cache inserts and the complete immutable snapshot publication share one write
 transaction; provider failure or conflicting concurrent cache writes abort
-publication. Input bytes are not stored. The caller must pin provider identity and
-serialize writers targeting the same snapshot. No remote provider is built in.
-Cache retention/eviction, immutable publication IDs, verified Git extraction and
+publication. Input bytes are not stored. The caller must pin provider identity. Identical inventory retries are no-ops;
+divergent retries for a pinned commit/profile reject instead of rewriting history. No remote provider is built in.
+Cache retention/eviction, explicit rebuild/retirement IDs, verified Git extraction and
 model manifest verification remain open. The cache is not globally size-bounded.

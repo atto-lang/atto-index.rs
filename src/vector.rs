@@ -163,8 +163,8 @@ impl VectorStore {
         Ok(Self { db })
     }
 
-    /// Atomically replace the complete supplied snapshot/profile.
-    /// A duplicate entity or malformed vector leaves the previous publication intact.
+    /// Publish an immutable complete supplied snapshot/profile.
+    /// Identical retries are no-ops; divergent retries leave the previous publication intact.
     /// A caller must bind the supplied identities and input digest to real Git objects;
     /// this API does not authenticate Git objects, model weights or provider output.
     pub fn publish(&mut self, s: &Scope<'_>, p: &Profile<'_>, entries: &[Entry]) -> Result<()> {
@@ -184,10 +184,37 @@ impl VectorStore {
     }
 
     fn replace(tx: &Transaction<'_>, s: &Scope<'_>, p: &Profile<'_>, entries: &[Entry]) -> Result<()> {
-        tx.execute(
-            "DELETE FROM vector_snapshots_v1 WHERE repository=?1 AND commit_id=?2 AND model=?3 AND revision=?4 AND template=?5 AND dimensions=?6",
+        // A commit/profile is an immutable inventory. Identical retries are no-ops.
+        // Compare the entire inventory, not just the count or a claimed digest.
+        let mut expected = BTreeMap::new();
+        for e in entries {
+            if expected.insert((e.kind.as_str(), e.key.as_str()), e).is_some() {
+                return Err("duplicate vector entity".into());
+            }
+        }
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM vector_snapshots_v1 WHERE repository=?1 AND commit_id=?2 AND model=?3 AND revision=?4 AND template=?5 AND dimensions=?6)",
             params![s.repository,s.commit,p.model,p.revision,p.template,p.dimensions as i64],
+            |r| r.get(0),
         ).map_err(err)?;
+        if exists {
+            let mut stmt = tx.prepare("SELECT kind,entity_key,input_sha256,embedding FROM vector_entries_v1 WHERE repository=?1 AND commit_id=?2 AND model=?3 AND revision=?4 AND template=?5 AND dimensions=?6 LIMIT ?7").map_err(err)?;
+            let mut rows = stmt.query(params![s.repository,s.commit,p.model,p.revision,p.template,p.dimensions as i64,(entries.len()+1) as i64]).map_err(err)?;
+            while let Some(row) = rows.next().map_err(err)? {
+                let k: String = row.get(0).map_err(err)?;
+                let key: String = row.get(1).map_err(err)?;
+                let digest: String = row.get(2).map_err(err)?;
+                let bytes: Vec<u8> = row.get(3).map_err(err)?;
+                let e = expected.remove(&(k.as_str(),key.as_str())).ok_or("conflicting vector snapshot inventory")?;
+                if digest != e.input_sha256 || bytes != encode(&e.vector) {
+                    return Err("conflicting vector snapshot content".into());
+                }
+            }
+            if !expected.is_empty() {
+                return Err("conflicting vector snapshot inventory".into());
+            }
+            return Ok(());
+        }
         tx.execute(
             "INSERT INTO vector_snapshots_v1 VALUES (?1,?2,?3,?4,?5,?6)",
             params![s.repository,s.commit,p.model,p.revision,p.template,p.dimensions as i64],
@@ -205,8 +232,8 @@ impl VectorStore {
     /// the repository/profile, and publish cache additions and snapshot together.
     /// No provider calls run inside the write transaction. A concurrent cache
     /// insertion with a different vector aborts publication, rather than silently
-    /// selecting between incompatible results. Snapshot writers must be serialized
-    /// by the operator if publishing different inventories for the same commit.
+    /// selecting between incompatible results. Divergent inventories for the same
+    /// commit/profile are rejected atomically.
     pub fn publish_inputs(
         &mut self,
         s: &Scope<'_>,
@@ -366,8 +393,10 @@ mod tests {
         assert!(db.publish(&s,&p,&[entry("zero",[0.,0.])]).is_err());
         assert!(db.search(&s,&p,&[0.,0.],1).is_err());
         assert_eq!(db.search(&s,&p,&[1.,0.],1).unwrap()[0].key,"original");
-        db.publish(&s,&p,&[]).unwrap();
-        assert!(db.search(&s,&p,&[1.,0.],1).unwrap().is_empty());
+        assert!(db.publish(&s,&p,&[]).is_err());
+        let empty = Scope { commit: "3333333333333333333333333333333333333333", ..s.clone() };
+        db.publish(&empty,&p,&[]).unwrap();
+        assert!(db.search(&empty,&p,&[1.,0.],1).unwrap().is_empty());
     }
     struct CountingProvider { calls: usize, fail: bool }
     impl EmbeddingProvider for CountingProvider {
@@ -424,8 +453,29 @@ mod tests {
         ],&mut provider).is_err());
         assert_eq!(provider.calls,count);
         provider.fail = false;
-        assert_eq!(db.publish_inputs(&s,&p,&[Input {kind:"file",key:"new",bytes:b"second"}],&mut provider).unwrap().inferred,1);
-        assert_eq!(db.search(&s,&p,&[0.,1.],1).unwrap()[0].key,"new");
+        let input = [Input {kind:"file",key:"new",bytes:b"second"}];
+        assert!(db.publish_inputs(&s,&p,&input,&mut provider).is_err());
+        let next = Scope { commit: "2222222222222222222222222222222222222222", ..s.clone() };
+        // The failed publication must not leave a cache entry behind.
+        assert_eq!(db.publish_inputs(&next,&p,&input,&mut provider).unwrap().inferred,1);
+        assert_eq!(db.search(&next,&p,&[0.,1.],1).unwrap()[0].key,"new");
+    }
+
+    #[test]
+    fn immutable_inventory_is_order_independent_and_noop() {
+        let mut db = VectorStore::open(Path::new(":memory:")).unwrap();
+        let s = scope();
+        let p = profile();
+        let a = entry("a",[1.,0.]);
+        let b = entry("b",[0.,1.]);
+        db.publish(&s,&p,&[a.clone(),b.clone()]).unwrap();
+        let before: i64 = db.db.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap();
+        db.publish(&s,&p,&[b,a.clone()]).unwrap();
+        let after: i64 = db.db.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap();
+        assert_eq!(after,before);
+        assert!(db.publish(&s,&p,&[a.clone()]).is_err());
+        assert!(db.publish(&s,&p,&[a.clone(),a]).is_err());
+        assert_eq!(db.search(&s,&p,&[1.,0.],2).unwrap().len(),2);
     }
 
 }
