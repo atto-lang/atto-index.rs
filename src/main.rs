@@ -11,7 +11,7 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
-  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
+  atto-index pr snapshot DB\n  atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR [--resolution-commit OID]\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
   atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto
@@ -136,42 +136,51 @@ fn validate_git_pr(raw: &[String]) -> Result<(), String> {
     }
 }
 
+fn pinned_pr_mode(raw: &[String]) -> bool {
+    raw.first().map(String::as_str) == Some("pr") && raw.get(1).map(String::as_str) == Some("analyze")
+}
+
+fn pinned_pr_options(raw: &[String]) -> Result<(atto_index::pr::PrOptions, Option<String>), String> {
+    if !pinned_pr_mode(raw) { return Err("expected pr analyze".into()); }
+    let mut flags=std::collections::BTreeMap::new();
+    for pair in raw[2..].chunks(2) {
+        if pair.len()!=2 || !matches!(pair[0].as_str(),"--repo"|"--base"|"--head"|"--attoc"|"--cache"|"--resolution-commit")
+            || pair[1].is_empty() || pair[1].starts_with('-') || flags.insert(pair[0].as_str(),pair[1].as_str()).is_some() {
+            return Err("usage: atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR [--resolution-commit OID]".into());
+        }
+    }
+    let get=|k:&str| flags.get(k).copied().ok_or_else(||format!("missing {k}"));
+    let oid=|k:&str| -> Result<String,String> {
+        let s=get(k)?;
+        if !matches!(s.len(),40|64) || !s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+            || s.bytes().all(|b|b==b'0') { return Err("full lowercase Git object ID required".into()); }
+        Ok(s.to_owned())
+    };
+    let base=oid("--base")?;
+    let head=oid("--head")?;
+    let resolution=if flags.contains_key("--resolution-commit") { Some(oid("--resolution-commit")?) } else { None };
+    if base.len()!=head.len() || resolution.as_ref().is_some_and(|r|r.len()!=base.len()) {
+        return Err("mixed Git object formats".into());
+    }
+    Ok((atto_index::pr::PrOptions{
+        repo:PathBuf::from(get("--repo")?),base,head,
+        attoc:PathBuf::from(get("--attoc")?),cache:PathBuf::from(get("--cache")?),
+        runtime:None,impact_depth:3
+    },resolution))
+}
+
 fn run() -> Result<Value, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if pinned_pr_mode(&raw) {
+        let (opts, resolution) = pinned_pr_options(&raw)?;
+        return atto_index::pr::analyze_pinned(&opts, resolution.as_deref());
+    }
     // Strict local PR evidence commands: no arbitrary flags, Git fetch or execution.
     if local_pr_mode(&raw) {
         if raw.iter().skip(2).any(|v| v.is_empty() || v.starts_with('-')) {
             return Err("invalid positional PR evidence argument".into());
         }
         return match raw.get(1).map(String::as_str) {
-            Some("analyze") => {
-                // Local-only, independently pinned full commit IDs. The GitHub
-                // adapter resolves live metadata separately; never silently fetch.
-                let mut flags=std::collections::BTreeMap::new();
-                for pair in raw[2..].chunks(2) {
-                    if pair.len()!=2 || !matches!(pair[0].as_str(),"--repo"|"--base"|"--head"|"--attoc"|"--cache") ||
-                        pair[1].is_empty() || flags.insert(pair[0].as_str(),pair[1].as_str()).is_some() {
-                        return Err("usage: atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR".into());
-                    }
-                }
-                let get=|k:&str| flags.get(k).copied().ok_or_else(||format!("missing {k}"));
-                let oid=|k:&str| -> Result<String,String> {
-                    let s=get(k)?;
-                    if !matches!(s.len(),40|64) || !s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)) ||
-                        s.bytes().all(|b|b==b'0') {
-                        return Err("full lowercase Git object ID required".into());
-                    }
-                    Ok(s.to_owned())
-                };
-                let base=oid("--base")?;
-                let head=oid("--head")?;
-                if base.len()!=head.len(){return Err("mixed Git object formats".into());}
-                atto_index::pr::analyze(&atto_index::pr::PrOptions{
-                    repo:PathBuf::from(get("--repo")?),base,head,
-                    attoc:PathBuf::from(get("--attoc")?),cache:PathBuf::from(get("--cache")?),
-                    runtime:None,impact_depth:3
-                })
-            }
             Some("snapshot") if raw.len()==3 => {
                 atto_index::coverage::pr_snapshot(&Store::open_readonly(std::path::Path::new(&raw[2]))?)
             }
@@ -551,5 +560,27 @@ mod pr_dispatch_tests {
             vec!["pr","--base","main","--head","--pr"], vec!["pr","--pr","42","--depth","no"],
             vec!["pr","--pr","42","surprise"],
         ] { assert!(validate_git_pr(&args(&bad)).is_err(), "{bad:?}"); }
+    }
+}
+
+#[cfg(test)]
+mod pinned_pr_tests {
+    use super::*;
+    #[test]
+    fn pinned_lane_is_reachable_and_exclusive() {
+        let a="a".repeat(40); let b="b".repeat(40); let c="c".repeat(40);
+        let raw:Vec<String>=["pr","analyze","--repo",".","--base",&a,"--head",&b,
+            "--attoc","attoc","--cache","cache","--resolution-commit",&c].iter().map(|s|s.to_string()).collect();
+        assert!(pinned_pr_mode(&raw));
+        assert!(!local_pr_mode(&raw));
+        assert!(validate_git_pr(&raw).is_err());
+        let (opts,r)=pinned_pr_options(&raw).unwrap();
+        assert_eq!(opts.base,a); assert_eq!(opts.head,b); assert_eq!(r,Some(c));
+        let mut duplicate=raw.clone(); duplicate.extend(["--base".into(),"main".into()]);
+        assert!(pinned_pr_options(&duplicate).is_err());
+        let mut wrong=raw.clone(); wrong[13]="HEAD".into();
+        assert!(pinned_pr_options(&wrong).is_err());
+        let mut mixed=raw.clone(); mixed[13]="d".repeat(64);
+        assert!(pinned_pr_options(&mixed).is_err());
     }
 }
