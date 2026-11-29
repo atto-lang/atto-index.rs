@@ -16,6 +16,8 @@ import tempfile
 from triad_admission import strict_json, canonical_rows, require_fields, require_report
 from pair_inventory import pair_inventory
 from frozen_inputs import read_regular, verify_frozen
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+from interface_projection import project as interface_projection, canonical as interface_canonical
 
 def executable(key, default=None):
     value=os.environ.get(key,default)
@@ -124,6 +126,17 @@ def main():
             if with_net:
                 commands["net"]=[net,"--index-facts-v1",str(src),logical]
             declarations={}
+            # Independent fixture rows pin each projected interface. These
+            # are declarations, not complete ABI/analysis fingerprints.
+            expected_interfaces={}
+            for row in expected:
+                if row[0]!="function":
+                    continue
+                _,key,name_,arity,owner,ret,suspends=row
+                ordered=sorted([[p[5],p[3],p[4],p[6]] for p in expected if p[0]=="param" and p[2]==key])
+                expected_interfaces[key]=sha(interface_canonical([
+                    "atto-declared-scalar-interface-v1",logical,key,name_,arity,owner,ret,suspends,ordered]))
+
             for kind in producers:
                 verify_frozen(frozen)
                 path=paths[kind]
@@ -136,8 +149,12 @@ def main():
                 actual,header=projection(data,source,logical,"atto-source."+kind)
                 if actual!=canonical_rows(expected):
                     raise RuntimeError(f"{name}/{kind}: declaration inventory differs from independent oracle")
+                report=interface_projection(data,source,logical,"atto-source."+kind,header["compiler_version"],sha(data))
+                if report["signatures"]!=expected_interfaces:
+                    raise RuntimeError(f"{name}/{kind}: interface projection differs from independent fixture")
                 declarations[kind]={"fact_sha256":sha(data),"declared_version":header["compiler_version"],
-                                    "declared_revision":header.get("compiler_git_sha"),"rows":len(actual)}
+                                    "declared_revision":header.get("compiler_git_sha"),"rows":len(actual),
+                                    "declared_interface_sha256":report["signatures"],"interface_complete":False}
                 frozen[path]=sha(data)
                 verify_frozen(frozen)
             receipts=[]
