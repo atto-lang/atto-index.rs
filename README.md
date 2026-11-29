@@ -59,7 +59,7 @@ The default database is `.atto/index/static.sqlite` under the workspace root; ov
 | Agent context | `atto-index context main bug 6000` |
 | Producer comparison | `atto-index parity LEFT.jsonl RIGHT.jsonl` (nonzero on differences) |
 | Local SQL | `atto-index query "SELECT * FROM units"` (bounded read-only developer query) |
-| Typed AQL v0 | `atto-index aql 'call atto_index_status'` |
+| Typed AQL v0 | `atto-index aql "$(printf 'call atto_index_resolve\ntarget = \"main\"')"` |
 | AQL preview | `atto-index aql-preview 'FROM index.manifest'` |
 
 Use a direct binary in MCP client configuration; the public spelling `atto index` requires a compatible main CLI dispatcher and is not supplied by this crate.
