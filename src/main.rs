@@ -11,7 +11,7 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
-  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
+  atto-index pr snapshot DB\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index ingest FACTS.jsonl... [--db PATH] [--source FILE]
       Ingest atto-index-facts-v1 files produced by `attoc --index`.
@@ -24,7 +24,7 @@ USAGE
         conditions FILE:LINE | related TARGET [up|down|both] | origin TARGET
         descendants TARGET | slice FILE:LINE [backward|forward] | effects TARGET
         actors [NAME] | impact TARGET | context TARGET [TASK] [MAX_TOKENS]
-        status [ROOT] | query SQL
+        status [ROOT] | query SQL | aql QUERY
   Default DB: ROOT/.atto/index/static.sqlite (ROOT = . for queries).
   ATTOC env var selects the compiler when --attoc is not given.
 ";
@@ -93,6 +93,28 @@ impl Args {
 
 fn run() -> Result<Value, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    // Strict local PR evidence commands: no arbitrary flags, Git fetch or execution.
+    if raw.first().map(String::as_str)==Some("pr") {
+        return match raw.get(1).map(String::as_str) {
+            Some("snapshot") if raw.len()==3 => {
+                atto_index::coverage::pr_snapshot(&Store::open_readonly(std::path::Path::new(&raw[2]))?)
+            }
+            Some("delta") if raw.len()==8 => {
+                let ancestor=Store::open_readonly(std::path::Path::new(&raw[2]))?;
+                let base=Store::open_readonly(std::path::Path::new(&raw[3]))?;
+                let head=Store::open_readonly(std::path::Path::new(&raw[4]))?;
+                atto_index::coverage::pr_delta(&ancestor,&base,&head,[&raw[5],&raw[6],&raw[7]])
+            }
+            Some("candidate") if raw.len()==10 => {
+                let ancestor=Store::open_readonly(std::path::Path::new(&raw[2]))?;
+                let base=Store::open_readonly(std::path::Path::new(&raw[3]))?;
+                let head=Store::open_readonly(std::path::Path::new(&raw[4]))?;
+                let candidate=Store::open_readonly(std::path::Path::new(&raw[5]))?;
+                atto_index::coverage::pr_candidate(&ancestor,&base,&head,&candidate,[&raw[6],&raw[7],&raw[8],&raw[9]])
+            }
+            _=>Err("usage: atto-index pr snapshot DB | pr delta A_DB B_DB H_DB A_ID B_ID H_ID | pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID".into())
+        };
+    }
     let a = parse(raw);
     let Some(cmd) = a.pos.first().cloned() else {
         print!("{USAGE}");
@@ -304,7 +326,8 @@ fn run() -> Result<Value, String> {
                     let r = p(1).map(PathBuf::from);
                     return mcp::call_tool(&store, r.as_deref(), "atto_index_status", &json!({}));
                 }
-                "aql" => return atto_index::web_queries::query(&store,&need(1,"AQL")?),
+                "aql" => { return mcp::call_tool(&store, None, "execute_aql", &json!({"query":need(1,"QUERY")?})); }
+                "aql-preview" => return atto_index::web_queries::query(&store,&need(1,"AQL")?),
                 "query" | "sql" => {
                     return atto_index::query::Index::new(&store.conn).sql(&need(1, "SQL")?, 200)
                 }

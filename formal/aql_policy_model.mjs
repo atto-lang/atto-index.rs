@@ -1,0 +1,42 @@
+// Bounded reference model, not an execution or proof of the Rust parser.
+// Run from repository root: node formal/aql_policy_model.mjs
+import { readFileSync } from "node:fs";
+function check(source) {
+  const expected = {
+    Coverage: {list_coverage_maps:{after:"Cursor?",limit:"Limit?"},coverage_summary:{map_id:"Digest!"},find_uncovered_sites:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"},find_tests_covering:{map_id:"Digest!",semantic_id:"Text!",after:"Cursor?",limit:"Limit?"}},
+    Index:{atto_index_resolve:{target:"Text!",limit:"Limit?"},atto_index_references:{target:"Text!",limit:"Limit?"},atto_index_callers:{target:"Text!",depth:"Depth?",limit:"Limit?"},atto_index_callees:{target:"Text!",depth:"Depth?",limit:"Limit?"},atto_index_coverage_maps:{after:"Cursor?",limit:"Limit?"},atto_index_coverage_gaps:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"}}
+  };
+  const extracted={Coverage:{},Index:{}};
+  for(const m of source.matchAll(/\(Service::(Coverage|Index), (.*?)\) => &\[(.*?)\],/g)){
+    const fields=Object.fromEntries([...m[3].matchAll(/\("(\w+)", (\w+), (true|false)\)/g)].map(x=>[x[1],x[2]+(x[3]==="true"?"!":"?")]));
+    for(const name of [...m[2].matchAll(/"(\w+)"/g)].map(x=>x[1]))extracted[m[1]][name]=fields;
+  }
+  const canon=x=>JSON.stringify(Object.fromEntries(Object.entries(x).sort().map(([k,v])=>[k,typeof v==="object"?JSON.parse(canon(v)):v])));
+  if(canon(extracted)!==canon(expected))throw Error("source dispatch table differs from independent contract");
+  const good={Text:"x",Cursor:"",Digest:"a".repeat(64),Limit:50,Depth:3,Ordinal:-1};
+  const samples=[null,false,true,0,1,8,9,100,101,-1,-2,1.5,1000000,1000001,"","f","a".repeat(64),"A".repeat(64),"\u0000","x".repeat(513),[],{}];
+  const valid=(kind,v)=>{if(kind==="Text"||kind==="Cursor")return typeof v==="string"&&v.length<=512&&!/[\u0000-\u001f\u007f-\u009f]/.test(v)&&(kind==="Cursor"||v.length>0);if(kind==="Digest")return typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);const [lo,hi]={Limit:[1,100],Depth:[1,8],Ordinal:[-1,1000000]}[kind];return Number.isSafeInteger(v)&&v>=lo&&v<=hi;};
+  function accept(service,name,pairs,mut=""){
+    const f=extracted[service][name];if(!f)return mut==="unknown";
+    const seen=new Set();
+    for(const [key,val] of pairs){if(!Object.hasOwn(f,key)||(seen.has(key)&&mut!=="duplicate")||(!valid(f[key].slice(0,-1),val)&&mut!=="range"))return false;seen.add(key);}
+    return Object.entries(f).every(([k,v])=>!v.endsWith("!")||seen.has(k)||mut==="required");
+  }
+  const tests=[];
+  for(const [service,tools] of Object.entries(expected)){
+    for(const [name,spec] of Object.entries(tools)){
+      const fields=Object.keys(spec),required=fields.filter(k=>spec[k].endsWith("!"));
+      const all=fields.map(k=>[k,good[spec[k].slice(0,-1)]]);
+      for(let mask=0;mask<(1<<fields.length);mask++){const rows=all.filter((_,i)=>mask&(1<<i));tests.push([service,name,rows,required.every(k=>rows.some(r=>r[0]===k))]);}
+      for(const key of fields){for(const val of samples){tests.push([service,name,all.map(([k,v])=>[k,k===key?val:v]),valid(spec[key].slice(0,-1),val)]);}tests.push([service,name,[...all,[key,good[spec[key].slice(0,-1)]]],false]);}
+      tests.push([service,name,[...all,["unexpected",1]],false]);
+      tests.push([service==="Index"?"Coverage":"Index",name,all,false]);
+    }
+    for(const name of ["execute_sql","execute_aql","atto_index_query","import_run","update","unknown"])tests.push([service,name,[],false]);
+  }
+  for(const [s,n,a,want] of tests)if(accept(s,n,a)!==want)throw Error("model disagrees with contract");
+  const mutants={};
+  for(const m of ["unknown","duplicate","range","required"]){mutants[m]=tests.filter(([s,n,a,want])=>accept(s,n,a,m)!==want).length;if(!mutants[m])throw Error("undetected mutant "+m);}
+  return {cases:tests.length,mutants,tools:Object.values(extracted).reduce((n,x)=>n+Object.keys(x).length,0)};
+}
+console.log(JSON.stringify(check(readFileSync("src/aql.rs","utf8"))));
