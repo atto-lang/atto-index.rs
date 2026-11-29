@@ -80,3 +80,6 @@ Java #2139 emits position-free facts (`precision: none`); unknown positions must
 The current closed-unit ingestion profile rejects the reserved `::` separator in emitted local identities and references. Linked qualified keys require a future dependency-manifest admission path. Builtin keys remain global. Producers using namespace names must encode them without the reserved separator until the shared key encoding is specified.
 
 Same-name/arity overloaded Rust functions receive a build-scoped `~<resolved-index>` suffix. Duplicate function identities are rejected before writes. Ambiguous name-only call resolution is UNKNOWN, never EXACT. Stable cross-backend overload identity remains open.
+
+### Source-bound parity profile
+`atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto` additionally verifies actual source bytes, distinct named producers, nonempty producer versions, accepted outcomes, nonempty full-function inventories without gaps/rejections, and equality of the canonical position-free multisets. Matching empty/rejected/partial/same-producer streams remain diagnostic only. Producer metadata is self-reported, not authenticated. This is not cross-backend release qualification or a proof of producer completeness; require independently executed exact compiler/tree receipts and guest tests. Input budgets: 64 MiB per fact stream and 16 MiB source.

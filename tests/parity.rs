@@ -82,3 +82,127 @@ fn parity_detects_a_single_differing_fact() {
         false
     );
 }
+
+#[test]
+fn source_bound_parity_rejects_vacuous_or_unbound_matches(){
+    use atto_index::parity::compare_source_bound;
+    let l=read("pay.rs.jsonl");let r=read("pay.java.jsonl");let src=read("pay.atto");
+    let v=compare_source_bound(&l,&r,src.as_bytes()).unwrap();
+    assert_eq!(v["source_bound_profile_match"],true);
+    assert_eq!(compare_source_bound(&l,&l,src.as_bytes()).unwrap()["source_bound_profile_match"],false);
+    assert_eq!(compare_source_bound(&l,&r,b"not the source").unwrap()["source_bound_profile_match"],false);
+    let empty_l=l.lines().next().unwrap();let empty_r=r.lines().next().unwrap();
+    let v=compare_source_bound(empty_l,empty_r,src.as_bytes()).unwrap();
+    assert_eq!(v["equal"],true);assert_eq!(v["source_bound_profile_match"],false);
+    let partial=|s:&str|s.lines().map(|line|{
+        let mut v:serde_json::Value=serde_json::from_str(line).unwrap();
+        if v["kind"]=="function"{v["coverage"]=serde_json::json!("partial");}
+        v.to_string()
+    }).collect::<Vec<_>>().join("\n");
+    assert_eq!(compare_source_bound(&partial(&l),&partial(&r),src.as_bytes()).unwrap()["source_bound_profile_match"],false);
+}
+
+
+#[test]
+fn source_bound_admission_rejects_every_combination_of_eight_blockers() {
+    use atto_index::parity::compare_source_bound;
+    use serde_json::{json, Value};
+
+    let source = read("pay.atto");
+    let parse = |s: &str| -> Vec<Value> {
+        s.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    };
+    let encode = |records: &[Value]| -> String {
+        records.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")
+    };
+    let left = parse(&read("pay.rs.jsonl"));
+    let right = parse(&read("pay.java.jsonl"));
+    // Each bit is independently sufficient to invalidate the declared profile.
+    // Some mutations preserve pairwise equality, so equality alone is inadequate.
+    for mask in 0u16..256 {
+        let (mut l, mut r) = (left.clone(), right.clone());
+        if mask & 1 != 0 { r[0]["compiler"] = json!("atto-source.rs "); }
+        if mask & 2 != 0 { l[0]["compiler_version"] = json!(" "); }
+        if mask & 4 != 0 {
+            for records in [&mut l, &mut r] {
+                records[0]["outcome"] = json!("rejected");
+            }
+        }
+        if mask & 8 != 0 {
+            for records in [&mut l, &mut r] {
+                for f in records.iter_mut().filter(|v| v["kind"] == "function") {
+                    f["gaps"] = json!(["unmodeled"]);
+                }
+            }
+        }
+        if mask & 16 != 0 {
+            for records in [&mut l, &mut r] {
+                for f in records.iter_mut().filter(|v| v["kind"] == "function") {
+                    f.as_object_mut().unwrap().remove("rejected");
+                }
+            }
+        }
+        if mask & 32 != 0 {
+            for records in [&mut l, &mut r] {
+                records[0]["diagnostic"] = json!("producer rejected body");
+            }
+        }
+        if mask & 64 != 0 {
+            let f = r.iter_mut().find(|v| v["kind"] == "function").unwrap();
+            f["ret"] = json!("bool");
+        }
+        let bytes = if mask & 128 != 0 { b"wrong source".as_slice() } else { source.as_bytes() };
+        let report = compare_source_bound(&encode(&l), &encode(&r), bytes).unwrap();
+        assert_eq!(report["source_bound_profile_match"], mask == 0, "mask {mask}: {report}");
+        assert_eq!(report["blockers"].as_array().unwrap().is_empty(), mask == 0);
+    }
+    for case in CASES {
+        let l = read(&format!("{case}.rs.jsonl"));
+        let r = read(&format!("{case}.java.jsonl"));
+        let src = read(&format!("{case}.atto"));
+        assert_eq!(compare_source_bound(&l, &r, src.as_bytes()).unwrap()["source_bound_profile_match"], true, "{case}");
+    }
+}
+
+#[test]
+fn declaration_profile_requires_distinct_canonical_producers_and_versions() {
+    use atto_index::parity::compare_declarations;
+    use serde_json::{json, Value};
+    let source = read("pay.atto");
+    let left = read("pay.rs.jsonl");
+    let right = read("pay.java.jsonl");
+    // Use the scalar fixture's existing declarations; body parity is not claimed.
+    let report = compare_declarations(source.as_bytes(), &left, &right).unwrap();
+    assert_eq!(report["equal"], true);
+    assert_eq!(report["full_fact_parity"], false);
+    for (key, value) in [
+        ("compiler", json!("atto-source.rs ")),
+        ("compiler", json!("atto-source.")),
+        ("compiler_version", json!(" ")),
+        ("diagnostic", json!("contradictory rejection")),
+    ] {
+        let mut rows: Vec<Value> = right.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        rows[0][key] = value;
+        let mutated = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        assert!(compare_declarations(source.as_bytes(), &left, &mutated).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn equal_projection_is_not_certified_parity() {
+    let rs = read("nested.rs.jsonl");
+    let java = read("nested.java.jsonl");
+    let report = atto_index::parity::compare(&rs, &java).unwrap();
+    assert_eq!(report["parity_candidate"], true);
+    assert_eq!(report["parity_certified"], false);
+    let same = atto_index::parity::compare(&rs, &rs).unwrap();
+    assert_eq!(same["equal"], true);
+    assert_eq!(same["distinct_producer_labels"], false);
+    assert_eq!(same["parity_candidate"], false);
+    let partial_rs = rs.replace("\"coverage\":\"full\"", "\"coverage\":\"partial\"");
+    let partial_java = java.replace("\"coverage\":\"full\"", "\"coverage\":\"partial\"");
+    let partial = atto_index::parity::compare(&partial_rs, &partial_java).unwrap();
+    assert_eq!(partial["equal"], true);
+    assert_eq!(partial["full_declared_profile"], false);
+    assert_eq!(partial["parity_candidate"], false);
+}
