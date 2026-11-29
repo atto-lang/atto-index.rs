@@ -1,0 +1,61 @@
+# atto-index-facts-v1 (normative)
+
+`attoc --index OUT.jsonl [--index-unit LOGICAL/PATH.atto] [--compiler-git-sha SHA]` writes one JSONL file per **unit** (source file). Line 1 is the `unit` header. Every other line is one record. A consumer MUST reject the whole unit when it finds:
+- an unknown `schema`;
+- an unknown record `kind`;
+- a missing required field;
+- a record whose `fn` is not declared earlier in the file.
+
+Producers emit facts the compiler itself resolved, while checking. Text scanning is not an acceptable source of facts.
+
+## Keys
+
+Keys are **unit-local**. The consumer qualifies them as `<unit>::<key>`. `builtin:` keys are global.
+
+| Entity | Key | Stability |
+| --- | --- | --- |
+| function | `qname/arity` (`process/1`, `Counter.receive/1`) | stable under whitespace and reordering |
+| binding | `<fn>#<name>@<n>`, the n-th declaration of `name` in that function, in source order | exact under shadowing |
+| guard | `<fn>/g<i>` | stable within one compile |
+| return port | `<fn>#return` | |
+| parameter port | `<fn>#param<i>` (argument index, receiver excluded) | |
+| state field | `field:<Owner>.<field>` | |
+| actor | `actor:<Name>` | |
+| builtin | `builtin:<name>` | global |
+
+## Records
+
+| kind | fields |
+| --- | --- |
+| `unit` | `schema`, `unit`, `source_sha256`, `compiler`, `compiler_version`, `compiler_git_sha`, `outcome` (`accepted`\|`rejected`), `diagnostic`, `precision` (`start-pos`), `lines` |
+| `function` | `id`, `qname`, `arity`, `owner` (`top`\|`class:N`\|`actor:N`), `ret`, `suspends`, `line`, `col`, `end_line`, `coverage` (`full`\|`partial`), `gaps[]`, `rejected` |
+| `binding` | `id`, `fn`, `name`, `type`, `mutable`, `role` (`param`\|`self`\|`local`\|`mail`), `param_index`, `line`, `col` |
+| `ref` | `binding`, `fn`, `access` (`read`\|`write`), `line`, `col`, `guard` |
+| `field_ref` | `field`, `fn`, `access`, `line`, `col`, `guard` |
+| `call` | `fn`, `callee`, `call_kind` (`call`\|`builtin`\|`spawn`\|`send`), `certainty` (`EXACT`\|`MAY`\|`UNKNOWN`), `line`, `col`, `guard`, `args[{reads[], direct}]` |
+| `flow` | `fn`, `dst`, `src`, `rel`, `line`, `col`, `guard` |
+| `guard` | `id`, `fn`, `parent`, `form` (`if`\|`elif`\|`else`\|`while`\|`for`\|`for-in`\|`match`), `arm`, `line`, `col`, `text`, `reads[]`, `negates[]` |
+| `site` | `fn`, `line`, `col`, `guard` (one per checked statement) |
+
+### Flow relations
+
+| rel | meaning |
+| --- | --- |
+| `COPIED_FROM` | `dst` is a copy of `src` (scalar `x = y`, `copy!`) |
+| `MOVED_FROM` | ownership moved (`take!`, an owned aggregate `x = y`) |
+| `BORROWED_FROM` | `dst` is a loan of `src` |
+| `DERIVED_FROM` | `dst` is computed from `src` and is not equal to it |
+| `RETURNED_FROM` | `dst` receives the callee's `#return` |
+| `PASSED_AS` / `PASSED_DERIVED` | an argument (exactly a binding / a computed value) flows into `callee#paramN` |
+| `SENT_AS` | an actor message payload flows into the receiver's `#param0` (asynchronous) |
+| `BINDS_PARAM` | added by the consumer: `fn#paramN` → that parameter's binding |
+
+`guard.negates` lists the earlier sibling conditions that must be false for this arm to be reached. A record's `guard` is the innermost guard dominating it. `null` means it is reached whenever the function is.
+
+## Coverage
+
+A function whose body contains constructs the exporter does not model lists them in `gaps` and has `coverage: "partial"`. A rejected body is always partial. An absent edge in a partial function is **not** evidence of absence.
+
+## Positions
+
+Positions are 1-based lines and Unicode-scalar columns (the compiler's `Pos`). The current producer has start positions only (`precision: "start-pos"`). `end_line` is derived from the last statement site.

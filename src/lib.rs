@@ -1,0 +1,21 @@
+//! AttoIndex: an incremental, compiler-native semantic index for AttoLang.
+//!
+//! Compilers emit `atto-index-facts-v1` JSONL for one unit (source file) at
+//! a time (`attoc --index OUT`). This crate ingests those facts into a SQLite
+//! store where every row belongs to exactly one unit and every edge refers to
+//! a qualified *key*, never a row id. Re-indexing a changed unit therefore
+//! replaces only that unit's rows; nothing else is rewritten.
+//!
+//! See `docs/FACTS_V1.md` (wire format), `docs/STORE.md` (schema and
+//! incrementality) and `docs/QUERIES.md` (CLI / MCP tool surface).
+
+pub mod facts;
+pub mod ingest;
+pub mod mcp;
+pub mod query;
+pub mod store;
+pub mod update;
+
+pub type Result<T> = std::result::Result<T, String>;
+
+pub(crate) fn err<E: std::fmt::Display>(e: E) -> String { e.to_string() }

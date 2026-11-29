@@ -1,0 +1,3 @@
+{"kind":"unit","schema":"atto-index-facts-v1","unit":"src/rejected.atto","source_sha256":"40a5b80ce2f92962304eba311a7f82afe36ae71a05db85530e4632e535bb1be7","compiler":"atto-source.rs","compiler_version":"0.2.0","compiler_git_sha":null,"outcome":"rejected","diagnostic":{"code":"E_UNBOUND","message":"unknown name 'missing_name'","line":2,"col":10},"precision":"start-pos","lines":3}
+{"kind":"function","id":"main/0","qname":"main","arity":0,"owner":"top","ret":"int","suspends":false,"line":1,"col":5,"end_line":2,"coverage":"partial","gaps":["body rejected by the checker; facts are a prefix"],"rejected":{"code":"E_UNBOUND","message":"unknown name 'missing_name'","line":2,"col":10}}
+{"kind":"site","fn":"main/0","line":2,"col":3,"guard":null}

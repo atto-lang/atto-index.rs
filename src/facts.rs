@@ -1,0 +1,82 @@
+//! `atto-index-facts-v1` reader. Fail closed: an unknown schema, an unknown
+//! record kind, a missing field or a reference to an undeclared function makes
+//! the whole unit invalid, so a malformed producer can never half-update the
+//! index. Normative description: `docs/FACTS_V1.md`.
+
+use serde_json::Value;
+
+use crate::Result;
+
+pub const SCHEMA: &str = "atto-index-facts-v1";
+
+#[derive(Debug, Clone)]
+pub struct Unit {
+    pub path: String,
+    pub sha256: String,
+    pub compiler: String,
+    pub compiler_version: String,
+    pub compiler_git_sha: Option<String>,
+    pub outcome: String,
+    pub diagnostic: Option<Value>,
+    pub lines: i64,
+    /// Every non-header record, in file order.
+    pub records: Vec<Value>,
+}
+
+const KINDS: &[&str] = &["function", "binding", "guard", "ref", "field_ref", "call", "flow", "site"];
+
+fn s<'a>(v: &'a Value, k: &str, line: usize) -> Result<&'a str> {
+    v.get(k).and_then(Value::as_str).ok_or_else(|| format!("facts line {line}: missing string field '{k}'"))
+}
+
+pub fn parse(text: &str) -> Result<Unit> {
+    let mut lines = text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty());
+    let (_, first) = lines.next().ok_or("facts: empty input")?;
+    let h: Value = serde_json::from_str(first).map_err(|e| format!("facts line 1: {e}"))?;
+    if h.get("kind").and_then(Value::as_str) != Some("unit") {
+        return Err("facts line 1: first record must be kind=unit".into());
+    }
+    let schema = s(&h, "schema", 1)?;
+    if schema != SCHEMA {
+        return Err(format!("facts: unsupported schema '{schema}' (expected {SCHEMA})"));
+    }
+    let mut unit = Unit {
+        path: s(&h, "unit", 1)?.to_string(),
+        sha256: s(&h, "source_sha256", 1)?.to_string(),
+        compiler: s(&h, "compiler", 1)?.to_string(),
+        compiler_version: s(&h, "compiler_version", 1)?.to_string(),
+        compiler_git_sha: h.get("compiler_git_sha").and_then(Value::as_str).map(str::to_string),
+        outcome: s(&h, "outcome", 1)?.to_string(),
+        diagnostic: h.get("diagnostic").filter(|d| !d.is_null()).cloned(),
+        lines: h.get("lines").and_then(Value::as_i64).unwrap_or(0),
+        records: Vec::new(),
+    };
+    if unit.path.is_empty() || unit.path.contains("::") {
+        return Err(format!("facts: invalid unit path '{}'", unit.path));
+    }
+    if !matches!(unit.outcome.as_str(), "accepted" | "rejected") {
+        return Err(format!("facts: invalid outcome '{}'", unit.outcome));
+    }
+    let mut fns = std::collections::BTreeSet::new();
+    for (i, l) in lines {
+        let n = i + 1;
+        let v: Value = serde_json::from_str(l).map_err(|e| format!("facts line {n}: {e}"))?;
+        let kind = s(&v, "kind", n)?;
+        if !KINDS.contains(&kind) {
+            return Err(format!("facts line {n}: unknown record kind '{kind}'"));
+        }
+        if kind == "function" {
+            fns.insert(s(&v, "id", n)?.to_string());
+        } else {
+            let f = s(&v, "fn", n)?;
+            if !fns.contains(f) {
+                return Err(format!("facts line {n}: record refers to undeclared function '{f}'"));
+            }
+        }
+        if v.get("line").and_then(Value::as_i64).is_none() {
+            return Err(format!("facts line {n}: missing integer field 'line'"));
+        }
+        unit.records.push(v);
+    }
+    Ok(unit)
+}
