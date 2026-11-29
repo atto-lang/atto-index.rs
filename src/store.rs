@@ -116,6 +116,12 @@ pub struct Store {
 }
 
 impl Store {
+    /// Budget for typed AQL queries, on the host only. An interrupted
+    /// statement returns an error, never partial qualifying evidence.
+    pub fn with_query_budget<T>(&self, query: impl FnOnce() -> Result<T>) -> Result<T> {
+        crate::query_budget::run(&self.conn, 2000, std::time::Duration::from_secs(2), query)
+    }
+
     pub fn read_snapshot<T>(&self, read: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         let tx = self.conn.unchecked_transaction().map_err(err)?;
         // Establish the main database snapshot before any graph traversal.
@@ -156,6 +162,7 @@ impl Store {
                 | rusqlite::OpenFlags::SQLITE_OPEN_URI,
         )
         .map_err(err)?;
+        conn.busy_timeout(std::time::Duration::from_millis(250)).map_err(err)?;
         conn.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")
             .map_err(err)?;
         Ok(Store { conn })

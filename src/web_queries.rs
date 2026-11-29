@@ -17,5 +17,5 @@ pub fn query(store:&Store,input:&str)->Result<Value,String>{
     };
     validate(&p,required,optional)?;
     if optional.iter().any(|(k,_)|*k=="limit"){p.args.entry("limit").or_insert(json!(30));}
-    crate::mcp::call_tool(store,None,name,&Value::Object(p.args))
+    store.with_query_budget(|| crate::mcp::call_tool(store,None,name,&Value::Object(p.args)))
 }
