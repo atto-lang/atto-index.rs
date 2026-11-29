@@ -113,3 +113,10 @@ using integer reciprocal-rank fusion, stable kind/key tie breaks, bounded input
 and duplicate rejection. It performs no graph traversal, ACL or source lookup;
 callers must supply lists pinned to the same authorized scope. It is a ranking
 primitive, not yet a CLI/MCP hybrid search engine. Rust tests added, not executed.
+
+Independent reference execution: 4,096 three-channel rank histories, 1,280
+ASCII token-hash cases and all 999 adjacent rank contributions passed. Local
+libz3 returned UNSAT for four abstract sum invariant counterexample queries
+and SAT for the omitted-channel mutant. See `formal/vector_rank_model.py`
+and `formal/vector_rank.smt2`. These are reference results only, not a Rust
+refinement proof or retrieval-quality benchmark.
