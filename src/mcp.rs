@@ -71,6 +71,7 @@ pub fn tools() -> Value {
         {"name":"atto_index_coverage_links","description":"Inspect declared site identities, including covered sites, against an exact matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
         {"name":"atto_index_fault_localization","description":"Rank exact-map runtime sites by Ochiai statistical association with failing tests; includes failed diagnostic receipts, never causation or release qualification.","inputSchema":s(&[("map_id","string","exact map ID"),("limit","integer","1..100")],&["map_id"])},
         {"name":"atto_index_site_test_evidence","description":"Per-run hits, outcomes and eligible assertion evidence for an exact semantic site; null count is not proof of non-execution.","inputSchema":s(&[("map_id","string","exact map ID"),("semantic_id","string","exact semantic site ID"),("after","string","run ID cursor"),("limit","integer","1..100")],&["map_id","semantic_id"])},
+        {"name":"atto_index_contract_evidence","description":"Check a specific declared test/site/contract receipt; distinguishes missing, duplicate, invalid, not observed and observed without the named assertion. Not a proof.","inputSchema":s(&[("map_id","string","exact map ID"),("semantic_id","string","exact site ID"),("test_id","string","expected test ID"),("contract_id","string","expected contract ID")],&["map_id","semantic_id","test_id","contract_id"])},
         {"name":"atto_index_compare_runs","description":"Compare exact same-map complete loss-free unsaturated run receipts; returns differing site counters, not temporal divergence or causal paths.","inputSchema":s(&[("map_id","string","exact map ID"),("left_run","string","left run ID"),("right_run","string","right run ID"),("after","integer","ordinal cursor"),("limit","integer","1..100")],&["map_id","left_run","right_run"])},
         {"name":"atto_query","description":"Read-only AQL preview","inputSchema":s(&[("query","string","AQL query")],&["query"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
@@ -107,7 +108,7 @@ pub fn call_tool(
         return crate::web_queries::query(store, text(a, "query")?);
     }
     // Coverage helpers already own their complete multi-database read transaction.
-    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links"|"atto_index_fault_localization"|"atto_index_site_test_evidence"|"atto_index_compare_runs") {
+    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links"|"atto_index_fault_localization"|"atto_index_site_test_evidence"|"atto_index_compare_runs"|"atto_index_contract_evidence") {
         return call_tool_snapshot(store,root,name,a);
     }
     store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
@@ -172,6 +173,13 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
             a.get("task").and_then(Value::as_str).unwrap_or("general"),
             num(a, "max_tokens", 6000),
         ),
+        "atto_index_contract_evidence" => {
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            if obj.len()!=4||obj.keys().any(|k|!["map_id","semantic_id","test_id","contract_id"].contains(&k.as_str())){
+                return Err("invalid contract evidence arguments".into());
+            }
+            crate::coverage::contract_evidence(store,text(a,"map_id")?,text(a,"semantic_id")?,text(a,"test_id")?,text(a,"contract_id")?)
+        }
         "atto_index_compare_runs" => {
             let obj=a.as_object().ok_or("arguments must be object")?;
             if obj.keys().any(|k| !["map_id","left_run","right_run","after","limit"].contains(&k.as_str())) {

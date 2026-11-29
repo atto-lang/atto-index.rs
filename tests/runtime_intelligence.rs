@@ -50,6 +50,24 @@ fn diagnostic_cohort_and_site_receipts() {
     assert_eq!(atto_index::mcp::call_tool(&store,None,"atto_index_fault_localization",&args).unwrap(),v);
     let aql=format!("call atto_index_fault_localization\nmap_id = \"{map}\"\nlimit = 100");
     assert_eq!(atto_index::mcp::call_tool(&store,None,"execute_aql",&json!({"query":aql})).unwrap(),v);
+    for (site,test,contract,expected) in [
+        ("site-1","pass1","asserted","declared_assertion_match"),
+        ("site-1","pass1","wrong","observed_without_named_assertion"),
+        ("site-1","pass2","asserted","not_observed"),
+        ("site-1","fail1","asserted","invalid_execution"),
+        ("site-1","duplicate","asserted","duplicate_test_receipts"),
+        ("site-1","absent","asserted","missing_test_receipt"),
+        ("unknown","pass1","asserted","unknown_site"),
+        ("site-2","sat","asserted","invalid_execution"),
+    ] {
+        let args=json!({"map_id":map,"semantic_id":site,"test_id":test,"contract_id":contract});
+        let result=coverage::contract_evidence(&store,&map,site,test,contract).unwrap();
+        assert_eq!(result["status"],expected);
+        assert_eq!(result["merge_eligible"],false);
+        assert_eq!(atto_index::mcp::call_tool(&store,None,"atto_index_contract_evidence",&args).unwrap(),result);
+        let aql=format!("call atto_index_contract_evidence\nmap_id = \"{map}\"\nsemantic_id = \"{site}\"\ntest_id = \"{test}\"\ncontract_id = \"{contract}\"");
+        assert_eq!(atto_index::mcp::call_tool(&store,None,"execute_aql",&json!({"query":aql})).unwrap(),result);
+    }
     let page=coverage::site_test_evidence(&store,&map,"site-1","",100).unwrap();
     let receipts=page["receipts"].as_array().unwrap();
     assert_eq!(receipts.len(),9);

@@ -663,3 +663,55 @@ pub fn compare_runs(store:&Store,map:&str,left:&str,right:&str,after:i64,limit:u
             "can_skip_tests":false}))
     })
 }
+
+
+/// Query a specific named test/site/contract obligation. An unrelated passing
+/// assertion cannot discharge it. Historical declarations are not proofs.
+pub fn contract_evidence(store:&Store,map:&str,site:&str,test:&str,contract:&str)->Result<Value>{
+    if !hex64(map)||[site,test,contract].iter().any(|s|s.is_empty()||s.len()>512||s.chars().any(char::is_control)){
+        return Err("invalid contract evidence identity".into());
+    }
+    crate::query_budget::run(&store.conn,5000,std::time::Duration::from_secs(3),||{
+        let tx=store.conn.unchecked_transaction().map_err(err)?;
+        check_runtime(&tx)?;
+        let digest=manifest(&tx)?;
+        let binding:Option<String>=tx.query_row(
+            "SELECT static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
+            [map],|r|r.get(0)).map_err(err)?;
+        if binding.as_deref()!=Some(digest.as_str()){return Err("missing or stale static manifest binding".into());}
+        let evidence={
+            let mut q=tx.prepare(include_str!("contract_evidence.sql")).map_err(err)?;
+            let mut rows=q.query(params![map,site,test,contract]).map_err(err)?;
+            let found=match rows.next().map_err(err)?{
+                None=>None,
+                Some(r)=>Some((r.get::<_,i64>(0).map_err(err)?,r.get::<_,i64>(1).map_err(err)?,
+                    r.get::<_,i64>(2).map_err(err)?,r.get::<_,i64>(3).map_err(err)?,
+                    r.get::<_,i64>(4).map_err(err)?,r.get::<_,i64>(5).map_err(err)?))
+            };
+            if rows.next().map_err(err)?.is_some(){return Err("ambiguous declared semantic site".into());}
+            found
+        };
+        let (status,ordinal,receipts)=match evidence {
+            None=>("unknown_site",None,None),
+            Some((o,n,valid,hit,named,bad))=>{
+                if o<0||!(0..=10000).contains(&n)||[valid,hit,named,bad].iter().any(|x|*x<0||*x>n){
+                    return Err("contract evidence inventory invalid or over budget".into());
+                }
+                let status=if n==0{"missing_test_receipt"}
+                    else if n!=1{"duplicate_test_receipts"}
+                    else if valid!=1{"invalid_execution"}
+                    else if bad!=0{"contradictory_assertion"}
+                    else if hit==0{"not_observed"}
+                    else if named==0{"observed_without_named_assertion"}
+                    else {"declared_assertion_match"};
+                (status,Some(o),Some(n))
+            }
+        };
+        tx.commit().map_err(err)?;
+        Ok(json!({"schema":"atto-contract-evidence-v1","map_id":map,"static_manifest_sha256":digest,
+            "semantic_id":site,"test_id":test,"contract_id":contract,"ordinal":ordinal,
+            "receipt_count":receipts,"status":status,"declared_assertion_match":status=="declared_assertion_match",
+            "can_skip_tests":false,"merge_eligible":false,
+            "scope":"named assertion receipt in a declared historical map; no independent contract authenticity, test-content binding, causal order, reachability or correctness proof"}))
+    })
+}
