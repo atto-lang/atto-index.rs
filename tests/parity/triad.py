@@ -103,7 +103,8 @@ def main():
         for name,source,expected in fixtures:
             src=root/(name+".atto")
             src.write_bytes(source)
-            logical="src/"+src.name
+            # Exercise the shared logical identity contract through every CLI.
+            logical=('src/日本語/é 😀 "quoted"/scalar_chain' if name=="scalar_chain" else "src/"+src.name)
             paths={k:root/(name+"."+k+".jsonl") for k in producers}
             frozen={src:sha(source)}
             commands={
@@ -140,7 +141,7 @@ def main():
                 receipts.append((left,right,report_bytes))
             pair_receipts=pair_inventory(producers,declarations,receipts)
             verify_frozen(frozen)
-            evidence.append({"case":name,"source_sha256":sha(source),"producers":declarations,"pairs":len(pair_receipts),"pair_receipts":pair_receipts})
+            evidence.append({"case":name,"unit":logical,"source_sha256":sha(source),"producers":declarations,"pairs":len(pair_receipts),"pair_receipts":pair_receipts})
     for key,entry in identities.items():
         if sha(Path(entry["path"]).read_bytes())!=entry["sha256"]:
             raise RuntimeError(f"executable changed during test: {key}")
