@@ -11,7 +11,12 @@ use atto_index::store::Store;
 use serde_json::Value;
 
 fn fixture(name: &str) -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)).unwrap()
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name),
+    )
+    .unwrap()
 }
 
 fn ingest(store: &mut Store, facts_file: &str, source_file: &str) {
@@ -23,26 +28,37 @@ fn ingest(store: &mut Store, facts_file: &str, source_file: &str) {
 fn normalized(store: &Store) -> Vec<String> {
     let mut out = Vec::new();
     for (t, cols) in [
-        ("functions", "key,qname,arity,owner,ret,suspends,line,col,end_line,coverage,gaps,rejected"),
-        ("bindings", "key,fn,name,type,mutable,role,param_index,line,col"),
+        (
+            "functions",
+            "key,qname,arity,owner,ret,suspends,line,col,end_line,coverage,gaps,rejected",
+        ),
+        (
+            "bindings",
+            "key,fn,name,type,mutable,role,param_index,line,col",
+        ),
         ("refs", "binding,fn,access,line,col,guard"),
         ("field_refs", "field,fn,access,line,col,guard"),
         ("calls", "fn,callee,call_kind,certainty,line,col,guard,args"),
         ("flows", "fn,dst,src,rel,line,col,guard"),
-        ("guards", "key,fn,parent,form,arm,line,col,text,reads,negates"),
+        (
+            "guards",
+            "key,fn,parent,form,arm,line,col,text,reads,negates",
+        ),
         ("sites", "fn,line,col,guard"),
     ] {
         let sql = format!("SELECT {cols} FROM {t}");
         let mut st = store.conn.prepare(&sql).unwrap();
         let n = st.column_count();
-        let rows = st.query_map([], |r| {
-            let mut s = String::from(t);
-            for i in 0..n {
-                let v: rusqlite::types::Value = r.get(i)?;
-                s.push_str(&format!("|{v:?}"));
-            }
-            Ok(s)
-        }).unwrap();
+        let rows = st
+            .query_map([], |r| {
+                let mut s = String::from(t);
+                for i in 0..n {
+                    let v: rusqlite::types::Value = r.get(i)?;
+                    s.push_str(&format!("|{v:?}"));
+                }
+                Ok(s)
+            })
+            .unwrap();
         out.extend(rows.map(Result::unwrap));
     }
     out.sort();
@@ -72,9 +88,20 @@ fn a2_unrelated_units_are_not_rewritten() {
     ingest(&mut s, "actors.jsonl", "src/actors.atto");
     let snap = |s: &Store| -> Vec<(i64, i64)> {
         let mut st = s.conn.prepare("SELECT f.rowid, f.unit_id FROM flows f JOIN units u ON u.id=f.unit_id WHERE u.path='src/actors.atto' ORDER BY f.rowid").unwrap();
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
     };
-    let gen = |s: &Store| -> i64 { s.conn.query_row("SELECT generation FROM units WHERE path='src/actors.atto'", [], |r| r.get(0)).unwrap() };
+    let gen = |s: &Store| -> i64 {
+        s.conn
+            .query_row(
+                "SELECT generation FROM units WHERE path='src/actors.atto'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
     let (before, g0) = (snap(&s), gen(&s));
     assert!(!before.is_empty());
     ingest(&mut s, "pay_v2.jsonl", "src/pay_v2.atto");
@@ -89,12 +116,25 @@ fn a3_facts_are_compiler_native_and_shadowing_exact() {
     let ix = Index::new(&s.conn);
     // `amount` exists in two functions; resolution is per-binding, not textual.
     let r = ix.references("charge#amount", 100).unwrap();
-    assert!(r["references"].as_array().unwrap().iter().all(|x| x["unit"] == "src/pay.atto"));
-    let lines: Vec<i64> = r["references"].as_array().unwrap().iter().map(|x| x["line"].as_i64().unwrap()).collect();
+    assert!(r["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|x| x["unit"] == "src/pay.atto"));
+    let lines: Vec<i64> = r["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["line"].as_i64().unwrap())
+        .collect();
     assert!(lines.iter().all(|l| (21..=29).contains(l)), "{lines:?}");
     // overload-resolved, exact call target
     let c = ix.call_tree("process", false, 1, 50).unwrap();
-    assert!(c["edges"].as_array().unwrap().iter().any(|e| e["to"] == "calculate_tax" && e["certainty"] == "EXACT"));
+    assert!(c["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["to"] == "calculate_tax" && e["certainty"] == "EXACT"));
 }
 
 #[test]
@@ -108,12 +148,20 @@ fn a6_failed_update_preserves_last_consistent_index() {
     // Well-formed but violates a store constraint mid-transaction
     // (duplicate function key): the transaction must roll back.
     let mut text = fixture("pay_v2.jsonl");
-    let dup = text.lines().find(|l| l.contains("\"kind\":\"function\"")).unwrap().to_string();
+    let dup = text
+        .lines()
+        .find(|l| l.contains("\"kind\":\"function\""))
+        .unwrap()
+        .to_string();
     text.push_str(&dup);
     text.push('\n');
     let unit = facts::parse(&text).unwrap();
     assert!(replace_unit(&mut s, &unit, None, 0, 0).is_err());
-    assert_eq!(normalized(&s), before, "partial write survived a failed update");
+    assert_eq!(
+        normalized(&s),
+        before,
+        "partial write survived a failed update"
+    );
 }
 
 #[test]
@@ -127,7 +175,11 @@ fn a7_staleness_is_reported() {
     let st = atto_index::update::staleness(&s, &dir).unwrap();
     assert_eq!(st["fresh"], true, "{st}");
     std::fs::write(dir.join("src/pay.atto"), fixture("src/pay_v2.atto")).unwrap();
-    std::fs::write(dir.join("src/new.atto"), "fnc main(): int {\n  return 0;\n}\n").unwrap();
+    std::fs::write(
+        dir.join("src/new.atto"),
+        "fnc main(): int {\n  return 0;\n}\n",
+    )
+    .unwrap();
     let st = atto_index::update::staleness(&s, &dir).unwrap();
     assert_eq!(st["fresh"], false);
     assert_eq!(st["stale"][0], "src/pay.atto");
@@ -147,11 +199,22 @@ fn a9_evidence_classes_stay_distinguishable() {
     assert_eq!(d["coverage"], "partial");
     let p = ix.paths("src/pay.atto:7", None, &[], 10, 30).unwrap();
     for path in p["paths"].as_array().unwrap() {
-        assert_eq!(path["feasibility"], "structural", "no path may be claimed proven");
+        assert_eq!(
+            path["feasibility"], "structural",
+            "no path may be claimed proven"
+        );
     }
     let r = ix.related("process#payable", "up", 12, 100).unwrap();
-    let rels: Vec<&str> = r["related"].as_array().unwrap().iter().map(|x| x["relation"].as_str().unwrap()).collect();
-    assert!(rels.contains(&"SAME_VALUE") && rels.contains(&"DERIVED"), "{rels:?}");
+    let rels: Vec<&str> = r["related"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["relation"].as_str().unwrap())
+        .collect();
+    assert!(
+        rels.contains(&"SAME_VALUE") && rels.contains(&"DERIVED"),
+        "{rels:?}"
+    );
 }
 
 #[test]
@@ -162,32 +225,90 @@ fn q_paths_lineage_slice_actors() {
     let ix = Index::new(&s.conn);
     let p = ix.paths("src/pay.atto:7", None, &[], 10, 30).unwrap();
     let path = &p["paths"][0];
-    assert_eq!(path["sequence"], serde_json::json!(["main", "charge", "process", "apply_discount"]));
-    let conds: Vec<(&str, bool)> = path["conditions"].as_array().unwrap().iter()
-        .map(|c| (c["condition"].as_str().unwrap(), c["holds"].as_bool().unwrap())).collect();
-    assert_eq!(conds, vec![("amount <= 0", false), ("balance < amount", false), ("value > 100", true)]);
+    assert_eq!(
+        path["sequence"],
+        serde_json::json!(["main", "charge", "process", "apply_discount"])
+    );
+    let conds: Vec<(&str, bool)> = path["conditions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["condition"].as_str().unwrap(),
+                c["holds"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        conds,
+        vec![
+            ("amount <= 0", false),
+            ("balance < amount", false),
+            ("value > 100", true)
+        ]
+    );
     // avoid: no path that bypasses `charge`
-    let p2 = ix.paths("src/pay.atto:7", None, &["charge".into()], 10, 30).unwrap();
-    assert!(p2["paths"].as_array().unwrap().iter().all(|p| !p["sequence"].as_array().unwrap().contains(&Value::from("charge"))));
+    let p2 = ix
+        .paths("src/pay.atto:7", None, &["charge".into()], 10, 30)
+        .unwrap();
+    assert!(p2["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|p| !p["sequence"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("charge"))));
     // interprocedural lineage: payable <- apply_discount return <- value(param) ... <- amount
     let r = ix.related("process#payable", "up", 12, 100).unwrap();
-    let names: Vec<String> = r["related"].as_array().unwrap().iter()
-        .filter_map(|x| x["node"]["name"].as_str().map(|n| format!("{}#{n}", x["node"]["fn"].as_str().unwrap_or("")))).collect();
-    for want in ["process#total", "process#subtotal", "process#amount", "apply_discount#value", "charge#amount"] {
-        assert!(names.iter().any(|n| n == want), "missing {want} in {names:?}");
+    let names: Vec<String> = r["related"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| {
+            x["node"]["name"]
+                .as_str()
+                .map(|n| format!("{}#{n}", x["node"]["fn"].as_str().unwrap_or("")))
+        })
+        .collect();
+    for want in [
+        "process#total",
+        "process#subtotal",
+        "process#amount",
+        "apply_discount#value",
+        "charge#amount",
+    ] {
+        assert!(
+            names.iter().any(|n| n == want),
+            "missing {want} in {names:?}"
+        );
     }
     // backward slice of the discount line includes its controlling condition
     let sl = ix.slice("src/pay.atto:7", true, 12, 200).unwrap();
     assert_eq!(sl["control_conditions"][0]["condition"], "value > 100");
     // cross-actor lineage: k -> Counter.receive mail -> Counter.total
     let d = ix.related("main#k", "down", 12, 100).unwrap();
-    assert!(d["related"].as_array().unwrap().iter().any(|x| x["node"]["kind"] == "field" && x["node"]["name"] == "Counter.total"), "{d}");
+    assert!(
+        d["related"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["node"]["kind"] == "field" && x["node"]["name"] == "Counter.total"),
+        "{d}"
+    );
     let a = ix.actors(Some("Counter")).unwrap();
     assert_eq!(a["actors"][0]["senders"][0]["from"], "main");
     // effects propagate through calls
     let e = ix.effects("main", 8).unwrap();
-    assert!(e["transitive"].as_array().unwrap().iter().any(|x| x["effect"].as_str().unwrap().starts_with("io.write")));
+    assert!(e["transitive"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["effect"].as_str().unwrap().starts_with("io.write")));
     // read-only SQL escape hatch refuses writes
     assert!(ix.sql("DELETE FROM units", 10).is_err());
-    assert!(ix.sql("WITH RECURSIVE r(f) AS (SELECT 'x') SELECT f FROM r", 10).is_ok());
+    assert!(ix
+        .sql("WITH RECURSIVE r(f) AS (SELECT 'x') SELECT f FROM r", 10)
+        .is_ok());
 }

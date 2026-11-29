@@ -23,14 +23,28 @@ pub struct Unit {
     pub records: Vec<Value>,
 }
 
-const KINDS: &[&str] = &["function", "binding", "guard", "ref", "field_ref", "call", "flow", "site"];
+const KINDS: &[&str] = &[
+    "function",
+    "binding",
+    "guard",
+    "ref",
+    "field_ref",
+    "call",
+    "flow",
+    "site",
+];
 
 fn s<'a>(v: &'a Value, k: &str, line: usize) -> Result<&'a str> {
-    v.get(k).and_then(Value::as_str).ok_or_else(|| format!("facts line {line}: missing string field '{k}'"))
+    v.get(k)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("facts line {line}: missing string field '{k}'"))
 }
 
 pub fn parse(text: &str) -> Result<Unit> {
-    let mut lines = text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty());
+    let mut lines = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty());
     let (_, first) = lines.next().ok_or("facts: empty input")?;
     let h: Value = serde_json::from_str(first).map_err(|e| format!("facts line 1: {e}"))?;
     if h.get("kind").and_then(Value::as_str) != Some("unit") {
@@ -38,14 +52,19 @@ pub fn parse(text: &str) -> Result<Unit> {
     }
     let schema = s(&h, "schema", 1)?;
     if schema != SCHEMA {
-        return Err(format!("facts: unsupported schema '{schema}' (expected {SCHEMA})"));
+        return Err(format!(
+            "facts: unsupported schema '{schema}' (expected {SCHEMA})"
+        ));
     }
     let mut unit = Unit {
         path: s(&h, "unit", 1)?.to_string(),
         sha256: s(&h, "source_sha256", 1)?.to_string(),
         compiler: s(&h, "compiler", 1)?.to_string(),
         compiler_version: s(&h, "compiler_version", 1)?.to_string(),
-        compiler_git_sha: h.get("compiler_git_sha").and_then(Value::as_str).map(str::to_string),
+        compiler_git_sha: h
+            .get("compiler_git_sha")
+            .and_then(Value::as_str)
+            .map(str::to_string),
         outcome: s(&h, "outcome", 1)?.to_string(),
         diagnostic: h.get("diagnostic").filter(|d| !d.is_null()).cloned(),
         lines: h.get("lines").and_then(Value::as_i64).unwrap_or(0),
@@ -70,7 +89,9 @@ pub fn parse(text: &str) -> Result<Unit> {
         } else {
             let f = s(&v, "fn", n)?;
             if !fns.contains(f) {
-                return Err(format!("facts line {n}: record refers to undeclared function '{f}'"));
+                return Err(format!(
+                    "facts line {n}: record refers to undeclared function '{f}'"
+                ));
             }
         }
         if v.get("line").and_then(Value::as_i64).is_none() {

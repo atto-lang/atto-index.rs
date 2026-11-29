@@ -27,7 +27,9 @@ pub struct ServeOptions {
 
 fn s(props: &[(&str, &str, &str)], required: &[&str]) -> Value {
     let mut p = serde_json::Map::new();
-    for (name, ty, desc) in props { p.insert((*name).into(), json!({"type": ty, "description": desc})); }
+    for (name, ty, desc) in props {
+        p.insert((*name).into(), json!({"type": ty, "description": desc}));
+    }
     json!({"type": "object", "properties": p, "required": required})
 }
 
@@ -67,37 +69,88 @@ pub fn tools() -> Value {
     ])
 }
 
-fn num(a: &Value, k: &str, d: usize) -> usize { a.get(k).and_then(Value::as_u64).map(|n| n as usize).unwrap_or(d) }
+fn num(a: &Value, k: &str, d: usize) -> usize {
+    a.get(k)
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(d)
+}
 fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
-    a.get(k).and_then(Value::as_str).ok_or_else(|| format!("missing string argument '{k}'"))
+    a.get(k)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("missing string argument '{k}'"))
 }
 
-pub fn call_tool(store: &Store, root: Option<&std::path::Path>, name: &str, a: &Value) -> Result<Value> {
+pub fn call_tool(
+    store: &Store,
+    root: Option<&std::path::Path>,
+    name: &str,
+    a: &Value,
+) -> Result<Value> {
     let ix = Index::new(&store.conn);
     match name {
         "atto_index_resolve" => ix.resolve_tool(text(a, "target")?, num(a, "limit", 20)),
         "atto_index_describe" => ix.describe(text(a, "target")?),
         "atto_index_references" => ix.references(text(a, "target")?, num(a, "limit", 100)),
-        "atto_index_callers" => ix.call_tree(text(a, "target")?, true, num(a, "depth", 3), num(a, "limit", 200)),
-        "atto_index_callees" => ix.call_tree(text(a, "target")?, false, num(a, "depth", 3), num(a, "limit", 200)),
+        "atto_index_callers" => ix.call_tree(
+            text(a, "target")?,
+            true,
+            num(a, "depth", 3),
+            num(a, "limit", 200),
+        ),
+        "atto_index_callees" => ix.call_tree(
+            text(a, "target")?,
+            false,
+            num(a, "depth", 3),
+            num(a, "limit", 200),
+        ),
         "atto_index_paths" => {
-            let avoid: Vec<String> = a.get("avoid").and_then(Value::as_array)
-                .map(|v| v.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-            ix.paths(text(a, "to")?, a.get("from").and_then(Value::as_str), &avoid, num(a, "max_paths", 10), num(a, "max_depth", 30))
+            let avoid: Vec<String> = a
+                .get("avoid")
+                .and_then(Value::as_array)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            ix.paths(
+                text(a, "to")?,
+                a.get("from").and_then(Value::as_str),
+                &avoid,
+                num(a, "max_paths", 10),
+                num(a, "max_depth", 30),
+            )
         }
         "atto_index_conditions" => ix.conditions(text(a, "at")?),
-        "atto_index_related" => ix.related(text(a, "target")?, a.get("direction").and_then(Value::as_str).unwrap_or("both"),
-            num(a, "max_depth", 12), num(a, "limit", 100)),
-        "atto_index_slice" => ix.slice(text(a, "at")?, a.get("direction").and_then(Value::as_str) != Some("forward"),
-            num(a, "max_depth", 12), num(a, "limit", 200)),
+        "atto_index_related" => ix.related(
+            text(a, "target")?,
+            a.get("direction").and_then(Value::as_str).unwrap_or("both"),
+            num(a, "max_depth", 12),
+            num(a, "limit", 100),
+        ),
+        "atto_index_slice" => ix.slice(
+            text(a, "at")?,
+            a.get("direction").and_then(Value::as_str) != Some("forward"),
+            num(a, "max_depth", 12),
+            num(a, "limit", 200),
+        ),
         "atto_index_effects" => ix.effects(text(a, "target")?, num(a, "depth", 8)),
         "atto_index_actors" => ix.actors(a.get("name").and_then(Value::as_str)),
-        "atto_index_impact" => ix.impact(text(a, "target")?, num(a, "depth", 4), num(a, "limit", 200)),
-        "atto_index_context" => ix.context(text(a, "target")?, a.get("task").and_then(Value::as_str).unwrap_or("general"),
-            num(a, "max_tokens", 6000)),
+        "atto_index_impact" => {
+            ix.impact(text(a, "target")?, num(a, "depth", 4), num(a, "limit", 200))
+        }
+        "atto_index_context" => ix.context(
+            text(a, "target")?,
+            a.get("task").and_then(Value::as_str).unwrap_or("general"),
+            num(a, "max_tokens", 6000),
+        ),
         "atto_index_status" => {
             let mut v = ix.status()?;
-            if let Some(r) = root { v["freshness"] = crate::update::staleness(store, r)?; }
+            if let Some(r) = root {
+                v["freshness"] = crate::update::staleness(store, r)?;
+            }
             Ok(v)
         }
         "atto_index_query" => ix.sql(text(a, "sql")?, num(a, "limit", 200)),
@@ -105,7 +158,11 @@ pub fn call_tool(store: &Store, root: Option<&std::path::Path>, name: &str, a: &
     }
 }
 
-fn reply(out: &mut impl Write, id: &Value, result: std::result::Result<Value, (i64, String)>) -> std::io::Result<()> {
+fn reply(
+    out: &mut impl Write,
+    id: &Value,
+    result: std::result::Result<Value, (i64, String)>,
+) -> std::io::Result<()> {
     let msg = match result {
         Ok(r) => json!({"jsonrpc":"2.0","id":id,"result":r}),
         Err((code, m)) => json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":m}}),
@@ -119,10 +176,20 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
     let mut stdout = std::io::stdout().lock();
     for line in stdin.lock().lines() {
         let line = line.map_err(crate::err)?;
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() {
+            continue;
+        }
         let req: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
-            Err(e) => { reply(&mut stdout, &Value::Null, Err((-32700, format!("parse error: {e}")))).map_err(crate::err)?; continue; }
+            Err(e) => {
+                reply(
+                    &mut stdout,
+                    &Value::Null,
+                    Err((-32700, format!("parse error: {e}"))),
+                )
+                .map_err(crate::err)?;
+                continue;
+            }
         };
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
@@ -137,24 +204,47 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tools()})),
             "tools/call" => {
-                let name = req.pointer("/params/name").and_then(Value::as_str).unwrap_or("").to_string();
-                let args = req.pointer("/params/arguments").cloned().unwrap_or(json!({}));
+                let name = req
+                    .pointer("/params/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let args = req
+                    .pointer("/params/arguments")
+                    .cloned()
+                    .unwrap_or(json!({}));
                 let r = (|| -> Result<Value> {
                     if opts.auto_refresh {
                         if let Some(root) = &opts.root {
                             let mut w = Store::open(&opts.db)?;
-                            crate::update::update(&mut w, &crate::update::UpdateOptions {
-                                root: root.clone(), attoc: opts.attoc.clone(), jobs: 4, force: false, compiler_git_sha: None })?;
+                            crate::update::update(
+                                &mut w,
+                                &crate::update::UpdateOptions {
+                                    root: root.clone(),
+                                    attoc: opts.attoc.clone(),
+                                    jobs: 4,
+                                    force: false,
+                                    compiler_git_sha: None,
+                                },
+                            )?;
                         }
                     }
                     let store = Store::open_readonly(&opts.db)?;
                     for (alias, path) in &opts.attach {
-                        store.conn.execute(&format!("ATTACH DATABASE ?1 AS {alias}"), [path.to_string_lossy()]).map_err(crate::err)?;
+                        store
+                            .conn
+                            .execute(
+                                &format!("ATTACH DATABASE ?1 AS {alias}"),
+                                [path.to_string_lossy()],
+                            )
+                            .map_err(crate::err)?;
                     }
                     call_tool(&store, opts.root.as_deref(), &name, &args)
                 })();
                 Ok(match r {
-                    Ok(v) => json!({"content":[{"type":"text","text": v.to_string()}], "structuredContent": v, "isError": false}),
+                    Ok(v) => {
+                        json!({"content":[{"type":"text","text": v.to_string()}], "structuredContent": v, "isError": false})
+                    }
                     Err(e) => json!({"content":[{"type":"text","text": e}], "isError": true}),
                 })
             }
