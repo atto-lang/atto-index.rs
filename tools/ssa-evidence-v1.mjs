@@ -114,7 +114,7 @@ function verifyFunction(fn, signatures, budget) {
         budget.calls++;
       }else if(op.op==='copy'){
         requireOK(args.length===1&&args[0]===op.type,'copy type mismatch');
-      }else if(['add','sub','mul'].includes(op.op)){
+      }else if(['add','sub','mul','checked_add','checked_sub','checked_mul'].includes(op.op)){
         requireOK(op.type==='int'&&args.length===2&&args.every(t=>t==='int'),'arithmetic type mismatch');
       }else if(op.op==='eq'){
         requireOK(op.type==='bool'&&args.length===2&&args[0]===args[1],'equality type mismatch');
