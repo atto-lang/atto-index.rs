@@ -9,6 +9,8 @@ jobs:
       - name: Web boundary model and browser asset
         run: |
           python3 tests/parity/triad_admission.py
+          python3 tests/parity/frozen_inputs.py
+          python3 -O tests/parity/frozen_inputs.py
           python3 formal/web_policy_model.py
           node tests/web_browser.test.js
           node formal/source_bound_model.mjs
