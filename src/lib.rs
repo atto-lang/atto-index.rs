@@ -10,11 +10,15 @@
 //! incrementality) and `docs/QUERIES.md` (CLI / MCP tool surface).
 
 pub mod coverage;
+pub mod dependencies;
+pub mod proof_reference;
 pub mod facts;
 pub mod ingest;
 pub mod mcp;
 pub mod parity;
 pub mod pr;
+pub mod local_aql;
+pub mod web_queries;
 pub mod query;
 pub mod store;
 pub mod update;
@@ -24,6 +28,3 @@ pub type Result<T> = std::result::Result<T, String>;
 pub(crate) fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
-
-pub mod local_aql;
-pub mod web_queries;

@@ -13,6 +13,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, UNIX_EPOCH};
+use std::io::Read;
+use rusqlite::OptionalExtension;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -98,6 +100,23 @@ pub fn scan(root: &Path) -> Result<Vec<FileStat>> {
     Ok(out)
 }
 
+fn resolve_attoc(path:&Path)->Result<PathBuf>{
+    if path.components().count()>1 || path.is_absolute(){return path.canonicalize().map_err(err);}
+    for dir in std::env::split_paths(&std::env::var_os("PATH").ok_or("PATH is not set")?){
+        let p=dir.join(path);
+        if p.is_file(){return p.canonicalize().map_err(err);}
+        #[cfg(windows)]
+        if p.with_extension("exe").is_file(){return p.with_extension("exe").canonicalize().map_err(err);}
+    }
+    Err("compiler not found; supply --attoc".into())
+}
+fn compiler_digest(path:&Path)->Result<String>{
+    let mut file=std::fs::File::open(path).map_err(err)?;
+    if !file.metadata().map_err(err)?.is_file(){return Err("compiler must be a regular file".into());}
+    let mut hasher=Sha256::new();let mut buffer=[0u8;65536];
+    loop{let n=file.read(&mut buffer).map_err(err)?;if n==0{break;}hasher.update(&buffer[..n]);}
+    Ok(format!("{:x}",hasher.finalize()))
+}
 /// Version string reported by the facts the given attoc writes, probed once.
 pub(crate) fn attoc_version(
     attoc: &Path,
@@ -160,8 +179,15 @@ fn update_inner(
     scratch: &Path,
     t0: Instant,
 ) -> Result<Value> {
-    let identity = attoc_version(&opts.attoc, scratch, opts.compiler_git_sha.as_deref())?;
+    let attoc=resolve_attoc(&opts.attoc)?;
+    let digest=compiler_digest(&attoc)?;
+    let identity = attoc_version(&attoc, scratch, opts.compiler_git_sha.as_deref())?;
+    let refresh_identity=json!({"profile":"closed-source-index-v1","compiler_binary_sha256":digest,
+        "compiler":identity.compiler,"compiler_version":identity.compiler_version,
+        "declared_git_sha":identity.compiler_git_sha,"workspace":root}).to_string();
     let base = store.generation()?;
+    let prior:Option<String>=store.conn.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
+    let same_identity=prior.as_deref()==Some(refresh_identity.as_str());
     let files = scan(root)?;
     let known: std::collections::BTreeMap<String, (String, String, String, Option<String>)> = {
         let mut st = store
@@ -186,7 +212,7 @@ fn update_inner(
         let bytes = std::fs::read(&f.abs).map_err(|e| format!("{}: {e}", f.abs.display()))?;
         let sha = hex_sha256(&bytes);
         manifest.insert(f.rel.clone(), sha.clone());
-        if !opts.force {
+        if !opts.force && same_identity {
             if let Some((psha, compiler, version, revision)) = prior {
                 if psha == &sha
                     && compiler == &identity.compiler
@@ -215,7 +241,7 @@ fn update_inner(
                     }
                     let (f, _, _) = &todo[i];
                     let out = scratch.join(format!("u{i}.jsonl"));
-                    let mut cmd = Command::new(&opts.attoc);
+                    let mut cmd = Command::new(&attoc);
                     cmd.current_dir(root)
                         .arg("--check")
                         .arg(&f.rel)
@@ -291,7 +317,8 @@ fn update_inner(
         .filter(|p| !manifest.contains_key(*p))
         .cloned()
         .collect();
-    let (rows, removed, generation) = crate::ingest::apply_refresh(store, base, &prepared, &gone)?;
+    if compiler_digest(&attoc)?!=digest{return Err("compiler changed during refresh; retry".into());}
+    let (rows, removed, generation) = crate::ingest::apply_refresh_with_identity(store,base,&prepared,&gone,Some(&refresh_identity))?;
     Ok(json!({
         "root": root.display().to_string(),
         "compiler_version": identity.compiler_version,
@@ -335,6 +362,7 @@ pub fn staleness(store: &Store, root: &Path) -> Result<Value> {
         .collect();
     Ok(
         json!({"fresh": stale.is_empty() && unindexed.is_empty() && missing.is_empty(),
+        "scope":"source content only; compiler/config identity requires update",
         "stale": stale, "unindexed": unindexed, "missing": missing}),
     )
 }

@@ -10,7 +10,7 @@ The CLI forms are `atto-index <tool> ...` or `atto index <tool> ...`. The MCP to
 | `callers` / `callees` | target, depth | transitive edges with call-site conditions and certainty |
 | `paths` | `to`, `from?`, `avoid[]`, `max_paths`, `max_depth` | shortest-first reverse paths from entry points: `sequence`, `steps`, flattened `conditions` (with `holds`), `feasibility` |
 | `conditions` | `file:LINE` | intraprocedural guard chain |
-| `related` | target, `up`\|`down`\|`both` | lineage nodes, each with `relation` (`SAME_VALUE`\|`RETURNED_VALUE`\|`DERIVED`) and its edge path |
+| `related` | target, `up`\|`down`\|`both` | lineage nodes, each with `relation` (`DIRECT_FLOW`\|`RETURN_FLOW`\|`DERIVED`) and its edge path |
 | `slice` | `file:LINE`, `backward`\|`forward` | values, control conditions and statements |
 | `effects` | function | direct and transitive effects with the causing chain; async message hops are marked `~>` |
 | `actors` | name? | handlers, spawners, senders and their payload bindings, outgoing messages, state fields |
@@ -27,8 +27,10 @@ The CLI forms are `atto-index <tool> ...` or `atto index <tool> ...`. The MCP to
 | `MAY` | conservative possibility (for example a send to an actor of unknown type) |
 | `UNKNOWN` | not established (unrecorded callee, partial coverage) |
 | `structural` | a path exists in the call graph and branch structure; values are not checked |
-| `contradictory` | the same condition must be both true and false along the path (syntactic check) |
+| `opposite_text_hints` | identical text with opposite polarity; not a contradiction proof without value versions and invocation identity |
 | `OBSERVED` | reserved for runtime evidence from `runtime.sqlite` (atto-coverage) |
 | `PROVEN` | reserved for `proofs.sqlite`; never produced by static queries |
 
 A conservative possibility is never reported as proven.
+
+One CLI/MCP tool response uses a single SQLite read transaction. Runtime attachments have their own database snapshots; no atomic cross-database commit is claimed. Direct and return flow labels describe static paths, not simultaneous value equality. A derived relation is not proof of inequality. All path feasibility remains structural until a sound value-versioned proof is available.

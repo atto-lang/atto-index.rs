@@ -131,13 +131,17 @@ impl<'a> Index<'a> {
         if let Some(r) = self.one("SELECT path FROM units WHERE path=?1", &[&p])? {
             return Ok(Some(sv(&r, "path").into()));
         }
-        let suffix = format!("%/{p}");
-        Ok(self
-            .one(
-                "SELECT path FROM units WHERE path LIKE ?1 ORDER BY length(path) LIMIT 1",
-                &[&suffix],
-            )?
-            .map(|r| sv(&r, "path").to_string()))
+        // Literal, case-sensitive component suffix. Never select an arbitrary
+        // file when the same basename exists in several packages.
+        let suffix = format!("/{p}");
+        let rows = self.all(
+            "SELECT path FROM units WHERE substr(path,-length(?1)) COLLATE BINARY = ?1 ORDER BY path LIMIT 2",
+            &[&suffix],
+        )?;
+        if rows.len() > 1 {
+            return Err(format!("ambiguous source path '{p}'; use the full indexed unit path"));
+        }
+        Ok(rows.first().map(|r| sv(r, "path").to_string()))
     }
 
     /// Resolve free-form input into index entities (best matches first).
@@ -164,14 +168,17 @@ impl<'a> Index<'a> {
         }
         if let Some((path, rest)) = input.rsplit_once(".atto:") {
             let mut parts = rest.split(':');
-            if let Some(Ok(line)) = parts.next().map(str::parse::<i64>) {
-                let col = parts.next().and_then(|c| c.parse().ok());
-                let p = format!("{path}.atto");
-                if let Some(unit) = self.unit_for_path(&p)? {
-                    return Ok(vec![Target::Location { unit, line, col }]);
-                }
-                return Err(format!("{p} is not indexed"));
+            let line = parts.next().and_then(|s| s.parse::<i64>().ok())
+                .filter(|n| *n > 0).ok_or("invalid source line")?;
+            let col = parts.next().map(|s| {
+                s.parse::<i64>().ok().filter(|n| *n > 0).ok_or("invalid source column")
+            }).transpose()?;
+            if parts.next().is_some() { return Err("invalid source location".into()); }
+            let p = format!("{path}.atto");
+            if let Some(unit) = self.unit_for_path(&p)? {
+                return Ok(vec![Target::Location { unit, line, col }]);
             }
+            return Err(format!("{p} is not indexed"));
         }
         if let Some((f, b)) = input.split_once('#') {
             let fq = f.split('/').next().unwrap_or(f);
@@ -185,7 +192,7 @@ impl<'a> Index<'a> {
         let mut out = Vec::new();
         let (q, arity) = match input.rsplit_once('/') {
             Some((q, a)) if a.chars().all(|c| c.is_ascii_digit()) && !a.is_empty() => {
-                (q, Some(a.parse::<i64>().unwrap()))
+                (q, Some(a.parse::<i64>().map_err(err)?))
             }
             _ => (input, None),
         };
@@ -558,7 +565,7 @@ impl<'a> Index<'a> {
         Ok(
             json!({"root": self.fn_label(&root)?, "root_key": root, "direction": if reverse {"callers"} else {"callees"},
             "edges": edges, "truncated": truncated, "partial_coverage": partial,
-            "note": if reverse { "callers are complete only for indexed, accepted units; see snapshot.rejected_units" } else { "" },
+            "note": if reverse { "callers are structural candidates; accepted units can still have partial functions and unmodeled calls" } else { "" },
             "other_matches": others.iter().take(10).map(Target::json).collect::<Vec<_>>(), "snapshot": self.snapshot()?}),
         )
     }
@@ -625,7 +632,7 @@ impl<'a> Index<'a> {
         let mut truncated = false;
         while let Some((f, hops)) = queue.pop_front() {
             if found.len() >= max_paths {
-                truncated = !queue.is_empty();
+                truncated = true;
                 break;
             }
             expansions += 1;
@@ -715,17 +722,17 @@ impl<'a> Index<'a> {
             paths.push(json!({
                 "entry": self.fn_label(&entry)?, "entry_kind": kind, "sequence": seq, "steps": steps,
                 "conditions": conds,
-                "feasibility": if contradictory.is_empty() { "structural" } else { "contradictory" },
-                "contradictions": contradictory,
+                "feasibility": "structural",
+                "opposite_text_hints": contradictory,
                 "partial_coverage": partial,
             }));
         }
         Ok(
             json!({"target": target_desc, "target_function": self.fn_label(&target_fn)?, "target_conditions": target_conditions,
             "paths_returned": paths.len(), "paths": paths, "truncated": truncated,
-            "status": if truncated { "truncated" } else { "complete-for-indexed-units" },
+            "status": if truncated { "truncated" } else { "bounded-structural-search-complete" },
             "feasibility_legend": {"structural": "exists in the indexed call graph and branch structure; values not checked",
-                "contradictory": "the same condition text must be both true and false (syntactic check only)"},
+                "opposite_text_hints": "same spelling with opposite polarity, not an infeasibility proof"},
             "snapshot": self.snapshot()?}),
         )
     }
@@ -802,9 +809,9 @@ impl<'a> Index<'a> {
                         )
                     }) {
                         if rels.contains(&"RETURNED_FROM") {
-                            "RETURNED_VALUE"
+                            "RETURN_FLOW"
                         } else {
-                            "SAME_VALUE"
+                            "DIRECT_FLOW"
                         }
                     } else {
                         "DERIVED"
@@ -826,8 +833,8 @@ impl<'a> Index<'a> {
         }
         Ok(
             json!({"target": t.json(), "seeds": seeds, "direction": direction, "related": out, "truncated": truncated,
-            "relation_legend": {"SAME_VALUE": "only copies/moves/argument passing/borrows between them",
-                "RETURNED_VALUE": "same value, but via a callee return", "DERIVED": "computed from (not equal to)"},
+            "relation_legend": {"DIRECT_FLOW": "copy/move/borrow/argument/message flow; not proof of simultaneous equality",
+                "RETURN_FLOW": "flow includes a return; not proof of value equality", "DERIVED": "derived relation; equality is unknown"},
             "other_matches": others.iter().take(10).map(Target::json).collect::<Vec<_>>(), "snapshot": self.snapshot()?}),
         )
     }

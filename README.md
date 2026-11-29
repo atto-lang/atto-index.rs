@@ -20,7 +20,7 @@ The compiler already resolves names, overloads, scopes, calls, branches, ownersh
 Every answer reports its own uncertainty:
 - the coverage gaps of the functions involved;
 - edge certainty (`EXACT` / `MAY` / `UNKNOWN`);
-- path feasibility (`structural` / `contradictory`, never "proven");
+- path feasibility (`structural`; opposite-text hints are not proof);
 - rejected units;
 - a store snapshot.
 
@@ -90,6 +90,12 @@ graph-store profile; neither is silently substituted. The digest binds declared
 unit metadata only, not independently authenticated compiler flags or source bytes.
 Unmapped or ambiguous semantic keys remain explicit; no line-based guessing.
 
+## Release-blocking consolidation
+
+AttoIndex is mandatory for AttoLang 1.0, alongside [AttoCoverage G8](https://github.com/atto-lang/atto-coverage.rs). #5/#6 are the canonical JSONL/store candidate; #1/#2 remain open until their unique reverse dependency, idempotence, graph slice and parity invariants are ported and tested. No second database engine is required. A canonical record multiset digest detects divergent facts for the same currently stored source/compiler identity; an exact retransmission with the same source snippet is write-free. Compiler identity changes invalidate prior refresh results. Linked packages, function-level updates, SSA value versions, proof certificates and independently executed Tier 1 producers remain release blockers. No guest runtime dependency; no release certification.
+
+The fuller Java producer is #2139. The parent branch's five position-free differential fixtures and parity command are retained. The earlier partial projection has been retired. The dependency dimension planner and conservative location/proof checks remain host-only; no release certification.
+
 ## Local web console (preview)
 
-`atto index serve --port 7402` launches an embedded loopback-only console. Set ATTO_WEB_TOKEN to a fresh cryptographically random base64url secret (32–128 characters); enter it in the UI. POST /api/query accepts a JSON string; /api/schema accepts null. CLI `aql` and stdio MCP `atto_query` reuse typed read-only services. Legacy local SQL commands remain compatible. No shell, Node, external assets, JIT or guest linkage. HTTP MCP, query CPU deadlines and intermediate graph memory budgets are outstanding. Not production-qualified until Rust and socket tests execute.
+`atto index serve --port 7402` launches the parent's embedded loopback-only console. Its explicit token gate, typed read-only AQL services, and separate opt-in PR analyzer are preserved in this integration. The console is a preview pending executed socket and Rust tests. See the parent README and implementation for the exact operating contract.

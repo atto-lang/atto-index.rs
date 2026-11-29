@@ -44,13 +44,13 @@ Keys are **unit-local**. The consumer qualifies them as `<unit>::<key>`. `builti
 | `COPIED_FROM` | `dst` is a copy of `src` (scalar `x = y`, `copy!`) |
 | `MOVED_FROM` | ownership moved (`take!`, an owned aggregate `x = y`) |
 | `BORROWED_FROM` | `dst` is a loan of `src` |
-| `DERIVED_FROM` | `dst` is computed from `src` and is not equal to it |
+| `DERIVED_FROM` | `dst` is computed from `src`; equality is unknown |
 | `RETURNED_FROM` | `dst` receives the callee's `#return` |
 | `PASSED_AS` / `PASSED_DERIVED` | an argument (exactly a binding / a computed value) flows into `callee#paramN` |
 | `SENT_AS` | an actor message payload flows into the receiver's `#param0` (asynchronous) |
 | `BINDS_PARAM` | added by the consumer: `fn#paramN` → that parameter's binding |
 
-`guard.negates` lists the earlier sibling conditions that must be false for this arm to be reached. A record's `guard` is the innermost guard dominating it. `null` means it is reached whenever the function is.
+`guard.negates` lists the earlier sibling conditions that must be false for this arm to be reached. A record's `guard` is the innermost guard dominating it. `null` means no enclosing guard was recorded; it does not establish reachability.
 
 ## Coverage
 
@@ -74,4 +74,9 @@ and versioned identity; cross-backend identity parity is not established.
 Reopen a legacy store with the writer to install the additive site_keys table,
 then reingest compiler facts carrying IDs.
 
-Same-name/arity overloaded Rust functions receive a build-scoped `~<resolved-index>` suffix. Duplicate function identities are rejected before writes. Name-only ambiguous call resolution is UNKNOWN, never EXACT. Cross-backend stable overload identity still requires a common canonical signature contract.
+### Java producer positions
+Java #2139 emits position-free facts (`precision: none`); unknown positions must not be treated as source locations.
+
+The current closed-unit ingestion profile rejects the reserved `::` separator in emitted local identities and references. Linked qualified keys require a future dependency-manifest admission path. Builtin keys remain global. Producers using namespace names must encode them without the reserved separator until the shared key encoding is specified.
+
+Same-name/arity overloaded Rust functions receive a build-scoped `~<resolved-index>` suffix. Duplicate function identities are rejected before writes. Ambiguous name-only call resolution is UNKNOWN, never EXACT. Stable cross-backend overload identity remains open.

@@ -23,8 +23,7 @@ pub struct ServeOptions {
     pub attoc: PathBuf,
     /// Extra databases ATTACHed read-only (e.g. `runtime` = atto-coverage).
     pub attach: Vec<(String, PathBuf)>,
-    /// Expose `atto_index_pr` (runs git + attoc over --root; writes only the
-    /// blob-keyed facts cache). Off unless `--allow-pr`.
+    /// Expose PR analysis only with operator opt-in.
     pub allow_pr: bool,
 }
 
@@ -49,11 +48,11 @@ pub fn tools() -> Value {
          "inputSchema": s(&[("target","string",T),("depth","integer","default 3"),("limit","integer","default 200")], &["target"])},
         {"name":"atto_index_callees","description":"Transitive callees, builtins, spawns and sends.",
          "inputSchema": s(&[("target","string",T),("depth","integer","default 3"),("limit","integer","default 200")], &["target"])},
-        {"name":"atto_index_paths","description":"Reverse execution paths from entry points (main, functions with no callers, or `from`) to a location/function: call sequence, every branch condition required along the way (including negated earlier arms), and feasibility (structural | contradictory). Use this when a line was hit unexpectedly or an error came from somewhere.",
+        {"name":"atto_index_paths","description":"Reverse execution paths from entry points (main, functions with no callers, or `from`) to a location/function: call sequence, every branch condition required along the way (including negated earlier arms), and structural feasibility; opposite-text hints are not proofs. Use this when a line was hit unexpectedly or an error came from somewhere.",
          "inputSchema": s(&[("to","string","file.atto:LINE or function"),("from","string","optional entry function"),("avoid","array","function qnames the path must not pass through"),("max_paths","integer","default 10"),("max_depth","integer","default 30")], &["to"])},
         {"name":"atto_index_conditions","description":"Intraprocedural branch conditions that must hold to reach a line.",
          "inputSchema": s(&[("at","string","file.atto:LINE")], &["at"])},
-        {"name":"atto_index_related","description":"Value lineage independent of names: origins (up), descendants (down) or both, across function and actor boundaries (copy/move/borrow/derive/argument/return/send). Each result says SAME_VALUE, RETURNED_VALUE or DERIVED and gives the edge path.",
+        {"name":"atto_index_related","description":"Value lineage independent of names: origins (up), descendants (down) or both, across function and actor boundaries (copy/move/borrow/derive/argument/return/send). Each result labels DIRECT_FLOW, RETURN_FLOW or DERIVED; none proves value equality.",
          "inputSchema": s(&[("target","string",T),("direction","string","up | down | both (default both)"),("max_depth","integer","default 12"),("limit","integer","default 100")], &["target"])},
         {"name":"atto_index_slice","description":"Program slice from a line: backward = values and conditions that influence it; forward = values and statements it influences (data + control dependence).",
          "inputSchema": s(&[("at","string","file.atto:LINE"),("direction","string","backward | forward (default backward)"),("max_depth","integer","default 12"),("limit","integer","default 200")], &["at"])},
@@ -92,28 +91,19 @@ pub fn call_tool(
     name: &str,
     a: &Value,
 ) -> Result<Value> {
-    if name=="atto_query" {
-        if a.as_object().map(|o|o.len())!=Some(1){return Err("expected only query".into());}
-        return crate::web_queries::query(store,text(a,"query")?);
+    if name == "atto_query" {
+        if a.as_object().map(|o| o.len()) != Some(1) {
+            return Err("expected only query".into());
+        }
+        return crate::web_queries::query(store, text(a, "query")?);
     }
-    // Coverage services own their read transaction because they query both
-    // static and runtime databases. Starting another transaction here would
-    // fail with SQLITE_ERROR before any of those queries can run.
-    if matches!(
-        name,
-        "atto_index_coverage_manifest" | "atto_index_coverage_maps" | "atto_index_coverage_gaps"
-    ) {
-        return call_tool_in_snapshot(store, root, name, a);
+    // Coverage helpers already own their complete multi-database read transaction.
+    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps") {
+        return call_tool_snapshot(store,root,name,a);
     }
-    store.read_snapshot(|store| call_tool_in_snapshot(store, root, name, a))
+    store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
 }
-
-fn call_tool_in_snapshot(
-    store: &Store,
-    root: Option<&std::path::Path>,
-    name: &str,
-    a: &Value,
-) -> Result<Value> {
+fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Value)->Result<Value>{
     let ix = Index::new(&store.conn);
     match name {
         "atto_index_resolve" => ix.resolve_tool(text(a, "target")?, num(a, "limit", 20)),
@@ -281,10 +271,14 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         };
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-        let Some(id) = id else { continue }; // notification
+        if req.get("jsonrpc").and_then(Value::as_str)!=Some("2.0") || method.is_empty() {
+            reply(&mut stdout,&id.unwrap_or(Value::Null),Err((-32600,"invalid request".into()))).map_err(crate::err)?;continue;
+        }
+        let Some(id) = id else { continue };
+        if !id.is_string() && !id.is_number() {reply(&mut stdout,&Value::Null,Err((-32600,"invalid request ID".into()))).map_err(crate::err)?;continue;}
         let result = match method {
             "initialize" => Ok(json!({
-                "protocolVersion": req.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
+                "protocolVersion": match req.pointer("/params/protocolVersion").and_then(Value::as_str) {Some("2025-03-26")=>"2025-03-26",_=>"2025-06-18"},
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "atto-index", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": "Compiler-derived semantic index of an AttoLang workspace. Prefer these tools over grep for: who calls X, how can execution reach file:LINE, which variables are related to V (across functions/actors), what conditions guard a line, what a change impacts. Answers carry coverage gaps and certainty; absence of an edge in a 'partial' function is not evidence of absence."

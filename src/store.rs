@@ -35,6 +35,10 @@ CREATE TABLE IF NOT EXISTS units (
   source TEXT,
   generation INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS unit_fact_receipts (
+  unit_id INTEGER PRIMARY KEY REFERENCES units(id) ON DELETE CASCADE,
+  fact_sha256 TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS functions (
   unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
   key TEXT NOT NULL PRIMARY KEY,
@@ -112,8 +116,6 @@ pub struct Store {
 }
 
 impl Store {
-    /// Execute all database reads for one answer against a single WAL snapshot.
-    /// The callback must not write or begin another transaction.
     pub fn read_snapshot<T>(&self, read: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         let tx = self.conn.unchecked_transaction().map_err(err)?;
         // Establish the main database snapshot before any graph traversal.
@@ -131,7 +133,7 @@ impl Store {
         }
         let conn = Connection::open(path).map_err(err)?;
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;",
         )
         .map_err(err)?;
         let s = Store { conn };
@@ -199,7 +201,7 @@ impl Store {
 
     pub fn open_memory() -> Result<Store> {
         let conn = Connection::open_in_memory().map_err(err)?;
-        conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(err)?;
+        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;").map_err(err)?;
         let s = Store { conn };
         s.migrate()?;
         Ok(s)
