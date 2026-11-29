@@ -79,7 +79,8 @@ def main():
         for name,source,expected in FIXTURES:
             src=root/(name+".atto")
             src.write_bytes(source)
-            logical="src/"+src.name
+            # Exercise exact UTF-8/JSON transport, not just extracted helpers.
+            logical=("src/日本語/é 😀 \"quoted\"/"+src.name) if name=="scalar_chain" else "src/"+src.name
             paths={k:root/(name+"."+k+".jsonl") for k in ("rs","java","llvm")}
             run([rs,"--check",str(src),"--index",str(paths["rs"]),"--index-unit",logical],root)
             paths["java"].write_bytes(run([java,"-cp",cp,"dev.oreslang.launcher.OresMain","--index-facts-v1",str(src),logical],root))
@@ -102,7 +103,7 @@ def main():
             for kind,path in paths.items():
                 if sha(path.read_bytes())!=declarations[kind]["fact_sha256"]:
                     raise RuntimeError("fact stream changed during comparison")
-            evidence.append({"case":name,"source_sha256":sha(source),"producers":declarations,"pairs":3})
+            evidence.append({"case":name,"unit":logical,"source_sha256":sha(source),"producers":declarations,"pairs":3})
     for key,entry in identities.items():
         if sha(Path(entry["path"]).read_bytes())!=entry["sha256"]:
             raise RuntimeError(f"executable changed during test: {key}")
