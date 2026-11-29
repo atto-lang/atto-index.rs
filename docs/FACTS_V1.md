@@ -110,5 +110,25 @@ or return destination. Passed-argument and returned-value edges must have a
 recorded call witness in the same function and guard context, including the
 argument index, source binding and direct/computed classification where
 applicable. Other owner/type profiles require separate endpoint rules.
-This checks existence of witnesses, not per-call occurrence multiplicity,
-SSA definitions, dynamic reachability or dominance.
+Argument flow counts must conserve the multiset of declared call argument
+reads, including repeated calls with identical caller/guard/port keys.
+Return-flow checks still establish witness existence only. This does not
+establish per-occurrence identity, SSA definitions or dynamic reachability.
+
+### Experimental SSA proof boundary (reference model only)
+The executable `formal/ssa_dominance_model.mjs` explores a future separate
+checked CFG/SSA evidence profile. It is not a change to the facts-v1 reader
+or a claim that producers already export SSA. The bounded graph uses dense
+block IDs, one entry, no incoming entry edges, explicit successors and no
+unreachable blocks. Definitions have unique IDs; phi definitions precede
+ordinary operations. An ordinary use requires an earlier same-block
+definition or a dominating definition block. A phi requires exactly one
+input per predecessor, available at the end of that predecessor, rather
+than at the phi's destination. Backedges are allowed.
+
+The reference verifier compares fixed-point dominators with an independent
+path-avoidance oracle on every graph of one through four blocks in this
+domain, plus valid/invalid def-use and phi fixtures. This does not prove
+compiler-generated CFG completeness, types, effects, ownership, exception
+edges, correspondence to source, or runtime equivalence. Those must be
+separately bound to the exact compiler artifact and source manifest.
