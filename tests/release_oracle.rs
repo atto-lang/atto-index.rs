@@ -87,3 +87,20 @@ fn normalized(p:&Path)->Vec<Vec<Vec<String>>> {
         assert_eq!(i.status().unwrap().generation,i64::from(expected));
     }}}}
 }
+
+#[test] fn repeated_identical_facts_do_not_write_and_reused_fingerprint_is_rejected(){
+    let t=Temp::new();let p=t.0.join("db");let mut i=Index::initialize(&p,"oracle").unwrap();
+    let mut a=unit("a",0,None);
+    a.nodes.push(Node{id:"second".into(),kind:"value".into(),name:"v".into(),evidence:"p".into()});
+    i.apply(&delta(0,vec![a],vec![])).unwrap();
+    let guard=Connection::open(&p).unwrap();
+    guard.execute_batch("CREATE TRIGGER no_rewrite BEFORE DELETE ON units WHEN OLD.id='a' BEGIN SELECT RAISE(ABORT,'rewritten'); END;").unwrap();
+    let mut same=unit("a",0,None);
+    same.nodes.insert(0,Node{id:"second".into(),kind:"value".into(),name:"v".into(),evidence:"p".into()});
+    assert_eq!(i.apply(&delta(1,vec![same],vec![])).unwrap(),1);
+    let mut wrong=unit("a",0,None);
+    wrong.nodes.push(Node{id:"second".into(),kind:"value".into(),name:"other".into(),evidence:"p".into()});
+    assert!(i.apply(&delta(1,vec![wrong,unit("b",0,None)],vec![])).unwrap_err().to_string().contains("fingerprint reused"));
+    assert_eq!(i.status().unwrap().generation,1);
+    assert!(i.find("b-0",10).unwrap().is_empty());
+}
