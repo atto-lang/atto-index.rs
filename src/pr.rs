@@ -67,7 +67,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<(i32, String)> {
         .map_err(|e| format!("git: {e}"))?;
     Ok((
         o.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8(o.stdout).map_err(err)?,
     ))
 }
 
@@ -169,15 +169,21 @@ fn validate_facts(text: &str, source: &str, path: &str, identity: &Unit) -> Resu
 
 /// `.atto` files of a commit: path -> blob sha.
 fn atto_blobs(repo: &Path, commit: &str) -> Result<BTreeMap<String, String>> {
-    let out = git_ok(repo, &["ls-tree", "-r", "--full-tree", commit])?;
+    let out = git_ok(repo, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
     let mut m = BTreeMap::new();
-    for line in out.lines() {
+    for line in out.split_terminator('\0') {
         // <mode> SP <type> SP <sha> TAB <path>
         let Some((meta, path)) = line.split_once('\t') else {
             continue;
         };
         let parts: Vec<&str> = meta.split(' ').collect();
-        if parts.len() == 3 && parts[1] == "blob" && path.ends_with(".atto") {
+        if parts.len() != 3 {
+            return Err("invalid git tree record".into());
+        }
+        if path.ends_with(".atto") {
+            if parts[1] != "blob" || !matches!(parts[0], "100644" | "100755") {
+                return Err(format!("{path}: unsupported source tree entry"));
+            }
             m.insert(path.to_string(), parts[2].to_string());
         }
     }
@@ -274,6 +280,24 @@ fn facts_for(
     }
     published?;
     Ok(Facts { unit, text, source })
+}
+
+/// Git uses exit 1 for conflicts and for some errors. A conflict is only
+/// admitted when the command emits a tree OID and a nonempty path inventory.
+fn merge_paths(code: i32, output: &str) -> Result<Vec<String>> {
+    if !matches!(code, 0 | 1) || !output.ends_with('\0') {
+        return Err(format!("git merge-tree failed (exit {code}); conflict status unknown"));
+    }
+    let mut fields = output.split_terminator('\0');
+    let oid = fields.next().unwrap_or_default();
+    if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("git merge-tree did not return a tree identity".into());
+    }
+    let paths: Vec<String> = fields.map(str::to_owned).collect();
+    if paths.iter().any(String::is_empty) || (code == 0) != paths.is_empty() {
+        return Err("git merge-tree returned inconsistent conflict inventory".into());
+    }
+    Ok(paths)
 }
 
 /// Per-function summary used for diffing.
@@ -514,7 +538,7 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
     let compiler = resolve_compiler(&opts.attoc)?;
     let binary = compiler_digest(&compiler)?;
     let identity = crate::update::attoc_version(&compiler, &scratch.0, None)?;
-    let result = (|| -> Result<Value> {
+    (|| -> Result<Value> {
         let s_mb = side(opts, &compiler, &identity, &binary, &mb, &scratch.0)?;
         let s_base = side(opts, &compiler, &identity, &binary, &base, &scratch.0)?;
         let s_head = side(opts, &compiler, &identity, &binary, &head, &scratch.0)?;
@@ -545,22 +569,12 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
                 "--write-tree",
                 "--name-only",
                 "--no-messages",
+                "-z",
                 &base,
                 &head,
             ],
         )?;
-        if code != 0 && code != 1 {
-            return Err(format!("git merge-tree failed (exit {code}); conflict status unknown"));
-        }
-        let conflicted: Vec<String> = if code == 1 {
-            mt.lines()
-                .skip(1)
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let conflicted = merge_paths(code, &mt)?;
         let fns_in = |changes: &Value, file: &str| -> Vec<String> {
             ["added", "removed", "modified"]
                 .iter()
@@ -665,8 +679,7 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
             "rejected_head_units": rejected, "coverage": coverage,
             "freshness": "facts were compiled from the exact git blobs of these three commits (cache validated against source and compiler identity)",
         }))
-    })();
-    result
+    })()
 }
 
 fn s_head_fp(s: &Side, key: &str) -> Option<String> {
@@ -746,6 +759,20 @@ fn coverage(db: &Path, head: &Side, changes: &Value) -> Result<Value> {
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+
+    #[test]
+    fn merge_tree_exit_one_requires_a_real_conflict_inventory() {
+        let oid = "a".repeat(40);
+        assert!(merge_paths(1, "").is_err());
+        assert!(merge_paths(1, &format!("{oid}\0")).is_err());
+        assert!(merge_paths(2, &format!("{oid}\0")).is_err());
+        assert!(merge_paths(0, &format!("{oid}\0file.atto\0")).is_err());
+        assert!(merge_paths(0, &format!("{oid}\0")).unwrap().is_empty());
+        assert_eq!(
+            merge_paths(1, &format!("{oid}\0file\nname.atto\0")).unwrap(),
+            vec!["file\nname.atto"]
+        );
+    }
 
     #[test]
     fn cache_identity_includes_binary_and_source_path() {
