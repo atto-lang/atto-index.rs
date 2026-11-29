@@ -1,0 +1,340 @@
+//! Incremental workspace refresh: `atto-index update <root>`.
+//!
+//! 1. Walk `<root>` for `*.atto` (skipping `.git`, `target`, `node_modules`,
+//!    `.atto`).
+//! 2. Hash every source; size and mtime are advisory, not freshness proof.
+//! 3. Reuse unchanged content without writing stat metadata.
+//! 4. Changed units are compiled by `attoc --check <file> --index <facts>`
+//!    in parallel (`--jobs`), then published in one workspace transaction.
+//! 5. Units whose file disappeared are deleted (cascade).
+//!
+//! Nothing outside the changed units is rewritten.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Instant, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::store::Store;
+use crate::{err, Result};
+
+/// One compiled unit: (facts file, attoc accepted?) or an error.
+type Compiled = std::result::Result<(PathBuf, bool), String>;
+
+pub struct UpdateOptions {
+    pub root: PathBuf,
+    pub attoc: PathBuf,
+    pub jobs: usize,
+    pub force: bool,
+    pub compiler_git_sha: Option<String>,
+}
+
+pub fn default_db(root: &Path) -> PathBuf {
+    root.join(".atto").join("index").join("static.sqlite")
+}
+
+/// `ATTOC` env var, else `attoc` on PATH.
+pub fn default_attoc() -> PathBuf {
+    std::env::var_os("ATTOC")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("attoc"))
+}
+
+pub fn hex_sha256(bytes: &[u8]) -> String {
+    let d = Sha256::digest(bytes);
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub struct FileStat {
+    pub rel: String,
+    pub abs: PathBuf,
+    pub size: i64,
+    pub mtime_ns: i64,
+}
+
+pub fn scan(root: &Path) -> Result<Vec<FileStat>> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let rd = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in rd {
+            let entry = entry.map_err(err)?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let ft = entry.file_type().map_err(err)?;
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                if matches!(name.as_str(), ".git" | "target" | "node_modules" | ".atto") {
+                    continue;
+                }
+                stack.push(path);
+            } else if ft.is_file() && name.ends_with(".atto") {
+                let md = entry.metadata().map_err(err)?;
+                let mtime_ns = md
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as i64)
+                    .unwrap_or(0);
+                let rel = path
+                    .strip_prefix(root)
+                    .map_err(err)?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push(FileStat {
+                    rel,
+                    abs: path,
+                    size: md.len() as i64,
+                    mtime_ns,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    Ok(out)
+}
+
+/// Version string reported by the facts the given attoc writes, probed once.
+pub(crate) fn attoc_version(
+    attoc: &Path,
+    scratch: &Path,
+    git_sha: Option<&str>,
+) -> Result<crate::facts::Unit> {
+    let probe = scratch.join("probe.atto");
+    std::fs::write(&probe, "fnc main(): int {\n  return 0;\n}\n").map_err(err)?;
+    let out = scratch.join("probe.jsonl");
+    let mut cmd = Command::new(attoc);
+    cmd.arg("--check").arg(&probe).arg("--index").arg(&out);
+    if let Some(sha) = git_sha {
+        cmd.arg("--compiler-git-sha").arg(sha);
+    }
+    let status = cmd.output().map_err(|e| {
+        format!(
+            "cannot run attoc '{}': {e} (set --attoc or ATTOC)",
+            attoc.display()
+        )
+    })?;
+    if !out.exists() {
+        return Err(format!(
+            "attoc '{}' does not support --index: {}",
+            attoc.display(),
+            String::from_utf8_lossy(&status.stderr).trim()
+        ));
+    }
+    let text = std::fs::read_to_string(&out).map_err(err)?;
+    let unit = crate::facts::parse(&text)?;
+    if !status.status.success()
+        || unit.outcome != "accepted"
+        || (git_sha.is_some() && unit.compiler_git_sha.as_deref() != git_sha)
+    {
+        return Err("compiler identity probe failed or did not report requested revision".into());
+    }
+    Ok(unit)
+}
+
+pub fn update(store: &mut Store, opts: &UpdateOptions) -> Result<Value> {
+    let t0 = Instant::now();
+    let root = opts
+        .root
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", opts.root.display()))?;
+    let scratch = std::env::temp_dir().join(format!(
+        "atto-index-{}-{}",
+        std::process::id(),
+        t0.elapsed().as_nanos()
+    ));
+    std::fs::create_dir(&scratch).map_err(err)?;
+    let result = update_inner(store, opts, &root, &scratch, t0);
+    let _ = std::fs::remove_dir_all(&scratch);
+    result
+}
+
+fn update_inner(
+    store: &mut Store,
+    opts: &UpdateOptions,
+    root: &Path,
+    scratch: &Path,
+    t0: Instant,
+) -> Result<Value> {
+    let identity = attoc_version(&opts.attoc, scratch, opts.compiler_git_sha.as_deref())?;
+    let base = store.generation()?;
+    let files = scan(root)?;
+    let known: std::collections::BTreeMap<String, (String, String, String, Option<String>)> = {
+        let mut st = store
+            .conn
+            .prepare("SELECT path,sha256,compiler,compiler_version,compiler_git_sha FROM units")
+            .map_err(err)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+                ))
+            })
+            .map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)?
+    };
+    let mut todo: Vec<(&FileStat, Vec<u8>, String)> = Vec::new();
+    let mut unchanged = 0usize;
+    let mut manifest = std::collections::BTreeMap::new();
+    for f in &files {
+        let prior = known.get(&f.rel);
+        let bytes = std::fs::read(&f.abs).map_err(|e| format!("{}: {e}", f.abs.display()))?;
+        let sha = hex_sha256(&bytes);
+        manifest.insert(f.rel.clone(), sha.clone());
+        if !opts.force {
+            if let Some((psha, compiler, version, revision)) = prior {
+                if psha == &sha
+                    && compiler == &identity.compiler
+                    && version == &identity.compiler_version
+                    && revision == &identity.compiler_git_sha
+                {
+                    unchanged += 1;
+                    continue;
+                }
+            }
+        }
+        todo.push((f, bytes, sha));
+    }
+    // Compile changed units in parallel; ingest serially (one writer).
+    let jobs = opts.jobs.max(1);
+    let results: Vec<Compiled> = {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<Compiled>>> =
+            todo.iter().map(|_| std::sync::Mutex::new(None)).collect();
+        std::thread::scope(|sc| {
+            for _ in 0..jobs.min(todo.len().max(1)) {
+                sc.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if i >= todo.len() {
+                        break;
+                    }
+                    let (f, _, _) = &todo[i];
+                    let out = scratch.join(format!("u{i}.jsonl"));
+                    let mut cmd = Command::new(&opts.attoc);
+                    cmd.current_dir(root)
+                        .arg("--check")
+                        .arg(&f.rel)
+                        .arg("--index")
+                        .arg(&out)
+                        .arg("--index-unit")
+                        .arg(&f.rel);
+                    if let Some(sha) = &opts.compiler_git_sha {
+                        cmd.arg("--compiler-git-sha").arg(sha);
+                    }
+                    let r = match cmd.output() {
+                        Ok(o) if out.exists() && o.status.code().is_some() => {
+                            Ok((out, o.status.success()))
+                        }
+                        Ok(o) => Err(format!(
+                            "{}: attoc wrote no facts (exit {:?}): {}",
+                            f.rel,
+                            o.status.code(),
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        )),
+                        Err(e) => Err(format!("{}: cannot run attoc: {e}", f.rel)),
+                    };
+                    *slots[i].lock().unwrap() = Some(r);
+                });
+            }
+        });
+        slots
+            .into_iter()
+            .map(|m| {
+                m.into_inner()
+                    .unwrap()
+                    .unwrap_or_else(|| Err("not run".into()))
+            })
+            .collect()
+    };
+    let mut prepared = Vec::new();
+    let mut reindexed = Vec::new();
+    for ((f, bytes, sha), r) in todo.iter().zip(results) {
+        let (facts, success) = r?;
+        let text = std::fs::read_to_string(&facts).map_err(err)?;
+        let unit = crate::facts::parse(&text)?;
+        if unit.path != f.rel
+            || unit.sha256 != *sha
+            || unit.compiler != identity.compiler
+            || unit.compiler_version != identity.compiler_version
+            || success != (unit.outcome == "accepted")
+            || unit.compiler_git_sha != identity.compiler_git_sha
+        {
+            return Err(format!(
+                "{}: compiler facts do not match source, identity or exit status (retry)",
+                f.rel
+            ));
+        }
+        let source = String::from_utf8(bytes.clone()).map_err(err)?;
+        prepared.push(crate::ingest::PreparedUnit {
+            unit,
+            source,
+            size: f.size,
+            mtime_ns: f.mtime_ns,
+        });
+        reindexed.push(json!({"unit": f.rel}));
+    }
+    // Recheck the manifest before publication; not an immutable filesystem snapshot.
+    let mut recheck = std::collections::BTreeMap::new();
+    for f in scan(root)? {
+        recheck.insert(f.rel, hex_sha256(&std::fs::read(f.abs).map_err(err)?));
+    }
+    if recheck != manifest {
+        return Err("workspace changed during refresh; retry".into());
+    }
+    let gone: Vec<String> = known
+        .keys()
+        .filter(|p| !manifest.contains_key(*p))
+        .cloned()
+        .collect();
+    let (rows, removed, generation) = crate::ingest::apply_refresh(store, base, &prepared, &gone)?;
+    Ok(json!({
+        "root": root.display().to_string(),
+        "compiler_version": identity.compiler_version,
+        "scanned": files.len(),
+        "unchanged": unchanged,
+        "reindexed": reindexed.len(),
+        "rows_written": rows,
+        "removed": removed,
+        "failed": [],
+        "units_reindexed": reindexed,
+        "generation": generation,
+        "elapsed_ms": t0.elapsed().as_millis() as u64,
+    }))
+}
+
+/// Units whose on-disk content hash no longer matches the index, plus missing and unindexed files.
+pub fn staleness(store: &Store, root: &Path) -> Result<Value> {
+    let files = scan(root)?;
+    let known: std::collections::BTreeMap<String, (String, i64, i64, String)> = store
+        .unit_inventory()?
+        .into_iter()
+        .map(|(p, s, z, m, v)| (p, (s, z, m, v)))
+        .collect();
+    let mut stale = Vec::new();
+    let mut unindexed = Vec::new();
+    for f in &files {
+        match known.get(&f.rel) {
+            None => unindexed.push(f.rel.clone()),
+            Some((sha, _, _, _)) => {
+                let bytes = std::fs::read(&f.abs).map_err(err)?;
+                if hex_sha256(&bytes) != *sha {
+                    stale.push(f.rel.clone());
+                }
+            }
+        }
+    }
+    let on_disk: std::collections::BTreeSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
+    let missing: Vec<&String> = known
+        .keys()
+        .filter(|p| !on_disk.contains(p.as_str()))
+        .collect();
+    Ok(
+        json!({"fresh": stale.is_empty() && unindexed.is_empty() && missing.is_empty(),
+        "stale": stale, "unindexed": unindexed, "missing": missing}),
+    )
+}

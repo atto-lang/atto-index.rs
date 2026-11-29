@@ -1,0 +1,380 @@
+//! Replace one unit's facts atomically.
+//!
+//! Local keys emitted by a compiler (`process/1#payable@0`, `process/1/g0`,
+//! `field:Counter.total`) are qualified with the unit path
+//! (`src/pay.atto::process/1#payable@0`). `builtin:` keys are global.
+//! Parameter bindings additionally get a `BINDS_PARAM` flow from the callee's
+//! `#paramN` port, which is what callers' `PASSED_AS` edges point at; that is
+//! the join that makes value lineage interprocedural.
+
+use rusqlite::params;
+use serde_json::Value;
+
+use crate::facts::Unit;
+use crate::store::Store;
+use crate::{err, Result};
+
+pub fn qualify(unit: &str, key: &str) -> String {
+    if key.starts_with("builtin:") || key.contains("::") {
+        key.to_string()
+    } else {
+        format!("{unit}::{key}")
+    }
+}
+
+fn q_opt(unit: &str, v: &Value, k: &str) -> Option<String> {
+    v.get(k).and_then(Value::as_str).map(|s| qualify(unit, s))
+}
+
+fn st<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+fn int(v: &Value, k: &str) -> i64 {
+    v.get(k).and_then(Value::as_i64).unwrap_or(0)
+}
+
+fn qualify_list(unit: &str, v: &Value, k: &str) -> String {
+    let items: Vec<Value> = v
+        .get(k)
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(|s| Value::String(qualify(unit, s)))
+                .collect()
+        })
+        .unwrap_or_default();
+    Value::Array(items).to_string()
+}
+
+pub struct IngestStats {
+    pub path: String,
+    pub rows: usize,
+    pub generation: i64,
+}
+
+/// Replace (or insert) `unit` in one transaction. `source` is stored for
+/// snippets; `size`/`mtime_ns` are the stat fast path for `update`.
+pub fn replace_unit(
+    store: &mut Store,
+    unit: &Unit,
+    source: Option<&str>,
+    size: i64,
+    mtime_ns: i64,
+) -> Result<IngestStats> {
+    let base = store.generation()?;
+    let tx = store
+        .conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(err)?;
+    let generation = next_generation(&tx, base)?;
+    let rows = insert_unit(&tx, unit, source, size, mtime_ns, generation)?;
+    tx.execute(
+        "UPDATE meta SET value=?1 WHERE key='generation'",
+        params![generation.to_string()],
+    )
+    .map_err(err)?;
+    tx.commit().map_err(err)?;
+    Ok(IngestStats {
+        path: unit.path.clone(),
+        rows,
+        generation,
+    })
+}
+
+fn next_generation(tx: &rusqlite::Transaction<'_>, base: i64) -> Result<i64> {
+    let g: String = tx
+        .query_row("SELECT value FROM meta WHERE key='generation'", [], |r| {
+            r.get(0)
+        })
+        .map_err(err)?;
+    if g.parse::<i64>().map_err(err)? != base {
+        return Err("index changed during refresh; retry".into());
+    }
+    base.checked_add(1)
+        .ok_or_else(|| "index generation overflow".into())
+}
+
+pub struct PreparedUnit {
+    pub unit: Unit,
+    pub source: String,
+    pub size: i64,
+    pub mtime_ns: i64,
+}
+
+/// Publish changed units and deletions in one CAS-guarded transaction.
+pub fn apply_refresh(
+    store: &mut Store,
+    base: i64,
+    units: &[PreparedUnit],
+    removed: &[String],
+) -> Result<(usize, usize, i64)> {
+    let mut seen = std::collections::BTreeSet::new();
+    for p in units {
+        if !seen.insert(p.unit.path.as_str()) {
+            return Err("duplicate refresh unit".into());
+        }
+        if crate::update::hex_sha256(p.source.as_bytes()) != p.unit.sha256 {
+            return Err("refresh source hash mismatch".into());
+        }
+    }
+    for p in removed {
+        if !seen.insert(p.as_str()) {
+            return Err("duplicate refresh deletion".into());
+        }
+    }
+    let tx = store
+        .conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(err)?;
+    let generation = next_generation(&tx, base)?;
+    if seen.is_empty() {
+        tx.commit().map_err(err)?;
+        return Ok((0, 0, base));
+    }
+    let mut rows = 0usize;
+    for p in units {
+        rows += insert_unit(
+            &tx,
+            &p.unit,
+            Some(&p.source),
+            p.size,
+            p.mtime_ns,
+            generation,
+        )?;
+    }
+    let mut deleted = 0usize;
+    for p in removed {
+        let n = tx
+            .execute("DELETE FROM units WHERE path=?1", params![p])
+            .map_err(err)?;
+        if n != 1 {
+            return Err(format!("refresh deletion missing: {p}"));
+        }
+        deleted += n;
+    }
+    tx.execute(
+        "UPDATE meta SET value=?1 WHERE key='generation'",
+        params![generation.to_string()],
+    )
+    .map_err(err)?;
+    tx.commit().map_err(err)?;
+    Ok((rows, deleted, generation))
+}
+
+fn insert_unit(
+    tx: &rusqlite::Transaction<'_>,
+    unit: &Unit,
+    source: Option<&str>,
+    size: i64,
+    mtime_ns: i64,
+    generation: i64,
+) -> Result<usize> {
+    let u = unit.path.as_str();
+    tx.execute("DELETE FROM units WHERE path=?1", params![u])
+        .map_err(err)?;
+    tx.execute(
+        "INSERT INTO units(path,sha256,size,mtime_ns,compiler,compiler_version,compiler_git_sha,schema,outcome,diagnostic,lines,source,generation)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+        params![u, unit.sha256, size, mtime_ns, unit.compiler, unit.compiler_version, unit.compiler_git_sha,
+            crate::facts::SCHEMA, unit.outcome, unit.diagnostic.as_ref().map(|d| d.to_string()), unit.lines,
+            source, generation]).map_err(err)?;
+    let uid = tx.last_insert_rowid();
+    let mut rows = 0usize;
+    {
+        let mut f_ins = tx.prepare("INSERT INTO functions(unit_id,key,qname,arity,owner,ret,suspends,line,col,end_line,coverage,gaps,rejected) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)").map_err(err)?;
+        let mut b_ins = tx.prepare("INSERT INTO bindings(unit_id,key,fn,name,type,mutable,role,param_index,line,col) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)").map_err(err)?;
+        let mut r_ins = tx.prepare("INSERT INTO refs(unit_id,binding,fn,access,line,col,guard) VALUES(?1,?2,?3,?4,?5,?6,?7)").map_err(err)?;
+        let mut fr_ins = tx.prepare("INSERT INTO field_refs(unit_id,field,fn,access,line,col,guard) VALUES(?1,?2,?3,?4,?5,?6,?7)").map_err(err)?;
+        let mut c_ins = tx.prepare("INSERT INTO calls(unit_id,fn,callee,call_kind,certainty,line,col,guard,args) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)").map_err(err)?;
+        let mut fl_ins = tx.prepare("INSERT INTO flows(unit_id,fn,dst,src,rel,line,col,guard) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)").map_err(err)?;
+        let mut g_ins = tx.prepare("INSERT INTO guards(unit_id,key,fn,parent,form,arm,line,col,text,reads,negates) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)").map_err(err)?;
+        let mut s_ins = tx
+            .prepare("INSERT INTO sites(unit_id,fn,line,col,guard) VALUES(?1,?2,?3,?4,?5)")
+            .map_err(err)?;
+        let mut sk_ins = tx
+            .prepare(
+                "INSERT INTO site_keys(unit_id,key,fn,line,col,guard) VALUES(?1,?2,?3,?4,?5,?6)",
+            )
+            .map_err(err)?;
+        for v in &unit.records {
+            let fnk = q_opt(u, v, "fn");
+            let (line, col) = (int(v, "line"), int(v, "col"));
+            let guard = q_opt(u, v, "guard");
+            match st(v, "kind") {
+                "function" => {
+                    f_ins
+                        .execute(params![
+                            uid,
+                            qualify(u, st(v, "id")),
+                            st(v, "qname"),
+                            int(v, "arity"),
+                            st(v, "owner"),
+                            st(v, "ret"),
+                            v.get("suspends").and_then(Value::as_bool).unwrap_or(false),
+                            line,
+                            col,
+                            int(v, "end_line"),
+                            st(v, "coverage"),
+                            v.get("gaps").cloned().unwrap_or(Value::Null).to_string(),
+                            v.get("rejected")
+                                .filter(|r| !r.is_null())
+                                .map(|r| r.to_string())
+                        ])
+                        .map_err(err)?;
+                }
+                "binding" => {
+                    let key = qualify(u, st(v, "id"));
+                    let pi = v.get("param_index").and_then(Value::as_i64);
+                    b_ins
+                        .execute(params![
+                            uid,
+                            key,
+                            fnk,
+                            st(v, "name"),
+                            st(v, "type"),
+                            v.get("mutable").and_then(Value::as_bool).unwrap_or(false),
+                            st(v, "role"),
+                            pi,
+                            line,
+                            col
+                        ])
+                        .map_err(err)?;
+                    if let (Some(i), Some(f)) = (pi, &fnk) {
+                        fl_ins
+                            .execute(params![
+                                uid,
+                                f,
+                                key,
+                                format!("{f}#param{i}"),
+                                "BINDS_PARAM",
+                                line,
+                                col,
+                                Option::<String>::None
+                            ])
+                            .map_err(err)?;
+                        rows += 1;
+                    }
+                }
+                "ref" => {
+                    r_ins
+                        .execute(params![
+                            uid,
+                            qualify(u, st(v, "binding")),
+                            fnk,
+                            st(v, "access"),
+                            line,
+                            col,
+                            guard
+                        ])
+                        .map_err(err)?;
+                }
+                "field_ref" => {
+                    fr_ins
+                        .execute(params![
+                            uid,
+                            qualify(u, st(v, "field")),
+                            fnk,
+                            st(v, "access"),
+                            line,
+                            col,
+                            guard
+                        ])
+                        .map_err(err)?;
+                }
+                "call" => {
+                    let args: Vec<Value> = v
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .map(|arg| {
+                                    let mut o = arg.clone();
+                                    if let Some(m) = o.as_object_mut() {
+                                        let r = qualify_list(u, arg, "reads");
+                                        m.insert(
+                                            "reads".into(),
+                                            serde_json::from_str(&r).unwrap_or(Value::Null),
+                                        );
+                                    }
+                                    o
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    c_ins
+                        .execute(params![
+                            uid,
+                            fnk,
+                            qualify(u, st(v, "callee")),
+                            st(v, "call_kind"),
+                            st(v, "certainty"),
+                            line,
+                            col,
+                            guard,
+                            Value::Array(args).to_string()
+                        ])
+                        .map_err(err)?;
+                }
+                "flow" => {
+                    fl_ins
+                        .execute(params![
+                            uid,
+                            fnk,
+                            qualify(u, st(v, "dst")),
+                            qualify(u, st(v, "src")),
+                            st(v, "rel"),
+                            line,
+                            col,
+                            guard
+                        ])
+                        .map_err(err)?;
+                }
+                "guard" => {
+                    g_ins
+                        .execute(params![
+                            uid,
+                            qualify(u, st(v, "id")),
+                            fnk,
+                            q_opt(u, v, "parent"),
+                            st(v, "form"),
+                            int(v, "arm"),
+                            line,
+                            col,
+                            st(v, "text"),
+                            qualify_list(u, v, "reads"),
+                            qualify_list(u, v, "negates")
+                        ])
+                        .map_err(err)?;
+                }
+                "site" => {
+                    s_ins
+                        .execute(params![uid, fnk, line, col, guard])
+                        .map_err(err)?;
+                    if let Some(key) = v.get("id").and_then(Value::as_str) {
+                        sk_ins
+                            .execute(params![uid, qualify(u, key), fnk, line, col, guard])
+                            .map_err(err)?;
+                        rows += 1;
+                    }
+                }
+                other => return Err(format!("unreachable record kind {other}")),
+            }
+            rows += 1;
+        }
+    }
+    Ok(rows)
+}
+
+/// Parse and ingest one facts file.
+pub fn ingest_file(
+    store: &mut Store,
+    facts: &std::path::Path,
+    source: Option<&str>,
+    size: i64,
+    mtime_ns: i64,
+) -> Result<IngestStats> {
+    let text = std::fs::read_to_string(facts).map_err(|e| format!("{}: {e}", facts.display()))?;
+    let unit = crate::facts::parse(&text)?;
+    replace_unit(store, &unit, source, size, mtime_ns)
+}
