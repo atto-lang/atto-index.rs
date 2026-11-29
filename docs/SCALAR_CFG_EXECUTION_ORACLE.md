@@ -1,0 +1,5 @@
+# Bounded scalar CFG execution oracle
+
+Run `node formal/scalar_cfg_execute_test.mjs`. The evaluator first uses the independent structural SSA checker, then interprets its supported int/bool normal-flow subset with exact signed i64 arithmetic, checked overflow, divide-by-zero, calls, conditional branches and simultaneous block-parameter transfers. A fuel or depth limit returns inconclusive, never success. 324 arithmetic boundary cases and a loop test passed; a structurally valid arithmetic mutation yields a different result, demonstrating why structural verification alone is insufficient.
+
+This is a host-only reference evaluator, not a proof of source-to-IR or native lowering equivalence. Source hashes and expected results must be independently supplied and validated by the qualification caller. Explicit exceptional edges, resource operations, memory, concurrency, ownership and AOT execution are out of scope. Trap classification is an abstract oracle and not a claim about backend diagnostic codes.
