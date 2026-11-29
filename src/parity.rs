@@ -275,7 +275,61 @@ fn full_profile_shape(unit: &crate::facts::Unit) -> bool {
         };
         if !ok { return false; }
     }
-    true
+    // Resolve lexical references and guard dependencies after shape checks:
+    // declaration order of records differs between producers. Never accept
+    // a cross-function binding or guard just because both streams agree.
+    let mut binding_owner = BTreeMap::new();
+    let mut guard_owner = BTreeMap::new();
+    for v in &unit.records {
+        let owner = v["fn"].as_str().unwrap_or_default();
+        match v["kind"].as_str() {
+            Some("binding") => { binding_owner.insert(v["id"].as_str().unwrap_or_default(), owner); }
+            Some("guard") => { guard_owner.insert(v["id"].as_str().unwrap_or_default(), owner); }
+            _ => {}
+        }
+    }
+    let mut pending = BTreeMap::<&str, usize>::new();
+    let mut reverse = BTreeMap::<&str, Vec<&str>>::new();
+    for v in &unit.records {
+        let owner = v["fn"].as_str().unwrap_or_default();
+        let binding = |x: &Value| x.as_str().is_some_and(|k| binding_owner.get(k) == Some(&owner));
+        let guard = |x: &Value| x.is_null() || x.as_str().is_some_and(|k| guard_owner.get(k) == Some(&owner));
+        if let Some(g) = v.get("guard") {
+            if !guard(g) { return false; }
+        }
+        match v["kind"].as_str() {
+            Some("ref") if !binding(&v["binding"]) => return false,
+            Some("call") => {
+                for a in v["args"].as_array().unwrap() {
+                    if !a["reads"].as_array().unwrap().iter().all(&binding) { return false; }
+                }
+            }
+            Some("guard") => {
+                if !v["reads"].as_array().unwrap().iter().all(&binding) || !guard(&v["parent"])
+                    || !v["negates"].as_array().unwrap().iter().all(&guard) { return false; }
+                let id = v["id"].as_str().unwrap();
+                let deps: std::collections::BTreeSet<_> = v["parent"].as_str().into_iter()
+                    .chain(v["negates"].as_array().unwrap().iter().filter_map(Value::as_str)).collect();
+                pending.insert(id, deps.len());
+                for d in deps { reverse.entry(d).or_default().push(id); }
+            }
+            _ => {}
+        }
+    }
+    // Kahn's algorithm, iterative to avoid recursive stack exhaustion.
+    let mut ready: Vec<_> = pending.iter().filter_map(|(&k,&n)| (n == 0).then_some(k)).collect();
+    let mut visited = 0usize;
+    while let Some(id) = ready.pop() {
+        visited += 1;
+        if let Some(children) = reverse.get(id) {
+            for child in children {
+                let count = pending.get_mut(*child).unwrap();
+                *count -= 1;
+                if *count == 0 { ready.push(*child); }
+            }
+        }
+    }
+    visited == pending.len()
 }
 
 /// Evidence admission for the *declared position-free profile*, not compiler
