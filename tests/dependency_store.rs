@@ -103,3 +103,46 @@ fn same_generation_and_configuration_do_not_identify_different_facts(){
     publish(&mut b,1,&hex_sha256(b"config"),&fb,&m,&all).unwrap();
     assert_eq!(current(&b).unwrap().unwrap().facts_sha256,fb);
 }
+
+#[test]
+fn combined_publication_rolls_back_facts_on_manifest_failure(){
+    use atto_index::dependency_store::{apply_combined,CombinedRefresh};
+    let mut s=Store::open_memory().unwrap();let mut staged=Store::open_memory().unwrap();
+    for db in [&mut s,&mut staged] {
+        apply_refresh_with_identity(db,0,&[fixture("pay.jsonl","pay.atto")],&[],Some("config")).unwrap();
+    }
+    let before=capture_fact_digest(&s).unwrap();
+    let old=manifest(&s);let receipts=old.keys().cloned().collect();
+    publish(&mut s,1,&hex_sha256(b"config"),&before,&old,&receipts).unwrap();
+    let old_snapshot=current(&s).unwrap().unwrap();
+    apply_refresh_with_identity(&mut staged,1,&[fixture("pay_v2.jsonl","pay_v2.atto")],&[],Some("config")).unwrap();
+    let after=capture_fact_digest(&staged).unwrap();
+    let next=manifest(&staged);let all=next.keys().cloned().collect();
+    let units=[fixture("pay_v2.jsonl","pay_v2.atto")];
+    let empty=BTreeSet::new();
+    let mut change=CombinedRefresh{base_generation:1,base_facts_sha256:&before,units:&units,removed:&[],identity:"config",
+        final_facts_sha256:&after,manifest:&next,reanalyzed:&empty};
+    assert!(apply_combined(&mut s,&change).is_err());
+    assert_eq!(s.generation().unwrap(),1);
+    assert_eq!(capture_fact_digest(&s).unwrap(),before);
+    assert_eq!(current(&s).unwrap().unwrap(),old_snapshot);
+    change.reanalyzed=&all;change.final_facts_sha256=&before;
+    assert!(apply_combined(&mut s,&change).is_err());
+    assert_eq!(current(&s).unwrap().unwrap(),old_snapshot);
+    change.final_facts_sha256=&after;
+    s.conn.execute_batch("CREATE TRIGGER fail_publish BEFORE UPDATE ON dep_snapshot_v1 BEGIN SELECT RAISE(ABORT,'injected failure'); END;").unwrap();
+    assert!(apply_combined(&mut s,&change).is_err());
+    assert_eq!(s.generation().unwrap(),1);
+    assert_eq!(capture_fact_digest(&s).unwrap(),before);
+    assert_eq!(current(&s).unwrap().unwrap(),old_snapshot);
+    s.conn.execute_batch("DROP TRIGGER fail_publish").unwrap();
+    let p=apply_combined(&mut s,&change).unwrap();
+    assert_eq!(p.manifest.generation,2);
+    assert_eq!(current(&s).unwrap().unwrap().manifest,next);
+    assert_eq!(capture_fact_digest(&s).unwrap(),after);
+    assert!(apply_combined(&mut s,&change).is_err());
+    let noop=CombinedRefresh{base_generation:2,base_facts_sha256:&after,units:&[],removed:&[],identity:"config",
+        final_facts_sha256:&after,manifest:&next,reanalyzed:&empty};
+    let p=apply_combined(&mut s,&noop).unwrap();
+    assert_eq!((p.fact_rows,p.removed_units,p.manifest.rewritten,p.manifest.removed,p.manifest.generation),(0,0,0,0,2));
+}

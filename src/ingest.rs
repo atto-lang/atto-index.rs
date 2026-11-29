@@ -155,6 +155,12 @@ pub fn apply_refresh(
     apply_refresh_with_identity(store,base,units,removed,None)
 }
 pub fn apply_refresh_with_identity(store:&mut Store,base:i64,units:&[PreparedUnit],removed:&[String],identity:Option<&str>)->Result<(usize,usize,i64)>{
+    let tx=store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let result=apply_refresh_in_tx(&tx,base,units,removed,identity)?;
+    tx.commit().map_err(err)?;
+    Ok(result)
+}
+pub(crate) fn apply_refresh_in_tx(tx:&rusqlite::Transaction<'_>,base:i64,units:&[PreparedUnit],removed:&[String],identity:Option<&str>)->Result<(usize,usize,i64)>{
     let mut seen = std::collections::BTreeSet::new();
     for p in units {
         if !seen.insert(p.unit.path.as_str()) {
@@ -169,14 +175,10 @@ pub fn apply_refresh_with_identity(store:&mut Store,base:i64,units:&[PreparedUni
             return Err("duplicate refresh deletion".into());
         }
     }
-    let tx = store
-        .conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(err)?;
-    let generation = next_generation(&tx, base)?;
+    let generation = next_generation(tx, base)?;
     let existing:Option<String>=tx.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
     let identity_changed=identity.is_some() && existing.as_deref()!=identity;
-    if seen.is_empty() && !identity_changed {tx.commit().map_err(err)?;return Ok((0,0,base));}
+    if seen.is_empty() && !identity_changed {return Ok((0,0,base));}
     if identity_changed {
         let mut stmt=tx.prepare("SELECT path FROM units").map_err(err)?;
         let rows=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(err)?;
@@ -185,10 +187,10 @@ pub fn apply_refresh_with_identity(store:&mut Store,base:i64,units:&[PreparedUni
     let mut rows = 0usize;
     let mut changed=identity_changed;
     for p in units {
-        if !identity_changed && same_facts(&tx,&p.unit,Some(&p.source))?{continue;}
+        if !identity_changed && same_facts(tx,&p.unit,Some(&p.source))?{continue;}
         changed=true;
         rows += insert_unit(
-            &tx,
+            tx,
             &p.unit,
             Some(&p.source),
             p.size,
@@ -207,7 +209,7 @@ pub fn apply_refresh_with_identity(store:&mut Store,base:i64,units:&[PreparedUni
         deleted += n;
         changed=true;
     }
-    if !changed {tx.commit().map_err(err)?;return Ok((0,0,base));}
+    if !changed {return Ok((0,0,base));}
     if let Some(identity)=identity {
         if identity_changed {tx.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[identity]).map_err(err)?;}
     }else{tx.execute("DELETE FROM meta WHERE key='refresh_identity_v1'",[]).map_err(err)?;}
@@ -216,7 +218,7 @@ pub fn apply_refresh_with_identity(store:&mut Store,base:i64,units:&[PreparedUni
         params![generation.to_string()],
     )
     .map_err(err)?;
-    tx.commit().map_err(err)?;
+    
     Ok((rows, deleted, generation))
 }
 
