@@ -1,6 +1,7 @@
 """Strict host-side admission for the three-producer declaration test."""
 import hashlib
 import json
+import math
 
 
 def strict_json(data):
@@ -13,17 +14,31 @@ def strict_json(data):
         return out
     def invalid(value):
         raise ValueError(f"nonfinite JSON constant: {value}")
-    return json.loads(data, object_pairs_hook=unique, parse_constant=invalid)
+    def finite(value):
+        number = float(value)
+        if not math.isfinite(number):
+            return invalid(value)
+        return number
+    return json.loads(data, object_pairs_hook=unique, parse_constant=invalid,
+                      parse_float=finite)
 
 
 def same_value(a, b):
-    # Python's True == 1 and 1 == 1.0 are not JSON contract equivalence.
-    return type(a) is type(b) and a == b
+    # Compare recursively: Python otherwise considers [True] == [1].
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same_value(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(same_value(a[k], b[k]) for k in a)
+    if isinstance(a, float):
+        return math.isfinite(a) and math.isfinite(b) and a.hex() == b.hex()
+    return a == b
 
 
 def canonical_rows(rows):
     return sorted(json.dumps(row, ensure_ascii=True, allow_nan=False,
-                             separators=(",", ":")) for row in rows)
+                             sort_keys=True, separators=(",", ":")) for row in rows)
 
 
 def require_fields(row, expected):
@@ -35,6 +50,8 @@ def require_fields(row, expected):
 
 
 def require_report(report, source, unit, left, right, count):
+    if type(count) is not int or count <= 0 or left == right:
+        raise ValueError("invalid expected declaration count or producer pair")
     require_fields(report, {
         "equal": True, "full_fact_parity": False,
         "scope": "closed-scalar-declarations-v1",
@@ -48,20 +65,27 @@ def require_report(report, source, unit, left, right, count):
 
 def selftest():
     import itertools
-    values = [False, True, 0, 1, 0.0, 1.0, "0", "1", None, [], {}]
-    cases = 0
-    for a, b in itertools.product(values, repeat=2):
-        expected = json.dumps(a, separators=(",", ":")) == json.dumps(b, separators=(",", ":"))
-        assert same_value(a, b) == expected
-        assert (canonical_rows([[a]]) == canonical_rows([[b]])) == expected
-        cases += 1
-    for bad in ['{"a":1,"a":2}', '{"a":{"b":1,"b":2}}', '[NaN]', '[Infinity]', '[-Infinity]']:
+    def check(ok):
+        if not ok:
+            raise AssertionError("strict JSON oracle mismatch")
+    def rejected(fn):
         try:
-            strict_json(bad)
+            fn()
         except ValueError:
-            cases += 1
-        else:
-            raise AssertionError(bad)
+            return
+        raise AssertionError("invalid receipt admitted")
+    values = [False, True, 0, 1, 0.0, -0.0, 1.0, "0", "1", None, [], {}]
+    nested = values + [[v] for v in values] + [{"x": v} for v in values]
+    nested += [[{"x": v}] for v in values]
+    cases = 0
+    for a, b in itertools.product(nested, repeat=2):
+        expected = json.dumps(a, sort_keys=True, separators=(",", ":")) == json.dumps(b, sort_keys=True, separators=(",", ":"))
+        check(same_value(a, b) == expected)
+        check((canonical_rows([[a]]) == canonical_rows([[b]])) == expected)
+        cases += 1
+    for bad in ['{"a":1,"a":2}', '{"a":{"b":1,"b":2}}', '[NaN]', '[Infinity]', '[-Infinity]', '[1e400]', '{"x":[-1e400]}']:
+        rejected(lambda: strict_json(bad))
+        cases += 1
     source = b"fnc main(): int { return 42; }"
     unit = "src/main.atto"
     valid = {"equal": True, "full_fact_parity": False, "scope": "closed-scalar-declarations-v1",
@@ -71,24 +95,21 @@ def selftest():
     require_report(valid, source, unit, "rs", "java", 1)
     cases += 1
     for key, value in valid.items():
-        for replacement in values:
+        for replacement in nested:
             if same_value(value, replacement):
                 continue
             altered = dict(valid, **{key: replacement})
-            try:
-                require_report(altered, source, unit, "rs", "java", 1)
-            except ValueError:
-                cases += 1
-            else:
-                raise AssertionError((key, replacement))
+            rejected(lambda: require_report(altered, source, unit, "rs", "java", 1))
+            cases += 1
         altered = dict(valid)
         del altered[key]
-        try:
-            require_report(altered, source, unit, "rs", "java", 1)
-        except ValueError:
-            cases += 1
-        else:
-            raise AssertionError(key)
+        rejected(lambda: require_report(altered, source, unit, "rs", "java", 1))
+        cases += 1
+    for count in (0, -1, True, 1.0):
+        rejected(lambda: require_report(valid, source, unit, "rs", "java", count))
+        cases += 1
+    rejected(lambda: require_report(valid, source, unit, "rs", "rs", 1))
+    cases += 1
     print(f"{cases}/{cases} strict JSON and report-admission checks passed")
 
 
