@@ -1062,6 +1062,48 @@ pub fn investigate_failure_auto(store:&Store,map:&str,run:&str,max_seeds:u32,
     })
 }
 
+/// Compare the union of returned named seed assertion receipts. A missing
+/// receipt in a truncated side is unknown, never asserted absent. No
+/// assertion authenticity or semantic equivalence is inferred.
+fn assertion_differences(left:&Value,right:&Value)->Result<Value>{
+    use std::collections::BTreeMap;
+    fn inventory(v:&Value)->Result<(BTreeMap<String,bool>,bool)>{
+        let truncated=v["seed_assertions_truncated"].as_bool().ok_or("invalid assertion truncation flag")?;
+        let rows=v["seed_assertions"].as_array().ok_or("invalid assertion inventory")?;
+        if rows.len()>32 || (truncated&&rows.len()!=32){return Err("invalid assertion inventory bounds".into());}
+        let mut out=BTreeMap::new();
+        for row in rows{
+            let id=row["contract_id"].as_str().filter(|s|!s.is_empty()&&s.len()<=512&&!s.chars().any(char::is_control)).ok_or("invalid assertion identity")?;
+            let passed=row["passed"].as_bool().ok_or("invalid assertion outcome")?;
+            if out.insert(id.to_owned(),passed).is_some(){return Err("duplicate assertion identity".into());}
+        }
+        Ok((out,truncated))
+    }
+    let (l,lt)=inventory(left)?;
+    let (r,rt)=inventory(right)?;
+    let keys:std::collections::BTreeSet<_>=l.keys().chain(r.keys()).collect();
+    let mut rows=Vec::new();
+    for id in keys{
+        let a=l.get(id).copied();
+        let b=r.get(id).copied();
+        let state=|v:Option<bool>,truncated:bool|match v{
+            Some(true)=>"passed",Some(false)=>"failed",None if truncated=>"unknown_truncated",None=>"not_recorded"
+        };
+        let comparison=match(a,b){
+            (Some(a),Some(b)) if a==b=>"same_recorded_outcome",
+            (Some(_),Some(_))=>"changed_recorded_outcome",
+            (Some(_),None) if rt=>"unknown_right",
+            (None,Some(_)) if lt=>"unknown_left",
+            (Some(_),None)=>"left_only_recorded",
+            (None,Some(_))=>"right_only_recorded",
+            _=>return Err("empty assertion comparison".into())
+        };
+        rows.push(json!({"contract_id":id,"left":state(a,lt),"right":state(b,rt),"comparison":comparison}));
+    }
+    Ok(json!({"rows":rows,"complete_returned_inventory":!lt&&!rt,"left_truncated":lt,"right_truncated":rt,
+        "scope":"raw named assertion receipts at the same seed; not proof or independent test authenticity"}))
+}
+
 /// Differential static slice: same map and seed, two explicit run receipts.
 /// A difference in counters is neither a difference in static dependencies
 /// nor a claim about execution order or causal influence.
@@ -1126,10 +1168,11 @@ pub fn differential_slice(store:&Store,map:&str,left:&str,right:&str,site:&str,
             }
             annotations.push(json!({"at":x["at"],"status":x["status"],"truncated":x["truncated"],"sites":sites}));
         }
+        let assertion_comparison=assertion_differences(&l,&r)?;
         let report=json!({"schema":"atto-differential-static-slice-v1","map_id":map,"static_manifest_sha256":digest,
             "left":{"run_id":left,"test_id":l["test_id"],"passed":l["passed"],"seed":l["seed"],"seed_assertions":l["seed_assertions"],"seed_assertions_truncated":l["seed_assertions_truncated"]},
             "right":{"run_id":right,"test_id":r["test_id"],"passed":r["passed"],"seed":r["seed"],"seed_assertions":r["seed_assertions"],"seed_assertions_truncated":r["seed_assertions_truncated"]},
-            "static_slice":l["static_slice"],"runtime_annotations":annotations,"can_skip_tests":false,"merge_eligible":false,
+            "static_slice":l["static_slice"],"runtime_annotations":annotations,"assertion_comparison":assertion_comparison,"can_skip_tests":false,"merge_eligible":false,
             "scope":"same-map counter differences on a shared line-granular static slice; missing hits and mappings are not proof of non-execution; no temporal divergence or causation"});
         if serde_json::to_vec(&report).map_err(err)?.len()>262144{
             return Err("differential slice output exceeds byte budget; reduce limit or depth".into());
@@ -1137,4 +1180,28 @@ pub fn differential_slice(store:&Store,map:&str,left:&str,right:&str,site:&str,
         tx.commit().map_err(err)?;
         Ok(report)
     })
+}
+
+#[cfg(test)]
+mod differential_assertion_tests{
+    use super::*;
+    #[test]
+    fn compare_assertions_with_explicit_truncation(){
+        let left=json!({"seed_assertions":[{"contract_id":"a","passed":true},{"contract_id":"b","passed":false}],
+            "seed_assertions_truncated":false});
+        let mut rows=vec![json!({"contract_id":"a","passed":false})];
+        for i in 0..31 {rows.push(json!({"contract_id":format!("c{i:02}"),"passed":true}));}
+        let right=json!({"seed_assertions":rows,"seed_assertions_truncated":true});
+        let got=assertion_differences(&left,&right).unwrap();
+        assert_eq!(got["complete_returned_inventory"],false);
+        assert_eq!(got["rows"][0],json!({"contract_id":"a","left":"passed","right":"failed","comparison":"changed_recorded_outcome"}));
+        assert_eq!(got["rows"][1],json!({"contract_id":"b","left":"failed","right":"unknown_truncated","comparison":"unknown_right"}));
+        let swapped=assertion_differences(&right,&left).unwrap();
+        assert_eq!(swapped["rows"][1]["comparison"],"unknown_left");
+        let duplicate=json!({"seed_assertions":[{"contract_id":"a","passed":true},{"contract_id":"a","passed":false}],
+            "seed_assertions_truncated":false});
+        assert!(assertion_differences(&duplicate,&right).is_err());
+        let bad=json!({"seed_assertions":[],"seed_assertions_truncated":true});
+        assert!(assertion_differences(&left,&bad).is_err());
+    }
 }

@@ -84,11 +84,16 @@ fn seeded_failure_preserves_unknown_and_unobserved_static_dependencies() {
     assert_eq!(ds(18)["left_hit_count"],3);
     assert!(ds(18)["right_hit_count"].is_null());
     assert_eq!(diff["left"]["seed_assertions"],report["seed_assertions"]);
+    assert_eq!(diff["assertion_comparison"]["rows"],json!([{"contract_id":"cleanup-obligation",
+        "left":"failed","right":"not_recorded","comparison":"left_only_recorded"}]));
+    assert_eq!(diff["assertion_comparison"]["complete_returned_inventory"],true);
     assert_eq!(mcp::call_tool(&store,None,"atto_index_differential_slice",&json!({"map_id":map,"left_run":"failed","right_run":"pass","semantic_id":seed,"depth":8,"limit":50})).unwrap(),diff);
     let aql=format!("call atto_index_differential_slice\nmap_id = \"{map}\"\nleft_run = \"failed\"\nright_run = \"pass\"\nsemantic_id = \"{seed}\"\ndepth = 8\nlimit = 50");
     assert_eq!(mcp::call_tool(&store,None,"execute_aql",&json!({"query":aql})).unwrap(),diff);
     let swapped=coverage::differential_slice(&store,&map,"pass","failed",&seed,8,50).unwrap();
     assert_eq!(swapped["static_slice"],diff["static_slice"]);
+    assert_eq!(swapped["assertion_comparison"]["rows"],json!([{"contract_id":"cleanup-obligation",
+        "left":"not_recorded","right":"failed","comparison":"right_only_recorded"}]));
     for run in ["partial","lost","sat","failed"] {
         assert!(coverage::differential_slice(&store,&map,"failed",run,&seed,8,50).is_err());
     }
