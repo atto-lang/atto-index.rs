@@ -11,6 +11,11 @@ CREATE TABLE IF NOT EXISTS function_fact_receipts_v1 (
 CREATE TABLE facts(unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE, fn TEXT NOT NULL, kind TEXT NOT NULL, line INTEGER NOT NULL, value TEXT NOT NULL);
 '''
 NAMES = ('a','b','c')
+
+def check(ok, message):
+    if not ok:
+        raise AssertionError(message)
+
 def make(states):
     rows = {}
     for name, state in zip(NAMES, states):
@@ -41,6 +46,7 @@ def apply(d,new,fail=False):
         d.commit()
     except ValueError:
         d.rollback()
+        return None
     return changed
 
 def snapshot(d):
@@ -57,10 +63,19 @@ for a,b in itertools.product(states,repeat=2):
     old,new=make(a),make(b);d=open_db();apply(d,old);prior=row_ids(d);old_snapshot=snapshot(d)
     unchanged={k for k in old.keys()&new.keys() if sorted(old[k])==sorted(new[k])}
     d.execute('create temp table protected(fn text primary key)');d.executemany('insert into protected values(?)',[(x,) for x in unchanged]);d.executescript("create temp trigger forbid_delete before delete on facts when old.fn in (select fn from protected) begin select raise(abort,'unchanged fact rewritten'); end; create temp trigger forbid_update before update on facts when old.fn in (select fn from protected) begin select raise(abort,'unchanged fact rewritten'); end;")
-    apply(d,new,True);assert snapshot(d)==old_snapshot and row_ids(d)==prior
-    changed=apply(d,new);assert changed==(old.keys()|new.keys())-unchanged
-    clean=open_db();apply(clean,new);assert snapshot(d)==snapshot(clean)
+    check(apply(d,new,True) is None, 'injected failure must be reported')
+    check(snapshot(d)==old_snapshot and row_ids(d)==prior, 'rollback changed snapshot')
+    changed=apply(d,new);check(changed==(old.keys()|new.keys())-unchanged, 'wrong changed owners')
+    clean=open_db();apply(clean,new);check(snapshot(d)==snapshot(clean), 'incremental differs from clean')
     after=row_ids(d)
-    for k in unchanged:assert prior[k]==after[k];retained+=len(prior[k])
-    assert not list(d.execute('pragma foreign_key_check'));d.close();clean.close();count+=1
-print(f'{count}/{count} incremental/clean equivalence cases; {count} rollback injections; {retained} unchanged fact rows retained')
+    for k in unchanged:
+        check(prior[k]==after[k], 'retained row identity changed');retained+=len(prior[k])
+    check(not list(d.execute('pragma foreign_key_check')), 'foreign key violation');d.close();clean.close();count+=1
+check(count==4096 and retained>0, 'incomplete finite enumeration')
+# Negative controls on the multiset receipt: multiplicity and position changes
+# must remain distinguishable, while order-only changes must not.
+base=[('function',1,'a'),('ref',2,'x')]
+check(receipt('a',base)==receipt('a',list(reversed(base))), 'row ordering affected digest')
+check(receipt('a',base)!=receipt('a',base+[base[1]]), 'multiplicity erased')
+check(receipt('a',base)!=receipt('a',[base[0],('ref',3,'x')]), 'position erased')
+print(f'{count}/{count} incremental/clean equivalence cases; {count} rollback injections; {retained} unchanged fact rows retained; 3 digest controls')
