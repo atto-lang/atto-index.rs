@@ -4,7 +4,7 @@
 
 A compiler-native semantic index for AttoLang. LLM agents, IDEs and humans query it instead of rebuilding program structure with `grep`.
 
-The compiler already resolves names, overloads, scopes, calls, branches, ownership and actor messages. With `--index` it writes those facts out (`atto-index-facts-v1`). This crate keeps them in an **incremental SQLite store** and answers questions that text search cannot:
+A compatible compiler emits the semantic facts it actually supports through `--index` (`atto-index-facts-v1`). Facts can include resolved bindings, calls, guards, value flows, actor messages and effects; unsupported analyses remain explicit gaps. This crate keeps them in an **incremental SQLite store** and answers questions that text search cannot:
 
 | Question | Tool |
 | --- | --- |
@@ -17,30 +17,58 @@ The compiler already resolves names, overloads, scopes, calls, branches, ownersh
 | What might break if I change this? | `impact` |
 | Give me only the code relevant to this task. | `context` (token-budgeted) |
 
-Every answer reports its own uncertainty:
+Semantic query results expose applicable evidence and uncertainty (not every response contains every field):
 - the coverage gaps of the functions involved;
 - edge certainty (`EXACT` / `MAY` / `UNKNOWN`);
 - path feasibility (`structural`; opposite-text hints are not proof);
 - rejected units;
 - a store snapshot.
 
-## Quick start
+## Current implementation and quick start
+
+The Rust host implementation is present on `main` (crate version 0.1.0, Rust 1.82 or newer, bundled SQLite). This is development software, not a qualified AttoLang 1.0 release. Build from this checkout:
 
 ```sh
-# compiler with --index (atto-lang/atto-source.rs, branch feat/index-facts-v1-20261129)
+cargo build --locked --release
+cargo test --locked
+export PATH="$PWD/target/release:$PATH"
+```
+
+From an Atto workspace, select an independently built compiler that supports the facts-v1 protocol. The updater invokes `attoc --check FILE --index FACTS`; not every Atto backend supports this contract.
+
+```sh
 export ATTOC=/path/to/attoc
-atto-index update .                     # first run indexes everything
-atto-index update .                     # later runs re-index only changed files
+atto-index update . --jobs 4
+atto-index update .                         # unchanged content is reused
+atto-index status .
+atto-index resolve main
 atto-index paths src/pay.atto:7
 atto-index related 'process#payable' up
-atto-index serve --mcp --root . --auto-refresh   # for LLM clients
+atto-index serve --mcp --root . --auto-refresh
 ```
 
-MCP client configuration (the public command is `atto index`; `atto-index` is the extension binary the `atto` CLI dispatches to):
+The default database is `.atto/index/static.sqlite` under the workspace root; override with `--db PATH`. The updater hashes source content (mtime/size alone are insufficient), recompiles changed units in parallel and publishes updates transactionally; removed units are deleted. It is presently a unit/file-level index, not a complete linked-package incremental compiler. `--force` refreshes all units; `--attoc PATH` overrides ATTOC. Alternatively import compiler facts with `atto-index ingest FACTS.jsonl --db PATH` (optional `--source FILE`).
+
+### Query interfaces
+
+| Interface | Example |
+| --- | --- |
+| Symbol/graph | `atto-index describe main`, `atto-index callers main 3`, `atto-index refs main` |
+| Lineage/slices | `atto-index slice src/pay.atto:7 backward`, `atto-index origin TARGET` |
+| Effects, actors, impact | `atto-index effects main`, `atto-index actors`, `atto-index impact main` |
+| Agent context | `atto-index context main bug 6000` |
+| Producer comparison | `atto-index parity LEFT.jsonl RIGHT.jsonl` (nonzero on differences) |
+| Local SQL | `atto-index query "SELECT * FROM units"` (bounded read-only developer query) |
+| Typed AQL v0 | `atto-index aql 'call atto_index_status'` |
+| AQL preview | `atto-index aql-preview 'FROM index.manifest'` |
+
+Use a direct binary in MCP client configuration; the public spelling `atto index` requires a compatible main CLI dispatcher and is not supplied by this crate.
 
 ```json
-{ "mcpServers": { "atto-index": { "command": "atto", "args": ["index", "serve", "--mcp", "--root", "/project", "--auto-refresh"] } } }
+{"mcpServers":{"atto-index":{"command":"atto-index","args":["serve","--mcp","--root","/absolute/project","--auto-refresh"]}}}
 ```
+
+Without auto-refresh, query an existing database and check freshness with `status`. Auto-refresh invokes the configured compiler and writes the index; it is not a read-only filesystem operation. The tool queries themselves do not edit source.
 
 ## Layout
 
@@ -53,7 +81,7 @@ MCP client configuration (the public command is `atto index`; `atto-index` is th
 └── coverage/{maps,runs,reports}
 ```
 
-The three databases are physically separate. Rebuilding the static index never destroys runtime evidence, and importing runtime evidence never requires re-indexing. `serve --mcp --attach runtime=.atto/index/runtime.sqlite` joins them under one query interface.
+Static and runtime databases are physically separate; the proofs database and coverage artifact directories shown above are intended layout, not automatically created here. Rebuilding static facts need not destroy runtime evidence. `atto-index serve --mcp --attach runtime=.atto/index/runtime.sqlite` exposes typed cross-store diagnostics; independent files do not share an atomic snapshot.
 
 ## Documents
 
@@ -64,19 +92,18 @@ The three databases are physically separate. Rebuilding the static index never d
 - [docs/PR.md](docs/PR.md): PR-scoped semantic diff, conflict and impact report (`atto index pr`)
 - [docs/ROADMAP.md](docs/ROADMAP.md): milestones
 
-## Status
+## Implementation status
 
-This is the first vertical slice. One compiler emits facts (atto-source.rs, single source files). See [docs/ROADMAP.md](docs/ROADMAP.md) for what is not yet indexed. Gaps are reported per function rather than hidden.
+The current source includes the incremental facts store, query engine, stdio MCP, dependency-dimension planner, bounded reference proof checks, facts parity comparison, PR evidence snapshots and local web/AQL preview. Compiler-native Rust producer fixtures exist; Java producer work and differential fixtures are tracked separately. This README does not certify any producer's current exact-head execution or Tier 1 parity. See the acceptance criteria and roadmap for open work; older branch-specific statements in linked documents may lag main.
 
 ### MCP trust boundary
 
-MCP exposes typed queries only; arbitrary SQL remains a local developer CLI operation. Attachments are operator-selected existing files opened with `mode=ro`, with validated aliases. MCP input and output have explicit size limits. No guest runtime or JIT dependency.
+MCP exposes typed queries only; arbitrary SQL remains a local developer CLI operation. Attachments are operator-selected existing files opened with `mode=ro`, with validated aliases. MCP input and output have explicit size limits. No guest runtime or JIT dependency. Explicitly opting into `--root DIR --allow-pr` exposes a separate PR analyzer capable of invoking Git and the configured compiler; only use it in trusted workspaces.
 
 ### Runtime coverage integration
 
 Use the operator-selected runtime database:
-`atto index serve --mcp --db static.sqlite --attach runtime=runtime.sqlite`
-(internal binary until main CLI index dispatch is integrated).
+`atto-index serve --mcp --db static.sqlite --attach runtime=runtime.sqlite`.
 Typed tools: `atto_index_coverage_manifest`, `atto_index_coverage_maps`,
 `atto_index_coverage_gaps`. Gaps include covered critical sites without
 eligible assertion receipts. The latter is diagnostic, not policy qualification.
@@ -90,14 +117,39 @@ graph-store profile; neither is silently substituted. The digest binds declared
 unit metadata only, not independently authenticated compiler flags or source bytes.
 Unmapped or ambiguous semantic keys remain explicit; no line-based guessing.
 
-## Release-blocking consolidation
+## PR-scoped evidence
 
-AttoIndex is mandatory for AttoLang 1.0, alongside [AttoCoverage G8](https://github.com/atto-lang/atto-coverage.rs). #5/#6 are the canonical JSONL/store candidate; #1/#2 remain open until their unique reverse dependency, idempotence, graph slice and parity invariants are ported and tested. No second database engine is required. A canonical record multiset digest detects divergent facts for the same currently stored source/compiler identity; an exact retransmission with the same source snippet is write-free. Compiler identity changes invalidate prior refresh results. Linked packages, function-level updates, SSA value versions, proof certificates and independently executed Tier 1 producers remain release blockers. No guest runtime dependency; no release certification.
+The current CLI accepts the following strictly positional, local, read-only commands over prebuilt databases:
 
-The fuller Java producer is #2139. The parent branch's five position-free differential fixtures and parity command are retained. The earlier partial projection has been retired. The dependency dimension planner and conservative location/proof checks remain host-only; no release certification.
+```sh
+atto-index pr snapshot STATIC_DB
+atto-index pr delta ANCESTOR_DB BASE_DB HEAD_DB ANCESTOR_ID BASE_ID HEAD_ID
+atto-index pr candidate ANCESTOR_DB BASE_DB HEAD_DB MERGE_DB ANCESTOR_ID BASE_ID HEAD_ID MERGE_ID
+```
+
+Use the returned `snapshot_id` for each expected identity. Reports describe declared static facts and merge-candidate differences, not an authorization to merge, proof of feasibility or fresh GitHub attestation. The older Git/compile analyzer remains in the library and opt-in MCP surface. **Current CLI limitation:** the strict `pr` dispatcher intercepts all `pr` invocations, so the older `--base/--head` and `--pr N` forms in docs/PR.md are not currently reachable from the binary.
 
 ## Local web console (preview)
 
-`atto index serve --port 7402` launches the parent's embedded loopback-only console. Its explicit token gate, typed read-only AQL services, and separate opt-in PR analyzer are preserved in this integration. The console is a preview pending executed socket and Rust tests. See the parent README and implementation for the exact operating contract.
+```sh
+export ATTO_WEB_TOKEN="$(openssl rand -hex 32)"
+atto-index serve --db .atto/index/static.sqlite --port 7402
+```
+
+Open http://127.0.0.1:7402/ and supply the token to the local console. Add `--attach runtime=.atto/index/runtime.sqlite` to query coverage. The server binds IPv4 loopback only, validates Host/Origin and bearer token for query requests, and accepts bounded typed read-only AQL preview queries. It is not an HTTP MCP endpoint; keep the token private and do not expose the server remotely. Socket/authentication tests exist in source; their presence is not evidence of current-head execution.
+
+## Release-blocking acceptance
+
+AttoIndex is mandatory for AttoLang 1.0 alongside [AttoCoverage G8](https://github.com/atto-lang/atto-coverage.rs), but neither is release-certified. The ten acceptance criteria in [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) cover incremental correctness and efficiency, compiler-native intelligence, Tier 1 parity, MCP interoperability, crash safety, freshness, runtime independence, evidence integrity and offline operation.
+
+Remaining priorities:
+
+- Integrate complete linked-package dependency manifests, reverse invalidation and fixed-point reanalysis; demonstrate incremental equals clean and retain unaffected function rows.
+- Emit independently validated interface/implementation/analysis fingerprints and versioned SSA def-use identities, including ownership, actor and error edges.
+- Extend real compiler-native producers across Tier 1 backends, run differential fixtures on exact commits, and verify index-on/off guest artifact independence.
+- Check proof certificates independently. Structural paths, reference dominance checks and restricted contradiction models are not general feasibility proofs; unknown must remain explicit.
+- Execute exact-head tests, crash-recovery tests and real MCP interoperability tests. A zero-step/no-runner job is NOT_EXECUTED.
+
+The host index is designed to add no guest GC, runtime linkage or JIT dependency and preserve full AOT compilation. This is a release acceptance requirement, not a claim of verified parity on every target. Keep static, observed, possible, proven and unknown evidence distinct.
 
 Typed AQL operations install a temporary SQLite progress hook (2,000 callbacks at 1,000 VM instructions, or a two-second elapsed-time check) and clear it on success/error/unwind. Read-only database busy timeout is 250 ms. These are cooperative SQLite limits, not a hard process-wide deadline or memory ceiling; direct non-AQL MCP tools, graph materialization and OS scheduling remain outside this guarantee.
