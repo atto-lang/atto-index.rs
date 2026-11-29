@@ -187,3 +187,22 @@ fn declaration_profile_requires_distinct_canonical_producers_and_versions() {
         assert!(compare_declarations(source.as_bytes(), &left, &mutated).is_err(), "{key}");
     }
 }
+
+#[test]
+fn equal_projection_is_not_certified_parity() {
+    let rs = read("nested.rs.jsonl");
+    let java = read("nested.java.jsonl");
+    let report = atto_index::parity::compare(&rs, &java).unwrap();
+    assert_eq!(report["parity_candidate"], true);
+    assert_eq!(report["parity_certified"], false);
+    let same = atto_index::parity::compare(&rs, &rs).unwrap();
+    assert_eq!(same["equal"], true);
+    assert_eq!(same["distinct_producer_labels"], false);
+    assert_eq!(same["parity_candidate"], false);
+    let partial_rs = rs.replace("\"coverage\":\"full\"", "\"coverage\":\"partial\"");
+    let partial_java = java.replace("\"coverage\":\"full\"", "\"coverage\":\"partial\"");
+    let partial = atto_index::parity::compare(&partial_rs, &partial_java).unwrap();
+    assert_eq!(partial["equal"], true);
+    assert_eq!(partial["full_declared_profile"], false);
+    assert_eq!(partial["parity_candidate"], false);
+}
