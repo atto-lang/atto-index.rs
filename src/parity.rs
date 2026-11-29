@@ -251,6 +251,77 @@ pub fn compare_declarations(source: &[u8], left: &str, right: &str) -> Result<Va
 // The legacy reader accepts some missing fields for diagnostic imports.
 // Such streams cannot establish declared full-profile parity merely by
 // matching one another. This is shape validation, not semantic completeness.
+// Closed top-level scalar facts have no external method/actor endpoints.
+// Validate each asserted interprocedural edge against a recorded call in
+// the same lexical function and guard. This is not SSA or dominance proof:
+// repeated assignments and distinct calls in one guard can share a key.
+fn closed_scalar_edges(unit: &crate::facts::Unit) -> bool {
+    use std::collections::BTreeSet;
+    let mut functions = BTreeMap::new();
+    let mut bindings = BTreeMap::new();
+    for v in &unit.records {
+        match v["kind"].as_str() {
+            Some("function") => {
+                if v["owner"] != "top" || !matches!(v["ret"].as_str(), Some("int" | "bool" | "void")) {
+                    return true; // other profiles need their own endpoint rules
+                }
+                functions.insert(v["id"].as_str().unwrap(), v["arity"].as_u64().unwrap());
+            }
+            Some("binding") => {
+                if !matches!(v["type"].as_str(), Some("int" | "bool")) {
+                    return true;
+                }
+                bindings.insert(v["id"].as_str().unwrap(), v["fn"].as_str().unwrap());
+            }
+            Some("field_ref") => return true,
+            _ => {}
+        }
+    }
+    let mut returns = BTreeSet::new();
+    let mut arguments = BTreeSet::new();
+    for v in unit.records.iter().filter(|v| v["kind"] == "call") {
+        let owner = v["fn"].as_str().unwrap();
+        let callee = v["callee"].as_str().unwrap();
+        let guard = v["guard"].as_str();
+        let args = v["args"].as_array().unwrap();
+        match v["call_kind"].as_str() {
+            Some("call") if functions.get(callee) == Some(&(args.len() as u64)) => {}
+            Some("builtin") if callee.strip_prefix("builtin:").is_some_and(|s| !s.is_empty()) => {}
+            _ => return false,
+        }
+        if v["certainty"] != "EXACT" { return false; }
+        returns.insert((owner, guard, format!("{callee}#return")));
+        for (i, a) in args.iter().enumerate() {
+            let reads = a["reads"].as_array().unwrap();
+            let direct = a["direct"].as_bool().unwrap();
+            if direct && reads.len() != 1 { return false; }
+            let mut unique = BTreeSet::new();
+            for r in reads {
+                let src = r.as_str().unwrap();
+                if !unique.insert(src) { return false; }
+                arguments.insert((owner, guard, format!("{callee}#param{i}"), src, direct));
+            }
+        }
+    }
+    for v in unit.records.iter().filter(|v| v["kind"] == "flow") {
+        let owner = v["fn"].as_str().unwrap();
+        let guard = v["guard"].as_str();
+        let src = v["src"].as_str().unwrap();
+        let dst = v["dst"].as_str().unwrap();
+        let local = |key: &str| bindings.get(key) == Some(&owner);
+        let local_dst = local(dst) || dst == format!("{owner}#return");
+        let valid = match v["rel"].as_str() {
+            Some("COPIED_FROM" | "DERIVED_FROM") => local(src) && local_dst,
+            Some("RETURNED_FROM") => local_dst && returns.contains(&(owner, guard, src.to_owned())),
+            Some("PASSED_AS" | "PASSED_DERIVED") => local(src) && arguments.contains(&(
+                owner, guard, dst.to_owned(), src, v["rel"] == "PASSED_AS")),
+            _ => false,
+        };
+        if !valid { return false; }
+    }
+    true
+}
+
 fn full_profile_shape(unit: &crate::facts::Unit) -> bool {
     fn nonempty(v: &Value, key: &str) -> bool {
         v.get(key).and_then(Value::as_str).is_some_and(|s| !s.is_empty())
@@ -373,7 +444,7 @@ fn full_profile_shape(unit: &crate::facts::Unit) -> bool {
             }
         }
     }
-    visited == pending.len()
+    visited == pending.len() && closed_scalar_edges(unit)
 }
 
 /// Evidence admission for the *declared position-free profile*, not compiler
