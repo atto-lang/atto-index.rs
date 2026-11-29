@@ -1,0 +1,5 @@
+/target/
+/.atto/
+*.db
+*.db-wal
+*.db-shm

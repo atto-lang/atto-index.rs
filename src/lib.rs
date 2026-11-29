@@ -1,0 +1,198 @@
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use std::{collections::{HashSet, VecDeque}, path::Path, time::Duration};
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+fn invalid(message: impl Into<String>) -> Box<dyn std::error::Error> {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, message.into()).into()
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delta {
+    pub schema: u32,
+    pub config: String,
+    pub base_generation: i64,
+    pub units: Vec<Unit>,
+    pub deleted: Vec<String>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unit {
+    pub id: String,
+    pub fingerprint: String,
+    pub dependencies: Vec<Dependency>,
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dependency { pub target: String, pub fingerprint: String }
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node { pub id: String, pub kind: String, pub name: String, pub evidence: String }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edge {
+    pub source: String, pub target: String, pub kind: String,
+    pub certainty: String, pub evidence: String,
+}
+#[derive(Debug, Serialize)]
+pub struct Status { pub schema: u32, pub config: String, pub generation: i64 }
+#[derive(Debug, Serialize)]
+pub struct Paths {
+    pub snapshot: Status,
+    pub paths: Vec<Vec<Edge>>,
+    pub truncated: bool,
+    pub examined_edges: usize,
+    pub semantics: &'static str,
+}
+pub struct Index { db: Connection }
+
+fn nonempty(s: &str) -> Result<()> {
+    if s.trim().is_empty() || s.contains('\0') { return Err(invalid("empty or invalid identifier")); }
+    Ok(())
+}
+impl Index {
+    pub fn initialize(path: &Path, config: &str) -> Result<Self> {
+        nonempty(config)?;
+        let mut db = Connection::open(path)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.pragma_update(None, "foreign_keys", "ON")?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(include_str!("schema.sql"))?;
+        tx.execute("INSERT OR IGNORE INTO meta VALUES(1,1,?1,0)", [config])?;
+        let status = read_status(&tx)?;
+        if status.config != config { return Err(invalid("configuration mismatch")); }
+        tx.commit()?;
+        Ok(Self { db })
+    }
+    pub fn open(path: &Path, write: bool) -> Result<Self> {
+        let flags = if write { OpenFlags::SQLITE_OPEN_READ_WRITE } else { OpenFlags::SQLITE_OPEN_READ_ONLY };
+        let db = Connection::open_with_flags(path, flags)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.pragma_update(None, "foreign_keys", "ON")?;
+        read_status(&db)?;
+        Ok(Self { db })
+    }
+    pub fn status(&self) -> Result<Status> { read_status(&self.db) }
+    pub fn apply(&mut self, delta: &Delta) -> Result<i64> {
+        if delta.schema != 1 { return Err(invalid("unsupported delta schema")); }
+        let mut touched = HashSet::new();
+        for id in delta.units.iter().map(|u| &u.id).chain(delta.deleted.iter()) {
+            nonempty(id)?;
+            if !touched.insert(id.as_str()) { return Err(invalid("duplicate touched unit")); }
+        }
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = read_status(&tx)?;
+        if current.config != delta.config || current.generation != delta.base_generation {
+            return Err(invalid("stale generation or configuration"));
+        }
+        if touched.is_empty() { return Ok(current.generation); }
+        // All outgoing facts belong to one compilation unit. Incoming facts
+        // survive replacement and deferred foreign keys reject dangling IDs.
+        for id in &delta.deleted {
+            if tx.execute("DELETE FROM units WHERE id=?1", [id])? != 1 {
+                return Err(invalid("cannot delete missing unit"));
+            }
+        }
+        for unit in &delta.units {
+            nonempty(&unit.fingerprint)?;
+            tx.execute("DELETE FROM units WHERE id=?1", [&unit.id])?;
+        }
+        for unit in &delta.units {
+            tx.execute("INSERT INTO units VALUES(?1,?2)", params![unit.id,unit.fingerprint])?;
+            for dep in &unit.dependencies {
+                nonempty(&dep.target)?; nonempty(&dep.fingerprint)?;
+                tx.execute("INSERT INTO dependencies VALUES(?1,?2,?3)", params![unit.id,dep.target,dep.fingerprint])?;
+            }
+            for n in &unit.nodes {
+                nonempty(&n.id)?; nonempty(&n.kind)?; nonempty(&n.evidence)?;
+                tx.execute("INSERT INTO nodes VALUES(?1,?2,?3,?4,?5)", params![n.id,unit.id,n.kind,n.name,n.evidence])?;
+            }
+            for e in &unit.edges {
+                nonempty(&e.kind)?; nonempty(&e.evidence)?;
+                tx.execute("INSERT INTO edges VALUES(?1,?2,?3,?4,?5,?6)", params![unit.id,e.source,e.target,e.kind,e.certainty,e.evidence])?;
+            }
+        }
+        // Check only dependency rows incident to changed units. The previous
+        // committed generation already satisfied the global invariant.
+        for id in touched {
+            let stale: Option<String> = tx.query_row(
+                "SELECT d.owner FROM dependencies d LEFT JOIN units u ON u.id=d.target
+                 WHERE d.target=?1 AND (u.id IS NULL OR d.fingerprint<>u.fingerprint)
+                 UNION ALL
+                 SELECT d.owner FROM dependencies d LEFT JOIN units u ON u.id=d.target
+                 WHERE d.owner=?1 AND (u.id IS NULL OR d.fingerprint<>u.fingerprint) LIMIT 1",
+                [id], |r| r.get(0)).optional()?;
+            if let Some(owner) = stale { return Err(invalid(format!("stale dependent unit: {owner}"))); }
+        }
+        let next = current.generation.checked_add(1).ok_or_else(|| invalid("generation overflow"))?;
+        tx.execute("UPDATE meta SET generation=?1 WHERE singleton=1", [next])?;
+        tx.commit()?;
+        Ok(next)
+    }
+    pub fn find(&self, name: &str, limit: u32) -> Result<Vec<Node>> {
+        if !(1..=1000).contains(&limit) { return Err(invalid("limit must be 1..1000")); }
+        let mut stmt = self.db.prepare("SELECT id,kind,name,evidence FROM nodes WHERE name=?1 ORDER BY id LIMIT ?2")?;
+        let rows = stmt.query_map(params![name,limit], |r| Ok(Node {
+            id:r.get(0)?,kind:r.get(1)?,name:r.get(2)?,evidence:r.get(3)?
+        }))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+    pub fn paths(&mut self, from: &str, to: &str, kind: &str, max_depth: usize, budget: usize, reverse: bool) -> Result<Paths> {
+        if !(1..=64).contains(&max_depth) || !(1..=100000).contains(&budget) {
+            return Err(invalid("invalid path budget"));
+        }
+        let tx = self.db.transaction()?;
+        let snapshot = read_status(&tx)?;
+        for id in [from,to] {
+            let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?1)", [id], |r|r.get(0))?;
+            if !exists { return Err(invalid("unknown endpoint")); }
+        }
+        let sql = if reverse {
+            "SELECT source,target,kind,certainty,evidence FROM edges WHERE target=?1 AND kind=?2 ORDER BY source,owner,certainty,evidence LIMIT ?3"
+        } else {
+            "SELECT source,target,kind,certainty,evidence FROM edges WHERE source=?1 AND kind=?2 ORDER BY target,owner,certainty,evidence LIMIT ?3"
+        };
+        let mut queue = VecDeque::from([(from.to_owned(), Vec::<Edge>::new(), vec![from.to_owned()])]);
+        let mut paths = Vec::new();
+        let mut examined = 0;
+        let mut truncated = false;
+        {
+            let mut stmt = tx.prepare(sql)?;
+            while let Some((node, path, seen)) = queue.pop_front() {
+                if node == to {
+                    paths.push(path);
+                    if paths.len() >= 100 { truncated |= !queue.is_empty(); break; }
+                    continue;
+                }
+                if path.len() >= max_depth { truncated = true; continue; }
+                if examined >= budget { truncated = true; break; }
+                let remaining = budget - examined;
+                let mut rows = stmt.query(params![node,kind,(remaining+1) as i64])?;
+                while let Some(r) = rows.next()? {
+                    if examined >= budget { truncated = true; break; }
+                    examined += 1;
+                    let edge = Edge { source:r.get(0)?, target:r.get(1)?, kind:r.get(2)?, certainty:r.get(3)?, evidence:r.get(4)? };
+                    let next = if reverse { &edge.source } else { &edge.target };
+                    if seen.contains(next) { continue; }
+                    // Bound memory independently from edge exploration.
+                    if queue.len() >= 4096 { truncated = true; continue; }
+                    let mut visited = seen.clone(); visited.push(next.clone());
+                    let mut route = path.clone(); let endpoint = next.clone(); route.push(edge);
+                    queue.push_back((endpoint,route,visited));
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(Paths { snapshot, paths, truncated, examined_edges: examined, semantics:"structural_simple_paths_not_feasibility_proofs" })
+    }
+}
+fn read_status(db: &Connection) -> Result<Status> {
+    let s = db.query_row("SELECT schema_version,config,generation FROM meta WHERE singleton=1", [], |r| Ok(Status {
+        schema:r.get(0)?,config:r.get(1)?,generation:r.get(2)?
+    }))?;
+    if s.schema != 1 { return Err(invalid("unsupported database schema")); }
+    Ok(s)
+}

@@ -1,0 +1,24 @@
+use atto_index::{Delta, Index, Result};
+use std::{env, fs, path::Path};
+fn run() -> Result<()> {
+    let a: Vec<String> = env::args().collect();
+    let p = |i:usize| -> Result<&str> { a.get(i).map(String::as_str).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput,"missing argument").into()) };
+    let command = p(1)?;
+    let path = Path::new(p(2)?);
+    match (command,a.len()) {
+        ("init",4) => println!("{}",serde_json::to_string(&Index::initialize(path,p(3)?)?.status()?)?),
+        ("status",3) => println!("{}",serde_json::to_string(&Index::open(path,false)?.status()?)?),
+        ("apply",4) => {
+            let delta: Delta = serde_json::from_slice(&fs::read(p(3)?)?)?;
+            let generation = Index::open(path,true)?.apply(&delta)?;
+            println!("{}",serde_json::json!({"generation":generation}));
+        }
+        ("find",5) => println!("{}",serde_json::to_string(&Index::open(path,false)?.find(p(3)?,p(4)?.parse()?)?)?),
+        ("paths",8) | ("reverse-paths",8) => println!("{}",serde_json::to_string(
+            &Index::open(path,false)?.paths(p(3)?,p(4)?,p(5)?,p(6)?.parse()?,p(7)?.parse()?,command=="reverse-paths")?)?),
+        _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
+            "usage: atto-index init DB CONFIG | status DB | apply DB DELTA | find DB NAME LIMIT | paths/reverse-paths DB FROM TO KIND DEPTH BUDGET").into()),
+    }
+    Ok(())
+}
+fn main() { if let Err(e)=run() { eprintln!("atto-index: {e}"); std::process::exit(1); } }
