@@ -1,0 +1,69 @@
+import {verifyScalarCfgViaSsa} from '../tools/scalar-cfg-ssa-bridge.mjs';
+const unit='src/μ.atto',hash='a'.repeat(64);
+const edge=(target,...args)=>({target,args});
+const jump=(target,...args)=>({op:'jump',edge:edge(target,...args)});
+const branch=(condition,yes,no)=>({op:'branch',condition,yes,no});
+const ret=value=>({op:'return',value});
+const p=(id,type)=>({id,type});
+const c=(id,integer)=>({id,type:'int',op:'ConstantI64',integer:String(integer)});
+const b=(id,params,ops,term)=>({id,params,ops,term});
+const fn=(name,params,ret,blocks)=>({name,params,ret,entry:'entry',blocks});
+const doc=functions=>({schema:'atto-index-scalar-cfg-v1',producer:'atto-source.net',unit,source_sha256:hash,scope:'normal-flow-scalar-ssa',functions});
+let cases=0,admitted=0;
+function expect(d,ok){
+ let got=false,r;
+ try{r=verifyScalarCfgViaSsa(d,unit,hash);got=true;}catch(e){if(ok)throw e;}
+ if(got!==ok)throw Error('secondary verification disagreement');
+ if(got&&(r.source_lowering_verified||r.semantic_equivalence_proved||r.merge_eligible||r.g8_certified))throw Error('overclaim');
+ cases++;admitted+=Number(got);return r;
+}
+const clone=x=>JSON.parse(JSON.stringify(x));
+const loop=doc([fn('main',[],'int',[
+ b('entry',[],[c(0,0),{id:1,type:'bool',op:'ConstantBool',boolean:true}],jump('head',0,1)),
+ b('head',[p(2,'int'),p(3,'bool')],[],branch(3,edge('body'),edge('exit',2))),
+ b('body',[],[c(4,1),{id:5,type:'int',op:'CheckedAdd',left:2,right:4},{id:6,type:'bool',op:'ConstantBool',boolean:false}],jump('head',5,6)),
+ b('exit',[p(7,'int')],[],ret(7))
+])]);
+expect(loop,true);
+const call=doc([
+ fn('inc',['int'],'int',[b('entry',[],[{id:0,type:'int',op:'Argument',integer:'0'},c(1,1),{id:2,type:'int',op:'CheckedAdd',left:0,right:1}],ret(2))]),
+ fn('main',[],'int',[b('entry',[],[c(0,40),{id:1,type:'int',op:'Call',target:'inc',args:[0]},{id:2,type:'int',op:'Call',target:'inc',args:[1]}],ret(2))])
+]);
+const receipt=expect(call,true);
+if(receipt.secondary.calls!==2)throw Error('call occurrence count');
+for(const [source,mutate] of [
+ [loop,d=>d.functions[0].blocks[2].term.edge.args=[6,5]],
+ [loop,d=>d.functions[0].blocks[0].term.edge.args=[5,1]],
+ [loop,d=>d.functions[0].blocks[0].term.edge.args=[0]],
+ [loop,d=>d.functions[0].blocks[2].ops[1].left=7],
+ [loop,d=>d.functions[0].blocks[2].ops[1].op='CheckedDivide'],
+ [loop,d=>d.functions[0].blocks[2].term=jump('entry')],
+ [call,d=>d.functions[0].blocks[0].ops[0].integer='1'],
+ [call,d=>d.functions[1].blocks[0].ops[1].target='missing'],
+ [call,d=>d.source_sha256='b'.repeat(64)],
+ [call,d=>d.functions[0].name='inc\n'],
+ [call,d=>d.functions[0].blocks[0].ops[1].integer='1\n'],
+ [call,d=>d.functions[0].blocks[0].ops[2].id=1]
+]){
+ const d=clone(source);mutate(d);expect(d,false);
+}
+// All 256 combinations of two two-slot edge payloads, type assignments
+// and declaration/block ordering. Independent slot-type oracle.
+let matrix=0,valid=0;
+for(const t0 of ['int','bool'])for(const t1 of ['int','bool'])
+for(const a of [0,1])for(const z of [0,1])
+for(const x of [0,1])for(const y of [0,1])
+for(const order of [0,1,2,3]){
+ const types=[t0,t1],left=[a,z],right=[x,y];
+ const value=(id,t)=>t==='int'?c(id,id):{id,type:'bool',op:'ConstantBool',boolean:true};
+ const blocks=[
+  b('entry',[],[value(0,t0),value(1,t1),{id:2,type:'bool',op:'ConstantBool',boolean:true}],branch(2,edge('left'),edge('right'))),
+  b('left',[],[],jump('join',...left)),b('right',[],[],jump('join',...right)),
+  b('join',[p(3,t0),p(4,t1)],[c(5,42)],ret(5))
+ ];
+ const ordered=blocks.slice(order).concat(blocks.slice(0,order));
+ const expected=left.every((id,k)=>types[id]===types[k])&&right.every((id,k)=>types[id]===types[k]);
+ expect(doc([fn('main',[],'int',ordered)]),expected);
+ matrix++;valid+=Number(expected);
+}
+console.log(JSON.stringify({cases,admitted,rejected:cases-admitted,matrix,matrixAdmitted:valid}));
