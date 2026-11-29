@@ -233,3 +233,26 @@ fn both_parity_profiles_share_declared_producer_grammar() {
         assert_eq!(compare_source_bound(&left, &mutated, source.as_bytes()).unwrap()["source_bound_profile_match"], true);
     }
 }
+
+#[test]
+fn matching_malformed_record_shapes_cannot_qualify_full_profile() {
+    use atto_index::parity::compare_source_bound;
+    use serde_json::Value;
+    let src = read("pay.atto");
+    let l = read("pay.rs.jsonl");
+    let r = read("pay.java.jsonl");
+    for (kind, key) in [("function","ret"),("function","suspends"),
+        ("binding","type"),("binding","mutable"),("binding","param_index"),
+        ("ref","access"),("flow","rel"),("guard","negates"),("guard","text"),
+        ("call","args"),("call","certainty"),("site","guard"),("site","col")] {
+        let mutate = |s: &str| {
+            let mut rows: Vec<Value> = s.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            let v = rows.iter_mut().find(|v| v["kind"] == kind).unwrap();
+            assert!(v.as_object_mut().unwrap().remove(key).is_some());
+            rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")
+        };
+        let report = compare_source_bound(&mutate(&l),&mutate(&r),src.as_bytes()).unwrap();
+        assert_eq!(report["equal"],true,"{kind}.{key}");
+        assert_eq!(report["source_bound_profile_match"],false,"{kind}.{key}");
+    }
+}
