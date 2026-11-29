@@ -11,7 +11,7 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
-  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
+  atto-index pr snapshot DB\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index ingest FACTS.jsonl... [--db PATH] [--source FILE]
       Ingest atto-index-facts-v1 files produced by `attoc --index`.
@@ -93,6 +93,21 @@ impl Args {
 
 fn run() -> Result<Value, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    // Strict local PR evidence commands: no arbitrary flags, Git fetch or execution.
+    if raw.first().map(String::as_str)==Some("pr") {
+        return match raw.get(1).map(String::as_str) {
+            Some("snapshot") if raw.len()==3 => {
+                atto_index::coverage::pr_snapshot(&Store::open_readonly(std::path::Path::new(&raw[2]))?)
+            }
+            Some("delta") if raw.len()==8 => {
+                let ancestor=Store::open_readonly(std::path::Path::new(&raw[2]))?;
+                let base=Store::open_readonly(std::path::Path::new(&raw[3]))?;
+                let head=Store::open_readonly(std::path::Path::new(&raw[4]))?;
+                atto_index::coverage::pr_delta(&ancestor,&base,&head,[&raw[5],&raw[6],&raw[7]])
+            }
+            _=>Err("usage: atto-index pr snapshot DB | pr delta A_DB B_DB H_DB A_ID B_ID H_ID".into())
+        };
+    }
     let a = parse(raw);
     let Some(cmd) = a.pos.first().cloned() else {
         print!("{USAGE}");
