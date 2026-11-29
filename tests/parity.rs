@@ -163,3 +163,27 @@ fn source_bound_admission_rejects_every_combination_of_eight_blockers() {
         assert_eq!(compare_source_bound(&l, &r, src.as_bytes()).unwrap()["source_bound_profile_match"], true, "{case}");
     }
 }
+
+#[test]
+fn declaration_profile_requires_distinct_canonical_producers_and_versions() {
+    use atto_index::parity::compare_declarations;
+    use serde_json::{json, Value};
+    let source = read("pay.atto");
+    let left = read("pay.rs.jsonl");
+    let right = read("pay.java.jsonl");
+    // Use the scalar fixture's existing declarations; body parity is not claimed.
+    let report = compare_declarations(source.as_bytes(), &left, &right).unwrap();
+    assert_eq!(report["equal"], true);
+    assert_eq!(report["full_fact_parity"], false);
+    for (key, value) in [
+        ("compiler", json!("atto-source.rs ")),
+        ("compiler", json!("atto-source.")),
+        ("compiler_version", json!(" ")),
+        ("diagnostic", json!("contradictory rejection")),
+    ] {
+        let mut rows: Vec<Value> = right.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        rows[0][key] = value;
+        let mutated = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        assert!(compare_declarations(source.as_bytes(), &left, &mutated).is_err(), "{key}");
+    }
+}
