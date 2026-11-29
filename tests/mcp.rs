@@ -62,6 +62,11 @@ fn a5_mcp_stdio_roundtrip() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     assert!(names.contains(&"atto_index_paths") && names.contains(&"atto_index_related"));
+    assert!(names.contains(&"atto_query"));
+    let aql=c.rpc(json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"atto_query","arguments":{"query":"FROM index.manifest"}}}));
+    assert_eq!(aql["result"]["isError"],false);
+    let denied=c.rpc(json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"atto_query","arguments":{"query":"DROP TABLE units"}}}));
+    assert_eq!(denied["result"]["isError"],true);
     let r = c.rpc(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"atto_index_paths","arguments":{"to":"src/pay.atto:7"}}}));
     assert_eq!(r["result"]["isError"], false);
     assert_eq!(
