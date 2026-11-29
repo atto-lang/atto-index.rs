@@ -19,3 +19,7 @@ The store is a single SQLite file, `.atto/index/static.sqlite` (WAL, `foreign_ke
 ## Cross-unit edges
 
 Today the producer indexes single source files, so every call resolves inside its unit. For linked packages, producers will emit callee keys qualified by the *defining* unit. Because edges are keys, a callee unit can be re-indexed without touching its callers' rows.
+
+## Query consistency
+
+Each typed CLI/MCP tool call holds one SQLite read transaction, established before traversal. A concurrent writer may commit a new generation, but a single answer's graph and generation remain from its original snapshot. Filesystem freshness is a separate observation and is not locked by SQLite. An attached runtime database is not assumed to share the same generation as the static index; artifact identity must be checked separately.
