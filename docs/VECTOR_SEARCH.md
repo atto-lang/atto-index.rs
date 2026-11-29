@@ -98,3 +98,18 @@ with local libz3: six invariant counterexample queries UNSAT and two mutant
 controls SAT. The model assumes atomic publication and correct inventory equality;
 it does not establish that production Rust/SQLite refines the transition or that
 arbitrary provider callbacks and concurrent writers are correct.
+
+## Offline lexical-vector baseline and hybrid rank fusion
+
+`vector_retrieval::LocalHash` is a dependency-free deterministic ASCII token
+count embedding, pinned to model `atto-ascii-token-hash` and revision
+`sha256-count-v1`. It can run offline through the provider API. This is a
+lexical collision-prone baseline, not a learned semantic model. Non-ASCII-only
+queries reject. Neural/local model adapters remain open. Its cache profile must
+not be reused for learned models. Query and documents must use the same profile.
+
+`vector_retrieval::fuse` combines up to eight already-authorized ranked lists
+using integer reciprocal-rank fusion, stable kind/key tie breaks, bounded input
+and duplicate rejection. It performs no graph traversal, ACL or source lookup;
+callers must supply lists pinned to the same authorized scope. It is a ranking
+primitive, not yet a CLI/MCP hybrid search engine. Rust tests added, not executed.

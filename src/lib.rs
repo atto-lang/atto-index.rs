@@ -36,3 +36,5 @@ mod query_budget;
 pub mod vector;
 
 pub mod vector_entities;
+
+pub mod vector_retrieval;
