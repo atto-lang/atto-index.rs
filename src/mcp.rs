@@ -23,6 +23,9 @@ pub struct ServeOptions {
     pub attoc: PathBuf,
     /// Extra databases ATTACHed read-only (e.g. `runtime` = atto-coverage).
     pub attach: Vec<(String, PathBuf)>,
+    /// Expose `atto_index_pr` (runs git + attoc over --root; writes only the
+    /// blob-keyed facts cache). Off unless `--allow-pr`.
+    pub allow_pr: bool,
 }
 
 fn s(props: &[(&str, &str, &str)], required: &[&str]) -> Value {
@@ -273,7 +276,15 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                 "instructions": "Compiler-derived semantic index of an AttoLang workspace. Prefer these tools over grep for: who calls X, how can execution reach file:LINE, which variables are related to V (across functions/actors), what conditions guard a line, what a change impacts. Answers carry coverage gaps and certainty; absence of an edge in a 'partial' function is not evidence of absence."
             })),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tools()})),
+            "tools/list" => {
+                let mut t = tools();
+                if opts.allow_pr && opts.root.is_some() {
+                    if let Some(a) = t.as_array_mut() {
+                        a.push(pr_tool());
+                    }
+                }
+                Ok(json!({"tools": t}))
+            }
             "tools/call" => {
                 let name = req
                     .pointer("/params/name")
@@ -285,6 +296,9 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     .cloned()
                     .unwrap_or(json!({}));
                 let r = (|| -> Result<Value> {
+                    if name == "atto_index_pr" {
+                        return pr_call(&opts, &args);
+                    }
                     if opts.auto_refresh {
                         if let Some(root) = &opts.root {
                             let mut w = Store::open(&opts.db)?;
@@ -320,4 +334,33 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         };
         reply(&mut stdout, &id, result).map_err(crate::err)?;
     }
+}
+
+fn pr_tool() -> Value {
+    json!({"name":"atto_index_pr",
+        "description":"Fresh, PR-scoped semantic report for merging or reviewing: compiles the merge base, base tip and head tip straight from git objects (cached by blob), then reports functions added/removed/modified on each side (with signature, call, guard and lineage changes), transitive callers of what the PR changed, textual conflicts (git merge-tree) with the functions involved, semantic conflicts git cannot see (both sides changed a function; one side calls what the other removed/re-signatured or changed), and changed-code coverage from exact-build atto-coverage evidence. Use before resolving conflicts or approving a merge.",
+        "inputSchema": s(&[("base","string","base ref, e.g. main or origin/main"),("head","string","head ref, e.g. refs/atto-index/pr/42 or a branch"),("depth","integer","caller depth for impact (default 3)")], &["base","head"])})
+}
+
+fn pr_call(opts: &ServeOptions, a: &Value) -> Result<Value> {
+    let root = opts
+        .root
+        .as_ref()
+        .ok_or("atto_index_pr needs serve --root")?;
+    if !opts.allow_pr {
+        return Err("atto_index_pr is disabled (start the server with --allow-pr)".into());
+    }
+    crate::pr::analyze(&crate::pr::PrOptions {
+        repo: root.clone(),
+        base: text(a, "base")?.to_string(),
+        head: text(a, "head")?.to_string(),
+        attoc: opts.attoc.clone(),
+        cache: root.join(".atto").join("index").join("pr-cache"),
+        runtime: opts
+            .attach
+            .iter()
+            .find(|(n, _)| n == "runtime")
+            .map(|(_, p)| p.clone()),
+        impact_depth: num(a, "depth", 3),
+    })
 }

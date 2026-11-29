@@ -45,6 +45,14 @@ fn parse(raw: Vec<String>) -> Args {
         "--source",
         "--attach",
         "--compiler-git-sha",
+        "--repo",
+        "--base",
+        "--head",
+        "--pr",
+        "--remote",
+        "--cache",
+        "--runtime",
+        "--depth",
     ];
     let mut pos = Vec::new();
     let mut flags = Vec::new();
@@ -129,6 +137,35 @@ fn run() -> Result<Value, String> {
                 },
             )
         }
+        "pr" => {
+            let repo = PathBuf::from(a.get("--repo").unwrap_or("."));
+            let (base, head) = match a.get("--pr") {
+                Some(n) => pr_refs(&repo, n, a.get("--remote").unwrap_or("origin"))?,
+                None => (
+                    a.get("--base")
+                        .ok_or("pr: --base REF --head REF (or --pr N)")?
+                        .to_string(),
+                    a.get("--head")
+                        .ok_or("pr: --base REF --head REF (or --pr N)")?
+                        .to_string(),
+                ),
+            };
+            atto_index::pr::analyze(&atto_index::pr::PrOptions {
+                cache: a
+                    .get("--cache")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| repo.join(".atto").join("index").join("pr-cache")),
+                repo,
+                base,
+                head,
+                attoc: a
+                    .get("--attoc")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(update::default_attoc),
+                runtime: a.get("--runtime").map(PathBuf::from),
+                impact_depth: a.get("--depth").and_then(|d| d.parse().ok()).unwrap_or(3),
+            })
+        }
         "parity" => {
             let l = std::fs::read_to_string(need(1, "LEFT.jsonl")?).map_err(|e| e.to_string())?;
             let r = std::fs::read_to_string(need(2, "RIGHT.jsonl")?).map_err(|e| e.to_string())?;
@@ -184,6 +221,7 @@ fn run() -> Result<Value, String> {
                     .map(PathBuf::from)
                     .unwrap_or_else(update::default_attoc),
                 attach,
+                allow_pr: a.has("--allow-pr"),
             })?;
             Ok(Value::Null)
         }
@@ -273,4 +311,55 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// Resolve a GitHub PR number to (base, head) refs using the local git and
+/// gh logins only: `gh pr view` for the base branch name, then
+/// `git fetch <remote> pull/N/head` into refs/atto-index/pr/N. No tokens are
+/// read or passed by this tool.
+fn pr_refs(repo: &std::path::Path, n: &str, remote: &str) -> Result<(String, String), String> {
+    if !n.chars().all(|c| c.is_ascii_digit()) || n.is_empty() {
+        return Err(format!("--pr must be a number, got '{n}'"));
+    }
+    if !atto_index::pr::valid_ref(remote) {
+        return Err("invalid --remote".into());
+    }
+    let out = std::process::Command::new("gh")
+        .current_dir(repo)
+        .args([
+            "pr",
+            "view",
+            n,
+            "--json",
+            "baseRefName",
+            "-q",
+            ".baseRefName",
+        ])
+        .output()
+        .map_err(|e| format!("gh: {e}"))?;
+    let base = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || !atto_index::pr::valid_ref(&base) {
+        return Err(format!(
+            "gh pr view {n} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let head_ref = format!("refs/atto-index/pr/{n}");
+    let base_ref = format!("refs/atto-index/pr/{n}-base");
+    let st = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args([
+            "fetch",
+            "-q",
+            remote,
+            &format!("+pull/{n}/head:{head_ref}"),
+            &format!("+refs/heads/{base}:{base_ref}"),
+        ])
+        .status()
+        .map_err(|e| format!("git fetch: {e}"))?;
+    if !st.success() {
+        return Err(format!("git fetch of PR {n} failed"));
+    }
+    Ok((base_ref, head_ref))
 }

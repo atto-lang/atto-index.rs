@@ -99,7 +99,7 @@ pub fn scan(root: &Path) -> Result<Vec<FileStat>> {
 }
 
 /// Version string reported by the facts the given attoc writes, probed once.
-fn attoc_version(
+pub(crate) fn attoc_version(
     attoc: &Path,
     scratch: &Path,
     git_sha: Option<&str>,

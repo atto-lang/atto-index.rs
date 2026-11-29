@@ -61,6 +61,7 @@ The three databases are physically separate. Rebuilding the static index never d
 - [docs/STORE.md](docs/STORE.md): SQLite schema and the incrementality contract
 - [docs/QUERIES.md](docs/QUERIES.md): tools, certainty vocabulary, MCP
 - [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md): 1.0 release acceptance criteria and their tests
+- [docs/PR.md](docs/PR.md): PR-scoped semantic diff, conflict and impact report (`atto index pr`)
 - [docs/ROADMAP.md](docs/ROADMAP.md): milestones
 
 ## Status
