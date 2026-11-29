@@ -158,3 +158,38 @@ export function verifySsaEvidence(text,expectedUnit,expectedSourceSha256) {
   return {schema:SCHEMA,structural_valid:true,functions:functions.length,...budget,
     source_identity_matched:true,producer_attested:false,semantic_equivalence_proved:false,g8_certified:false};
 }
+
+
+// Compare verified structure modulo function-list order and local SSA names.
+// Block numbering, operation order, argument order, terminator targets and
+// types remain significant. This is not equivalence of optimized programs.
+function normalizedFunctions(doc) {
+  return [...doc.functions].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0).map(fn=>{
+    const ids=new Map();
+    const define=v=>{ids.set(v.id,'d'+ids.size);};
+    fn.params.forEach(define);
+    for(const b of fn.blocks){b.phis.forEach(define);b.ops.forEach(define);}
+    const ref=id=>ids.get(id);
+    return {id:fn.id,result:fn.result,params:fn.params.map(p=>p.type),blocks:fn.blocks.map(b=>({
+      phis:b.phis.map(p=>({id:ref(p.id),type:p.type,inputs:[...p.inputs].sort((a,b)=>a.from-b.from).map(i=>[i.from,ref(i.id)])})),
+      ops:b.ops.map(o=>({id:ref(o.id),type:o.type,op:o.op,
+        ...(o.op==='const'?{value:o.value}:o.op==='call'?{callee:o.callee,args:o.args.map(ref)}:{args:o.args.map(ref)})})),
+      term:b.term.op==='return'?{op:'return',value:ref(b.term.value)}:
+        b.term.op==='jump'?{op:'jump',to:b.term.to}:
+        {op:'branch',cond:ref(b.term.cond),yes:b.term.yes,no:b.term.no}
+    }))};
+  });
+}
+export function compareSsaEvidence(left,right,expectedUnit,expectedSourceSha256) {
+  const a=verifySsaEvidence(left,expectedUnit,expectedSourceSha256);
+  const b=verifySsaEvidence(right,expectedUnit,expectedSourceSha256);
+  const l=JSON.parse(left),r=JSON.parse(right);
+  const x=new Map(normalizedFunctions(l).map(f=>[f.id,JSON.stringify(f)]));
+  const y=new Map(normalizedFunctions(r).map(f=>[f.id,JSON.stringify(f)]));
+  const differences=[...new Set([...x.keys(),...y.keys()])].sort().filter(k=>x.get(k)!==y.get(k));
+  const distinct=l.compiler!==r.compiler;
+  return {schema:'atto-ssa-structural-comparison-v1',equal:differences.length===0,
+    distinct_declared_producers:distinct,structural_candidate:distinct&&differences.length===0,
+    differing_functions:differences,left:a,right:b,producer_attested:false,
+    semantic_equivalence_proved:false,g8_certified:false};
+}
