@@ -20,6 +20,31 @@ const CASES: &[&str] = &["bools", "chain", "nested", "pay", "reassign"];
 fn rs_and_java_facts_are_identical_position_free() {
     let mut facts = 0;
     for c in CASES {
+        // A matching claimed digest is insufficient: bind both streams to
+        // the actual fixture bytes and require distinct producer identities.
+        let source = read(&format!("{c}.atto"));
+        let rs = atto_index::facts::parse(&read(&format!("{c}.rs.jsonl"))).unwrap();
+        let java = atto_index::facts::parse(&read(&format!("{c}.java.jsonl"))).unwrap();
+        let expected = atto_index::update::hex_sha256(source.as_bytes());
+        assert_eq!(rs.sha256, expected, "{c}: Rust source digest mismatch");
+        assert_eq!(java.sha256, expected, "{c}: Java source digest mismatch");
+        assert_eq!(rs.compiler, "atto-source.rs");
+        assert_eq!(java.compiler, "atto-source.java");
+        assert_eq!(rs.outcome, "accepted");
+        assert_eq!(java.outcome, "accepted");
+        for unit in [&rs, &java] {
+            let functions: Vec<_> = unit
+                .records
+                .iter()
+                .filter(|r| r["kind"] == "function")
+                .collect();
+            assert!(!functions.is_empty(), "{c}: empty function inventory");
+            assert!(
+                functions.iter().all(|r| r["coverage"] == "full"
+                    && r["gaps"].as_array().is_some_and(Vec::is_empty)),
+                "{c}: incomplete fixture is not full-profile evidence"
+            );
+        }
         let v = atto_index::parity::compare(
             &read(&format!("{c}.rs.jsonl")),
             &read(&format!("{c}.java.jsonl")),

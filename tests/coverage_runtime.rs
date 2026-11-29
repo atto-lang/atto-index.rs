@@ -71,6 +71,14 @@ fn exact_manifest_and_assertion_gap_queries() {
     assert_eq!(v["gaps"][0]["static_candidates"][0]["kind"], "site");
     assert_eq!(v["gaps"][0]["covered"], true);
     assert_eq!(v["gaps"][0]["has_eligible_assertion"], false);
+    for (tool,args,expected) in [
+        ("atto_index_coverage_manifest",serde_json::json!({}),coverage::manifest_report(&store).unwrap()),
+        ("atto_index_coverage_maps",serde_json::json!({"limit":100}),coverage::maps(&store,"",100).unwrap()),
+        ("atto_index_coverage_gaps",serde_json::json!({"map_id":map,"limit":100}),v.clone()),
+    ] {
+        assert_eq!(atto_index::mcp::call_tool(&store,None,tool,&args).unwrap(),expected);
+        assert!(store.conn.is_autocommit(),"query leaked transaction");
+    }
     assert_eq!(
         coverage::maps(&store, "", 100).unwrap()["maps"][0]["matches_manifest"],
         true
