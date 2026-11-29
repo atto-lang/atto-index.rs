@@ -27,7 +27,7 @@ USAGE
         conditions FILE:LINE | related TARGET [up|down|both] | origin TARGET
         descendants TARGET | slice FILE:LINE [backward|forward] | effects TARGET
         actors [NAME] | impact TARGET | context TARGET [TASK] [MAX_TOKENS]
-        investigate-failure-auto MAP_ID RUN_ID\n        coverage-slice MAP_ID RUN_ID SITE_ID | investigate-failure MAP_ID RUN_ID SITE_ID\n        contract-inventory REQUEST_JSON\n        contract-evidence MAP_ID SITE_ID TEST_ID CONTRACT_ID\n        compare-runs MAP_ID LEFT_RUN RIGHT_RUN [AFTER]\n        fault-localization MAP_ID | site-test-evidence MAP_ID SITE_ID [AFTER]\n        status [ROOT] | query SQL | aql QUERY
+        differential-slice MAP_ID LEFT_RUN RIGHT_RUN SITE_ID\n        investigate-failure-auto MAP_ID RUN_ID\n        coverage-slice MAP_ID RUN_ID SITE_ID | investigate-failure MAP_ID RUN_ID SITE_ID\n        contract-inventory REQUEST_JSON\n        contract-evidence MAP_ID SITE_ID TEST_ID CONTRACT_ID\n        compare-runs MAP_ID LEFT_RUN RIGHT_RUN [AFTER]\n        fault-localization MAP_ID | site-test-evidence MAP_ID SITE_ID [AFTER]\n        status [ROOT] | query SQL | aql QUERY
   Default DB: ROOT/.atto/index/static.sqlite (ROOT = . for queries).
   ATTOC env var selects the compiler when --attoc is not given.
 ";
@@ -442,6 +442,7 @@ fn run() -> Result<Value, String> {
                     json!({"target": need(1, "TARGET")?, "task": p(2).unwrap_or_else(|| "general".into()),
                     "max_tokens": p(3).and_then(|m| m.parse::<u64>().ok()).unwrap_or(6000)}),
                 ),
+                "differential-slice" => ("atto_index_differential_slice",json!({"map_id":need(1,"MAP_ID")?,"left_run":need(2,"LEFT_RUN")?,"right_run":need(3,"RIGHT_RUN")?,"semantic_id":need(4,"SITE_ID")?})),
                 "investigate-failure-auto" => ("atto_index_investigate_failure_auto",json!({"map_id":need(1,"MAP_ID")?,"run_id":need(2,"RUN_ID")?})),
                 "coverage-slice" | "investigate-failure" => (
                     if cmd=="coverage-slice" {"atto_index_coverage_slice"} else {"atto_index_investigate_failure"},

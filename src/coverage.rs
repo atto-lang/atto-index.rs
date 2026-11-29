@@ -1061,3 +1061,80 @@ pub fn investigate_failure_auto(store:&Store,map:&str,run:&str,max_seeds:u32,
         Ok(report)
     })
 }
+
+/// Differential static slice: same map and seed, two explicit run receipts.
+/// A difference in counters is neither a difference in static dependencies
+/// nor a claim about execution order or causal influence.
+pub fn differential_slice(store:&Store,map:&str,left:&str,right:&str,site:&str,
+                          depth:u32,limit:u32)->Result<Value>{
+    if !hex64(map)||left==right||[left,right,site].iter().any(|s|s.is_empty()||s.len()>512||s.chars().any(char::is_control))
+       || !(1..=8).contains(&depth)||!(1..=50).contains(&limit){
+        return Err("invalid differential slice arguments".into());
+    }
+    crate::query_budget::run(&store.conn,5000,std::time::Duration::from_secs(3),||{
+        let tx=store.conn.unchecked_transaction().map_err(err)?;
+        check_runtime(&tx)?;
+        let digest=manifest(&tx)?;
+        let l=coverage_slice_read(&tx,map,left,site,depth,limit,false,&digest)?;
+        let r=coverage_slice_read(&tx,map,right,site,depth,limit,false,&digest)?;
+        if l["static_slice"]!=r["static_slice"]{
+            return Err("inconsistent static slice within snapshot".into());
+        }
+        let ls=l["runtime_annotations"].as_array().ok_or("invalid left annotations")?;
+        let rs=r["runtime_annotations"].as_array().ok_or("invalid right annotations")?;
+        if ls.len()!=rs.len(){return Err("inconsistent annotation inventory".into());}
+        let mut annotations=Vec::new();
+        for (x,y) in ls.iter().zip(rs){
+            for field in ["at","status","truncated"] {
+                if x[field]!=y[field]{return Err("inconsistent annotation metadata".into());}
+            }
+            let xs=x["sites"].as_array().ok_or("invalid left site inventory")?;
+            let ys=y["sites"].as_array().ok_or("invalid right site inventory")?;
+            if xs.len()!=ys.len(){return Err("inconsistent site inventory".into());}
+            let mut sites=Vec::new();
+            for (p,q) in xs.iter().zip(ys){
+                let mut meta=p.clone();
+                let mut other=q.clone();
+                for value in [&mut meta,&mut other]{
+                    let obj=value.as_object_mut().ok_or("invalid site annotation")?;
+                    obj.remove("hit_count");
+                    obj.remove("observation");
+                }
+                if meta!=other{return Err("inconsistent exact site identity".into());}
+                let count=|v:&Value|->Result<Option<i64>>{
+                    match v.get("hit_count"){
+                        Some(Value::Null)=>Ok(None),
+                        Some(n)=>n.as_i64().filter(|n|(1..4294967295_i64).contains(n)).map(Some).ok_or("invalid diagnostic count".into()),
+                        None=>Err("missing diagnostic count".into())
+                    }
+                };
+                let a=count(p)?;
+                let b=count(q)?;
+                let mapped=!meta["ordinal"].is_null();
+                if !mapped&&(a.is_some()||b.is_some()){return Err("unmapped site with hit".into());}
+                let comparison=if !mapped{"unknown_unmapped"}else{match(a,b){
+                    (None,None)=>"neither_recorded",
+                    (Some(_),None)=>"left_only_hit",
+                    (None,Some(_))=>"right_only_hit",
+                    (Some(a),Some(b)) if a==b=>"same_recorded_count",
+                    (Some(_),Some(_))=>"different_recorded_count"
+                }};
+                meta["left_hit_count"]=json!(a);
+                meta["right_hit_count"]=json!(b);
+                meta["comparison"]=json!(comparison);
+                sites.push(meta);
+            }
+            annotations.push(json!({"at":x["at"],"status":x["status"],"truncated":x["truncated"],"sites":sites}));
+        }
+        let report=json!({"schema":"atto-differential-static-slice-v1","map_id":map,"static_manifest_sha256":digest,
+            "left":{"run_id":left,"test_id":l["test_id"],"passed":l["passed"],"seed":l["seed"],"seed_assertions":l["seed_assertions"],"seed_assertions_truncated":l["seed_assertions_truncated"]},
+            "right":{"run_id":right,"test_id":r["test_id"],"passed":r["passed"],"seed":r["seed"],"seed_assertions":r["seed_assertions"],"seed_assertions_truncated":r["seed_assertions_truncated"]},
+            "static_slice":l["static_slice"],"runtime_annotations":annotations,"can_skip_tests":false,"merge_eligible":false,
+            "scope":"same-map counter differences on a shared line-granular static slice; missing hits and mappings are not proof of non-execution; no temporal divergence or causation"});
+        if serde_json::to_vec(&report).map_err(err)?.len()>262144{
+            return Err("differential slice output exceeds byte budget; reduce limit or depth".into());
+        }
+        tx.commit().map_err(err)?;
+        Ok(report)
+    })
+}

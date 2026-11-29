@@ -74,6 +74,24 @@ fn seeded_failure_preserves_unknown_and_unobserved_static_dependencies() {
     assert!(coverage::coverage_slice(&store,&map,"failed",&seed,8,51,true).is_err());
     let unobserved=coverage::coverage_slice(&store,&map,"failed",&key(16),8,50,false).unwrap();
     assert!(unobserved["seed"]["hit_count"].is_null());
+    let diff=coverage::differential_slice(&store,&map,"failed","pass",&seed,8,50).unwrap();
+    assert_eq!(diff["static_slice"],report["static_slice"]);
+    let differences=diff["runtime_annotations"].as_array().unwrap();
+    let ds=|line|differences.iter().flat_map(|r|r["sites"].as_array().unwrap()).find(|s|s["semantic_id"]==key(line)).unwrap();
+    assert_eq!(ds(18)["comparison"],"left_only_hit");
+    assert_eq!(ds(16)["comparison"],"right_only_hit");
+    assert_eq!(ds(17)["comparison"],"unknown_unmapped");
+    assert_eq!(ds(18)["left_hit_count"],3);
+    assert!(ds(18)["right_hit_count"].is_null());
+    assert_eq!(diff["left"]["seed_assertions"],report["seed_assertions"]);
+    assert_eq!(mcp::call_tool(&store,None,"atto_index_differential_slice",&json!({"map_id":map,"left_run":"failed","right_run":"pass","semantic_id":seed,"depth":8,"limit":50})).unwrap(),diff);
+    let aql=format!("call atto_index_differential_slice\nmap_id = \"{map}\"\nleft_run = \"failed\"\nright_run = \"pass\"\nsemantic_id = \"{seed}\"\ndepth = 8\nlimit = 50");
+    assert_eq!(mcp::call_tool(&store,None,"execute_aql",&json!({"query":aql})).unwrap(),diff);
+    let swapped=coverage::differential_slice(&store,&map,"pass","failed",&seed,8,50).unwrap();
+    assert_eq!(swapped["static_slice"],diff["static_slice"]);
+    for run in ["partial","lost","sat","failed"] {
+        assert!(coverage::differential_slice(&store,&map,"failed",run,&seed,8,50).is_err());
+    }
     let auto=coverage::investigate_failure_auto(&store,&map,"failed",3,8,50,262144).unwrap();
     assert_eq!(auto["status"],"ranked");
     assert_eq!(auto["candidate_count"],1);
