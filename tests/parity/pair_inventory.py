@@ -162,14 +162,35 @@ def selftest():
             producers = ("rs", "java", "llvm")
             digest = "a" * 64
             for bad in ("", " ", "rs ", "r\ns", "r\x00s", "r\u200bs", None, 1, True, []):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, "^invalid producer inventory$"):
                     pair_inventory(("rs", "java", bad), {}, [])
             for bad in (None, "abc", {"rs", "java", "llvm"}, ("rs", "java", "rs")):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, "^invalid producer inventory$"):
                     pair_inventory(bad, {}, [])
             declarations = {p: {"fact_sha256": digest} for p in producers}
             pairs = [(a, b, b"report") for a, b in itertools.combinations(producers, 2)]
             self.assertEqual(len(pair_inventory(producers, declarations, pairs)), 3)
+        def test_eight_producer_declaration_digest_binding(self):
+            producers = ("rs", "java", "llvm", "js", "net", "cranelift", "forge", "wasm")
+            declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()} for p in producers}
+            pairs = [(a, b, b"report") for a, b in itertools.combinations(producers, 2)]
+            original = pair_inventory(producers, declarations, pairs)
+            for producer in producers:
+                for invalid in (None, {}, {"fact_sha256": None}, {"fact_sha256": 1},
+                                {"fact_sha256": "a" * 63}, {"fact_sha256": "A" * 64},
+                                {"fact_sha256": "g" * 64}, {"fact_sha256": "a" * 65}):
+                    changed = dict(declarations)
+                    changed[producer] = invalid
+                    with self.assertRaisesRegex(ValueError, "^invalid declaration fact digest$"):
+                        pair_inventory(producers, changed, pairs)
+                changed = dict(declarations)
+                changed[producer] = {"fact_sha256": "0" * 64}
+                updated = pair_inventory(producers, changed, pairs)
+                incident = [i for i, (a, b, _) in enumerate(pairs) if producer in (a, b)]
+                self.assertEqual(len(incident), 7)
+                self.assertEqual([i for i in range(28) if original[i] != updated[i]], incident)
+                for i in range(28):
+                    self.assertEqual(original[i]["report_sha256"], updated[i]["report_sha256"])
     result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Cases))
     if not result.wasSuccessful(): raise SystemExit(1)
 
