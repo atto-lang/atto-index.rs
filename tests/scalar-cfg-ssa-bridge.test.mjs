@@ -152,3 +152,35 @@ checkDivision(joined,['unsupported']);
 let denied=false;try{deriveScalarDivisionCandidates(make(),unit,'b'.repeat(64));}catch{denied=true;}if(!denied)throw Error('digest mismatch accepted');
 divisionCases++;
 console.log(JSON.stringify({divisionCandidateCases:divisionCases}));
+
+// Independent concrete oracle, using i64 boundary values. ModelSafe must
+// imply that every sampled concrete execution on that exact edge is safe.
+const limits=[-(1n<<63n),-(1n<<63n)+1n,-2n,-1n,0n,1n,2n,(1n<<63n)-2n,(1n<<63n)-1n];
+const ops=['LessThanI64','LessThanOrEqualI64','GreaterThanI64','GreaterThanOrEqualI64','EqualI64','NotEqualI64'];
+function concreteCmp(op,a,b){
+ switch(op){
+  case 'LessThanI64':return a<b;
+  case 'LessThanOrEqualI64':return a<=b;
+  case 'GreaterThanI64':return a>b;
+  case 'GreaterThanOrEqualI64':return a>=b;
+  case 'EqualI64':return a===b;
+  case 'NotEqualI64':return a!==b;
+ }
+ throw Error('unknown concrete opcode');
+}
+let concreteCases=0,modelSafeSamples=0;
+for(const op of ops)for(const swap of [false,true])for(const k of limits){
+ const r=deriveScalarDivisionCandidates(make(op,swap,k),unit,hash);
+ for(const a of limits)for(const divisor of limits){
+  const edge=concreteCmp(op,swap?k:divisor,swap?divisor:k)?0:1;
+  const v=r.candidates[edge].model_result;
+  if(v==='contradictory_path')throw Error('reachable sample rejected');
+  if(v==='model_safe'){
+   modelSafeSamples++;
+   if(divisor===0n||(a===limits[0]&&divisor===-1n))throw Error('unsound division candidate');
+  }
+  concreteCases++;
+ }
+}
+if(modelSafeSamples===0)throw Error('vacuous concrete oracle');
+console.log(JSON.stringify({concreteCases,modelSafeSamples}));
