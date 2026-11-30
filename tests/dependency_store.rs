@@ -203,18 +203,6 @@ fn combined_publication_pins_reader_and_rejects_stale_writer() {
     let original_max: i64 = writer.conn.query_row("PRAGMA max_page_count", [], |r| r.get(0)).unwrap();
     let limit: i64 = writer.conn.query_row(&format!("PRAGMA max_page_count={pages}"), [], |r| r.get(0)).unwrap();
     assert_eq!(limit, pages);
-    let failure = apply_combined(&mut writer, &change).expect_err("capacity-limited refresh must fail");
-    assert!(failure.to_string().contains("database or disk is full"), "unexpected failure: {failure}");
-    assert_eq!(writer.generation().unwrap(), 1);
-    assert_eq!(capture_fact_digest(&writer).unwrap(), before);
-    assert_eq!(current(&writer).unwrap().unwrap(), old_snapshot);
-    let count: i64 = writer.conn.query_row("SELECT COUNT(*) FROM capacity_probe", [], |r| r.get(0)).unwrap();
-    assert_eq!(count, 0);
-    let integrity: String = writer.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
-    assert_eq!(integrity, "ok");
-    writer.conn.query_row(&format!("PRAGMA max_page_count={original_max}"), [], |r| r.get::<_, i64>(0)).unwrap();
-    writer.conn.execute_batch("DROP TRIGGER fail_capacity; DROP TABLE capacity_probe;").unwrap();
-
     // read_snapshot must pin both the facts generation and manifest generation.
     // Read SQL directly here: current() itself opens a read transaction.
     reader.read_snapshot(|s| {
@@ -226,8 +214,29 @@ fn combined_publication_pins_reader_and_rejects_stale_writer() {
             (db.generation().unwrap(), manifest_generation, digest)
         };
         assert_eq!(pinned(s), (1, 1, before.clone()));
+        let failure = apply_combined(&mut writer, &change).expect_err("capacity-limited refresh must fail");
+        assert!(failure.to_string().contains("database or disk is full"), "unexpected failure: {failure}");
+        assert_eq!(writer.generation().unwrap(), 1);
+        assert_eq!(capture_fact_digest(&writer).unwrap(), before);
+        assert_eq!(current(&writer).unwrap().unwrap(), old_snapshot);
+        let count: i64 = writer.conn.query_row("SELECT COUNT(*) FROM capacity_probe", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0);
+        let integrity: String = writer.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        assert!(writer.conn.is_autocommit(), "failed refresh leaked writer transaction");
+        assert_eq!(pinned(s), (1, 1, before.clone()));
+        // A distinct connection can acquire the writer lock after rollback.
+        stale_writer.conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").unwrap();
+        assert!(stale_writer.conn.is_autocommit());
+        assert_eq!(current(&stale_writer).unwrap().unwrap(), old_snapshot);
+        assert_eq!(capture_fact_digest(&stale_writer).unwrap(), before);
+        let restored: i64 = writer.conn.query_row(&format!("PRAGMA max_page_count={original_max}"), [], |r| r.get(0)).unwrap();
+        assert_eq!(restored, original_max);
+        writer.conn.execute_batch("DROP TRIGGER fail_capacity; DROP TABLE capacity_probe;").unwrap();
         assert_eq!(apply_combined(&mut writer, &change).unwrap().manifest.generation, 2);
+        assert!(writer.conn.is_autocommit());
         assert!(apply_combined(&mut stale_writer, &change).is_err());
+        assert!(stale_writer.conn.is_autocommit());
         assert_eq!(pinned(s), (1, 1, before.clone()));
         Ok(())
     }).unwrap();
