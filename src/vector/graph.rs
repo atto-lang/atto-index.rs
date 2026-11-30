@@ -305,7 +305,7 @@ impl VectorStore {
     }
 }
 
-fn walk_tx(tx:&Transaction<'_>,s:&Scope<'_>,p:&Profile<'_>,anchor:&Identity,depth:usize,limit:usize,include_suggested:bool)->Result<Vec<Visit>> {
+pub(super) fn walk_tx(tx:&Transaction<'_>,s:&Scope<'_>,p:&Profile<'_>,anchor:&Identity,depth:usize,limit:usize,include_suggested:bool)->Result<Vec<Visit>> {
         let (nodes,edges)=parse(&load(tx,s,p)?,s)?;
         check_inventory(tx,s,p,&nodes)?;
         if !nodes.iter().any(|n| &n.identity==anchor) { return Err("missing graph anchor".into()); }

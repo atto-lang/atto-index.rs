@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
 pub mod graph;
+pub mod lexical;
 
 const MAX_DIM: usize = 4096;
 const MAX_ROWS: usize = 10_000;
@@ -163,6 +164,14 @@ impl VectorStore {
             .map_err(err)?;
         db.execute_batch(SCHEMA).map_err(err)?;
         db.execute_batch(graph::SCHEMA).map_err(err)?;
+        Ok(Self { db })
+    }
+
+    /// Read-only query connection: never create a database or run migrations.
+    pub fn open_readonly(path: &Path) -> Result<Self> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        db.busy_timeout(std::time::Duration::from_millis(250)).map_err(err)?;
+        db.execute_batch("PRAGMA query_only=ON;").map_err(err)?;
         Ok(Self { db })
     }
 

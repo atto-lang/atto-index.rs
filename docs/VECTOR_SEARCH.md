@@ -191,3 +191,15 @@ passed 512 two-action publication transitions, including rollback and
 conflicting replay. These are not executions of the production Rust code.
 The production integration test also covers two-channel ranking; native Rust
 execution remains pending.
+
+## Scoped lexical and hybrid retrieval
+
+The lexical reference lane uses FTS5 over entity keys in a bounded ephemeral
+in-memory database, rebuilt from one pinned vector inventory. It stores no source
+text and does not mix BM25 statistics across repositories or commits. Literal
+alphanumeric tokens are quoted and OR-combined; no raw MATCH expressions are
+accepted. This is identifier/path retrieval, not full source-text search.
+`hybrid_search` fuses vector and lexical ranks, plus an optional explicit graph
+anchor, under one SQLite read transaction. `open_readonly` never creates or
+migrates the persistent database. Learned embedding models, source-text indexing,
+indexed adjacency and performance qualification remain open.
