@@ -230,7 +230,16 @@ fn unbound_candidate_rejects_equal_but_contradictory_profiles() {
     };
     assert_eq!(atto_index::parity::compare(&left, &right).unwrap()["parity_candidate"], true);
     for mode in 0..5 {
-        let report = atto_index::parity::compare(&change(&left, mode), &change(&right, mode)).unwrap();
+        // A one-sided contradictory profile must fail regardless of which
+        // producer supplies it. Some mutations also change the projection.
+        let changed_left = change(&left, mode);
+        let changed_right = change(&right, mode);
+        for (a, b) in [(&changed_left, &right), (&left, &changed_right)] {
+            let one_sided = atto_index::parity::compare(a, b).unwrap();
+            assert_eq!(one_sided["parity_candidate"], false, "one-sided mode {mode}");
+            assert_eq!(one_sided["parity_certified"], false);
+        }
+        let report = atto_index::parity::compare(&changed_left, &changed_right).unwrap();
         assert_eq!(report["equal"], true, "mode {mode}");
         assert_eq!(report["parity_candidate"], false, "mode {mode}");
         assert_eq!(report["parity_certified"], false);
