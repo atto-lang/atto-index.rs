@@ -144,6 +144,16 @@ fn run_mode(a:&[String],template:&'static str)->Result<Value>{
             let hits=store.related(&s,&p,&a[5],&a[6],k)?;
             Ok(json!({"scope":scope_json(&s,&p),"suggested":true,"hits":hits.into_iter().map(|h|json!({"kind":h.kind,"key":h.key,"input_sha256":h.input_sha256,"cosine":h.cosine})).collect::<Vec<_>>()}))
         }
+        "edges" if a.len()==6=>{
+            let s=scope(&a[2],&a[3])?;let p=profile(&a[4],template)?;let k=number(&a[5],100,false)?;
+            let store=VectorStore::open_readonly(Path::new(&a[1]))?;
+            let edges=store.graph_edges(&s,&p,false)?;
+            let total=edges.len();
+            Ok(json!({"scope":scope_json(&s,&p),"total":total,"truncated":total>k,"suggested_edges":false,
+                "evidence_authenticated":false,"edges":edges.into_iter().take(k).map(|e|json!({
+                    "from":{"kind":e.from.kind,"key":e.from.key},"to":{"kind":e.to.kind,"key":e.to.key},
+                    "relation":e.relation.name(),"evidence_sha256":e.evidence_sha256})).collect::<Vec<_>>()}))
+        }
         "graph" if a.len()==9=>{
             let s=scope(&a[2],&a[3])?;let p=profile(&a[4],template)?;
             let depth=number(&a[7],8,true)?;let limit=number(&a[8],100,false)?;

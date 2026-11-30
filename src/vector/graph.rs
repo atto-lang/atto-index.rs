@@ -47,7 +47,7 @@ pub enum Relation {
 }
 
 impl Relation {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Defines=>"defines", Self::Implements=>"implements", Self::Changes=>"changes",
             Self::Tests=>"tests", Self::Proves=>"proves", Self::Specifies=>"specifies",

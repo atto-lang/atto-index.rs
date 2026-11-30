@@ -27,6 +27,7 @@ jobs:
           python3 formal/vector_rank_model.py
           python3 -O formal/vector_rank_model.py
           node formal/vector_graph_model.mjs
+          node formal/vector_fact_admission.mjs
           python3 formal/vector_lexical_model.py
           python3 -O formal/vector_lexical_model.py
       - run: cargo test --release --locked

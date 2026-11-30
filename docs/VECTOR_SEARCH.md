@@ -256,3 +256,13 @@ are local operator-supplied files and compiler metadata is not authenticated.
 The command reports per-unit source and facts digests, producer identity and
 omitted call counts. It publishes all selected files, symbols, commit and edges
 atomically; it does not claim whole-repository coverage. No remote service.
+
+`atto-index vector facts edges DB REPO_ID COMMIT DIM K` returns up to K
+nonsuggested edges with relation and fact-stream digest, with explicit total and
+truncation. The same exact scope/profile cannot be republished with different
+fact-stream evidence even if topology matches; separate producer publications
+and authenticated receipt storage are future work. Independent JS projection
+of five checked-in Rust/Java pairs matched 16 declarations, 11 unique local
+call edges and two omitted call records per backend. The abstract finite JS
+model tested 480 combinations, 1 admitted and 23 witnesses for a weaker
+call rule; these are reference checks, not native compiler or Rust execution.
