@@ -4,6 +4,7 @@ Synthetic tables; not execution of AttoIndex's Rust Store.
 import sqlite3
 import tempfile
 from pathlib import Path
+from contextlib import closing
 
 
 def need(ok, why):
@@ -30,6 +31,7 @@ def exercise(path, mode, failure_stage, extra_pages):
                          'CREATE TABLE manifest(generation INTEGER, digest BLOB); INSERT INTO manifest VALUES(1,x\'01\');')
         before = snapshot(db)
         pages = db.execute('PRAGMA page_count').fetchone()[0]
+        original_max = db.execute('PRAGMA max_page_count').fetchone()[0]
         need(db.execute(f'PRAGMA max_page_count={pages + extra_pages}').fetchone()[0] == pages + extra_pages, 'capacity limit')
         if mode == 'WAL':
             reader = sqlite3.connect(path, isolation_level=None, timeout=0)
@@ -56,6 +58,26 @@ def exercise(path, mode, failure_stage, extra_pages):
         else:
             need(failure_stage is None, 'capacity failure not triggered')
             need(snapshot(db) == (((2,),), ((1, b'\x02'),), ((2,b'\x02'),)), 'success control')
+        # Failed publication must release its write transaction. A second
+        # connection must observe the unchanged snapshot and acquire the lock.
+        need(not db.in_transaction, 'publication left transaction open')
+        if failure_stage is not None:
+            with closing(sqlite3.connect(path, isolation_level=None, timeout=0)) as competitor:
+                competitor.execute('BEGIN IMMEDIATE')
+                need(snapshot(competitor) == before, 'competitor observed partial publication')
+                competitor.rollback()
+            # Restore capacity and retry on the original writer while the WAL
+            # reader (if present) still holds the original snapshot.
+            need(db.execute(f'PRAGMA max_page_count={original_max}').fetchone()[0] == original_max,
+                 'capacity restore')
+            db.execute('BEGIN IMMEDIATE')
+            need(snapshot(db) == before, 'retry base mismatch')
+            db.execute('UPDATE meta SET generation=2')
+            db.execute("UPDATE facts SET payload=x'02' WHERE id=1")
+            db.execute("UPDATE manifest SET generation=2, digest=x'02'")
+            db.execute('COMMIT')
+            need(not db.in_transaction, 'retry left transaction open')
+            need(snapshot(db) == (((2,),), ((1, b'\x02'),), ((2,b'\x02'),)), 'retry did not publish exact state')
         expected = snapshot(db)
         if reader is not None:
             need(snapshot(reader) == before, 'reader snapshot changed')
@@ -66,7 +88,7 @@ def exercise(path, mode, failure_stage, extra_pages):
         need(db.execute('PRAGMA integrity_check').fetchone() == ('ok',), 'integrity')
         db.close()
         db = None
-        with sqlite3.connect(path) as reopened:
+        with closing(sqlite3.connect(path)) as reopened:
             need(snapshot(reopened) == expected, 'reopen mismatch')
         return failure_stage is not None
     finally:
@@ -85,7 +107,7 @@ def main():
                     failures += exercise(Path(temp) / f'{cases}.db', mode, stage, extra)
                     cases += 1
     need((cases, failures) == (36, 24), 'incomplete cases')
-    print(f'SQLITE_CAPACITY cases={cases} full_rollbacks={failures} success_controls={cases-failures} sqlite={sqlite3.sqlite_version}')
+    print(f'SQLITE_CAPACITY cases={cases} full_rollbacks={failures} success_controls={cases-failures} recovered_retries={failures} competitor_lock_checks={failures} sqlite={sqlite3.sqlite_version}')
 
 
 if __name__ == '__main__':
