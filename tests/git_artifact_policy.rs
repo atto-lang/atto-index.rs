@@ -41,6 +41,12 @@ fn generated_index_is_ignored_without_hiding_inputs() {
         ".atto/index/static.sqlite",
         ".atto/index/static.sqlite-wal",
         ".atto/index/static.sqlite-shm",
+        ".atto/index/runtime.sqlite",
+        ".atto/index/runtime.sqlite-wal",
+        ".atto/index/runtime.sqlite-shm",
+        ".atto/index/proofs.sqlite",
+        ".atto/index/proofs.sqlite-wal",
+        ".atto/index/proofs.sqlite-shm",
         ".atto/index/facts/a.jsonl",
         ".atto/index/cache/x",
         ".atto/index/manifest.json",
@@ -55,6 +61,12 @@ fn generated_index_is_ignored_without_hiding_inputs() {
         ".atto/config.toml",
         "nested/.atto/index/static.sqlite",
         "src/index.sqlite",
+        ".atto/index-config.toml",
+        ".atto/indexed/manifest.json",
+        "nested/target/fixture.txt",
+        "targeted/fixture.txt",
+        "tests/fixtures/example.sqlite-wal",
+        "tests/fixtures/example.sqlite-shm",
     ];
     for (paths, expected) in [(&ignored[..], 0), (&visible[..], 1)] {
         for path in paths {
