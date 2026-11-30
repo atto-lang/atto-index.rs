@@ -5,7 +5,10 @@ import {verifySsaEvidence} from './ssa-evidence-v1.mjs';
 const need=(ok,msg)=>{if(!ok)throw Error(msg)};
 const binary=new Map([
   ['CheckedAdd','checked_add'],['CheckedSubtract','checked_sub'],['CheckedMultiply','checked_mul'],
-  ['EqualI64','eq'],['EqualBool','eq'],['LessThanI64','lt']
+  ['CheckedDivide','checked_div'],
+  ['EqualI64','eq'],['EqualBool','eq'],['NotEqualI64','ne'],['NotEqualBool','ne'],
+  ['LessThanI64','lt'],['LessThanOrEqualI64','le'],['GreaterThanI64','gt'],
+  ['GreaterThanOrEqualI64','ge'],['XorBool','xor_bool']
 ]);
 // Caller supplies independently computed exact source identity. This API
 // consumes an already parsed JSON document; it does not authenticate raw
