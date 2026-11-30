@@ -3,7 +3,7 @@ import itertools
 import hashlib
 
 def pair_inventory(producers, declarations, receipts):
-    if len(producers) not in (3, 4, 5, 6, 7) or len(set(producers)) != len(producers):
+    if len(producers) not in (3, 4, 5, 6, 7, 8) or len(set(producers)) != len(producers):
         raise ValueError("invalid producer inventory")
     if set(declarations) != set(producers):
         raise ValueError("incomplete declaration inventory")
@@ -130,6 +130,28 @@ def selftest():
             for missing in producers:
                 with self.assertRaises(ValueError):
                     pair_inventory(producers,{k:v for k,v in declarations.items() if k!=missing},pairs)
+        def test_eight_producer_synthetic_inventory(self):
+            # Structural readiness only: no Wasm producer invocation or parity claim.
+            producers = ("rs", "java", "llvm", "js", "net", "cranelift", "forge", "wasm")
+            declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()} for p in producers}
+            pairs = [(a, b, (a + ":" + b).encode()) for a, b in itertools.combinations(producers, 2)]
+            full = pair_inventory(producers, declarations, pairs)
+            self.assertEqual(len(full), 28)
+            self.assertEqual(pair_inventory(producers, declarations, list(reversed(pairs))), full)
+            for i, (a, b, raw) in enumerate(pairs):
+                without = pairs[:i] + pairs[i+1:]
+                for bad in (without, pairs + [pairs[i]], without + [(b, a, raw)],
+                            without + [(a, b, b"")]):
+                    with self.assertRaises(ValueError):
+                        pair_inventory(producers, declarations, bad)
+                changed = pairs[:]
+                changed[i] = (a, b, raw + b":changed")
+                changed_rows = pair_inventory(producers, declarations, changed)
+                self.assertEqual([j for j in range(28) if changed_rows[j] != full[j]], [i])
+                self.assertEqual(changed_rows[i]["report_sha256"], hashlib.sha256(changed[i][2]).hexdigest())
+            for missing in producers:
+                with self.assertRaises(ValueError):
+                    pair_inventory(producers, {k: v for k, v in declarations.items() if k != missing}, pairs)
     result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Cases))
     if not result.wasSuccessful(): raise SystemExit(1)
 
