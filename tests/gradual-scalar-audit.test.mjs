@@ -45,3 +45,27 @@ for(const x of points)for(const y of points)for(const op of ['CheckedAdd','Check
  comparisons++;
 }
 console.log(JSON.stringify({syntheticArithmeticComparisons:comparisons,negativeAndBranchCases:9,guestExecution:'NOT_EXECUTED'}));
+
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join as joinPath} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+const dir=mkdtempSync(joinPath(tmpdir(),'atto-gradual-audit-'));
+try {
+ const source=Buffer.from('synthetic source bytes, NOT compiled');
+ const cfg=fixture();cfg.source_sha256=createHash('sha256').update(source).digest('hex');
+ const srcPath=joinPath(dir,'source.atto'),cfgPath=joinPath(dir,'cfg.json');
+ writeFileSync(srcPath,source);writeFileSync(cfgPath,JSON.stringify(cfg));
+ const cli=fileURLToPath(new URL('../tools/gradual-scalar-audit.mjs',import.meta.url));
+ const invoke=()=>spawnSync(process.execPath,[cli,cfgPath,srcPath,'guarded'],{encoding:'utf8',timeout:5000});
+ const good=invoke();assert.equal(good.status,0,good.stderr);
+ const parsed=JSON.parse(good.stdout);assert.equal(parsed.evidence,'structural_model_only');
+ assert.deepEqual(parsed.analysis.obligations.map(x=>x.result),['model_safe','unknown']);
+ writeFileSync(srcPath,'different bytes');const bad=invoke();assert.equal(bad.status,1);
+ assert.equal(bad.stdout,'');assert.match(bad.stderr,/source digest mismatch/);
+ writeFileSync(cfgPath,Buffer.alloc(1048577));const large=invoke();assert.equal(large.status,1);
+ assert.equal(large.stdout,'');assert.match(large.stderr,/input size/);
+ console.log('3 actual CLI process cases; synthetic source only');
+} finally {rmSync(dir,{recursive:true,force:true});}
