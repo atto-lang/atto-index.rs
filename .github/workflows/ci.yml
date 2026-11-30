@@ -20,6 +20,15 @@ jobs:
           node tests/web_browser.test.js
           node formal/source_bound_model.mjs
           node formal/straightline_scalar_cfg_semantics.mjs
+      - name: Vector reference models
+        run: |
+          python3 formal/vector_provenance_model.py
+          python3 -O formal/vector_provenance_model.py
+          python3 formal/vector_rank_model.py
+          python3 -O formal/vector_rank_model.py
+          node formal/vector_graph_model.mjs
+          python3 formal/vector_lexical_model.py
+          python3 -O formal/vector_lexical_model.py
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
