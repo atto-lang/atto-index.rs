@@ -73,4 +73,47 @@ fn generated_index_is_ignored_without_hiding_inputs() {
     let result = git(&root.0, &["ls-files", "--others", "--exclude-standard"]);
     assert!(result.status.success());
     assert!(result.stdout.is_empty());
+    let commit = git(
+        &root.0,
+        &[
+            "-c",
+            "user.name=Index Policy Test",
+            "-c",
+            "user.email=index-test@example.invalid",
+            "commit",
+            "-qm",
+            "baseline",
+        ],
+    );
+    assert!(commit.status.success(), "{:?}", commit.stderr);
+    let status = || {
+        let output = git(&root.0, &["status", "--porcelain", "--untracked-files=all"]);
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty(), "{:?}", output.stdout);
+    };
+    status();
+
+    // Replace placeholder artifacts with actual live SQLite WAL state.
+    let cache = root.0.join(".atto/index");
+    for name in ["static.sqlite", "static.sqlite-wal", "static.sqlite-shm"] {
+        std::fs::remove_file(cache.join(name)).unwrap();
+    }
+    let connection = rusqlite::Connection::open(cache.join("static.sqlite")).unwrap();
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    connection
+        .execute_batch("CREATE TABLE facts(id INTEGER PRIMARY KEY); INSERT INTO facts VALUES(1);")
+        .unwrap();
+    for name in ["static.sqlite", "static.sqlite-wal", "static.sqlite-shm"] {
+        assert!(cache.join(name).is_file(), "{name}");
+    }
+    status();
+    let integrity: String = connection
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+    drop(connection);
+    status();
 }
