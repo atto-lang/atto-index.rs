@@ -112,8 +112,10 @@ pub fn parse(text: &str) -> Result<Unit> {
                 ));
             }
         }
-        if v.get("line").and_then(Value::as_i64).is_none() {
-            return Err(format!("facts line {n}: missing integer field 'line'"));
+        // Zero is reserved for position-free producers; negative source
+        // coordinates cannot identify a source location.
+        if !v.get("line").and_then(Value::as_i64).is_some_and(|line| line >= 0) {
+            return Err(format!("facts line {n}: missing or negative integer field 'line'"));
         }
         if kind == "site" {
             if let Some(id) = v.get("id") {
