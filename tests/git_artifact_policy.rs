@@ -126,6 +126,48 @@ fn generated_index_is_ignored_without_hiding_inputs() {
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .unwrap();
     assert_eq!(integrity, "ok");
+    // A linked worktree has its own local cache, even at the same commit.
+    let linked = Temp(root.0.with_extension("linked"));
+    let output = git(
+        &root.0,
+        &["worktree", "add", "--detach", linked.0.to_str().unwrap(), "HEAD"],
+    );
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let other_cache = linked.0.join(".atto/index");
+    std::fs::create_dir_all(&other_cache).unwrap();
+    let other = rusqlite::Connection::open(other_cache.join("static.sqlite")).unwrap();
+    let other_mode: String = other
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(other_mode, "wal");
+    other
+        .execute_batch("CREATE TABLE facts(id INTEGER PRIMARY KEY); INSERT INTO facts VALUES(2);")
+        .unwrap();
+    for (db, expected) in [(&connection, 1_i64), (&other, 2_i64)] {
+        let id: i64 = db
+            .query_row("SELECT id FROM facts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(id, expected);
+        let check: String = db
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(check, "ok");
+    }
+    let linked_status = || {
+        let output = git(&linked.0, &["status", "--porcelain", "--untracked-files=all"]);
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty(), "{:?}", output.stdout);
+    };
+    status();
+    linked_status();
+    drop(other);
     drop(connection);
+    status();
+    linked_status();
+    let output = git(
+        &root.0,
+        &["worktree", "remove", "--force", linked.0.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "{:?}", output.stderr);
     status();
 }
