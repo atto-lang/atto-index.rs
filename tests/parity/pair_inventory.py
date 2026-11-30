@@ -3,7 +3,12 @@ import itertools
 import hashlib
 
 def pair_inventory(producers, declarations, receipts):
-    if len(producers) not in (3, 4, 5, 6, 7, 8) or len(set(producers)) != len(producers):
+    # Labels identify producers, not targets or authenticated artifacts.
+    if (not isinstance(producers, (tuple, list)) or
+            len(producers) not in (3, 4, 5, 6, 7, 8) or
+            any(type(p) is not str or not p or
+                any(c.isspace() or not c.isprintable() for c in p) for p in producers) or
+            len(set(producers)) != len(producers)):
         raise ValueError("invalid producer inventory")
     if set(declarations) != set(producers):
         raise ValueError("incomplete declaration inventory")
@@ -131,7 +136,8 @@ def selftest():
                 with self.assertRaises(ValueError):
                     pair_inventory(producers,{k:v for k,v in declarations.items() if k!=missing},pairs)
         def test_eight_producer_synthetic_inventory(self):
-            # Structural readiness only: no Wasm producer invocation or parity claim.
+            # Hypothetical eighth label only; current Wasm target delegates compilation.
+            # No independent producer invocation or parity claim.
             producers = ("rs", "java", "llvm", "js", "net", "cranelift", "forge", "wasm")
             declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()} for p in producers}
             pairs = [(a, b, (a + ":" + b).encode()) for a, b in itertools.combinations(producers, 2)]
@@ -152,6 +158,18 @@ def selftest():
             for missing in producers:
                 with self.assertRaises(ValueError):
                     pair_inventory(producers, {k: v for k, v in declarations.items() if k != missing}, pairs)
+        def test_malformed_producer_labels_fail_closed(self):
+            producers = ("rs", "java", "llvm")
+            digest = "a" * 64
+            for bad in ("", " ", "rs ", "r\\ns", "r\\x00s", "r\\u200bs", None, 1, True, []):
+                with self.assertRaises(ValueError):
+                    pair_inventory(("rs", "java", bad), {}, [])
+            for bad in (None, "abc", {"rs", "java", "llvm"}, ("rs", "java", "rs")):
+                with self.assertRaises(ValueError):
+                    pair_inventory(bad, {}, [])
+            declarations = {p: {"fact_sha256": digest} for p in producers}
+            pairs = [(a, b, b"report") for a, b in itertools.combinations(producers, 2)]
+            self.assertEqual(len(pair_inventory(producers, declarations, pairs)), 3)
     result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Cases))
     if not result.wasSuccessful(): raise SystemExit(1)
 
