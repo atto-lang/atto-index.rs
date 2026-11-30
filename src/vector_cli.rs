@@ -6,7 +6,7 @@ use sha2::{Digest,Sha256};
 use std::{collections::BTreeSet,io::Read,path::Path};
 
 const TEMPLATE:&str="raw-git-file-commit-v1";
-const USAGE:&str="usage: atto-index vector embed DB REPO_ID REPO_DIR COMMIT DIM PATH... | search DB REPO_ID COMMIT DIM QUERY K | related DB REPO_ID COMMIT DIM KIND KEY K | graph DB REPO_ID COMMIT DIM KIND KEY DEPTH LIMIT";
+const USAGE:&str="usage: atto-index vector embed DB REPO_ID REPO_DIR COMMIT DIM PATH... | search DB REPO_ID COMMIT DIM QUERY K | related DB REPO_ID COMMIT DIM KIND KEY K | graph DB REPO_ID COMMIT DIM KIND KEY DEPTH LIMIT | edges DB REPO_ID COMMIT DIM K; use vector facts for the compiler-facts profile";
 fn number(value:&str,max:usize,zero:bool)->Result<usize>{
     if value.is_empty() || !value.bytes().all(|b|b.is_ascii_digit()) {
         return Err("expected decimal integer".into());

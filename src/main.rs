@@ -14,10 +14,11 @@ atto-index: incremental, compiler-native semantic index for AttoLang
 USAGE
   atto-index vector embed DB REPO_ID REPO_DIR COMMIT DIM PATH...
   atto-index vector facts embed DB REPO_ID REPO_DIR COMMIT DIM PATH FACTS.jsonl [PATH FACTS.jsonl ...]
-  Prefix search, related and graph with vector facts to query this profile.
+  Prefix search, related, graph and edges with vector facts to query this profile.
   atto-index vector search DB REPO_ID COMMIT DIM QUERY K
   atto-index vector related DB REPO_ID COMMIT DIM KIND KEY K
   atto-index vector graph DB REPO_ID COMMIT DIM KIND KEY DEPTH LIMIT
+  atto-index vector edges DB REPO_ID COMMIT DIM K
   atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl

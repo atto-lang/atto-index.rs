@@ -48,11 +48,68 @@ fn only_exact_local_nonrecursive_calls_admitted(){
     for (target,kind,certainty,expected) in cases{
         let raw=format!("{prefix}{}\n",call(target,kind,certainty));
         let p=project(&file,&raw).unwrap();
-        assert_eq!(p.edges.iter().filter(|e|e.relation==Relation::Calls).count(),usize::from(expected));
-        assert_eq!(p.omitted_calls,usize::from(!expected));
+        assert_eq!(p.edges.iter().filter(|e|e.relation==Relation::Calls).count(),expected as usize);
+        assert_eq!(p.omitted_calls,(!expected) as usize);
     }
     let raw=format!("{prefix}{}\n{}\n",call("b/0","call","EXACT"),call("b/0","call","EXACT"));
     assert_eq!(project(&file,&raw).unwrap().edges.iter().filter(|e|e.relation==Relation::Calls).count(),1);
     let raw=format!("{prefix}{}\n",call("b/0","invalid","EXACT"));
     assert!(project(&file,&raw).is_err());
+}
+
+#[test]
+fn facts_cli_is_pinned_and_separate_from_raw_profile(){
+    use serde_json::{json,Value};
+    use std::{path::{Path,PathBuf},process::Command};
+    struct Scratch(PathBuf);
+    impl Drop for Scratch{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    fn git(p:&Path,args:&[&str])->String{
+        let o=Command::new("git").arg("-C").arg(p).args(args).output().unwrap();
+        assert!(o.status.success(),"{args:?}: {}",String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap().trim().into()
+    }
+    fn cli(args:&[&str])->std::process::Output{
+        Command::new(env!("CARGO_BIN_EXE_atto-index")).args(args).output().unwrap()
+    }
+    fn successful(args:&[&str])->Value{
+        let o=cli(args);assert!(o.status.success(),"{}",String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice(&o.stdout).unwrap()
+    }
+    let root=Scratch(std::env::temp_dir().join(format!("atto-fact-graph-{}-{}",std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
+    std::fs::create_dir(&root.0).unwrap();
+    let repo=root.0.join("repo");std::fs::create_dir(&repo).unwrap();
+    git(&repo,&["init","-q"]);git(&repo,&["config","user.name","Test"]);git(&repo,&["config","user.email","test@example.invalid"]);git(&repo,&["config","commit.gpgsign","false"]);
+    let source=b"fnc a(): int { return b(); }\nfnc b(): int { return 42; }\n";
+    std::fs::write(repo.join("test.atto"),source).unwrap();
+    git(&repo,&["add","--all"]);git(&repo,&["commit","-qm","synthetic calls"]);
+    let head=git(&repo,&["rev-parse","HEAD"]);
+    let header=json!({"kind":"unit","schema":"atto-index-facts-v1","unit":"test.atto","source_sha256":digest(source),
+        "compiler":"synthetic","compiler_version":"1","outcome":"accepted","diagnostic":null});
+    let fun=|name:&str|json!({"kind":"function","id":format!("{name}/0"),"qname":name,"arity":0,
+        "owner":"top","ret":"int","suspends":false,"line":1});
+    let call=json!({"kind":"call","fn":"a/0","callee":"b/0","call_kind":"call","certainty":"EXACT","line":1});
+    let raw=format!("{header}\n{}\n{}\n{call}\n",fun("a"),fun("b"));
+    let facts=root.0.join("test.jsonl");let db=root.0.join("vectors.sqlite");
+    let path=db.to_str().unwrap();let repo_path=repo.to_str().unwrap();let facts_path=facts.to_str().unwrap();
+    let args=["vector","facts","embed",path,"repo",repo_path,&head,"32","test.atto",facts_path];
+    let bad=raw.replace(&digest(source),&"0".repeat(64));
+    std::fs::write(&facts,bad).unwrap();
+    assert!(!cli(&args).status.success());assert!(!db.exists());
+    std::fs::write(&facts,&raw).unwrap();
+    let receipt=successful(&args);
+    assert_eq!(receipt["entities"],4);assert_eq!(receipt["graph_edges"],3);
+    assert_eq!(receipt["producer_authenticated"],false);
+    let edges=successful(&["vector","facts","edges",path,"repo",&head,"32","10"]);
+    assert_eq!(edges["total"],3);assert_eq!(edges["truncated"],false);
+    assert!(edges["edges"].as_array().unwrap().iter().all(|e|e["evidence_sha256"]==digest(raw.as_bytes())));
+    let walk=successful(&["vector","facts","graph",path,"repo",&head,"32","file","test.atto","2","10"]);
+    assert_eq!(walk["hits"].as_array().unwrap().len(),2);
+    assert!(!cli(&["vector","search",path,"repo",&head,"32","a","10"]).status.success());
+    assert_eq!(successful(&args)["reused"],4);
+    // Different producer evidence must not overwrite the immutable graph.
+    std::fs::write(&facts,raw.replace("synthetic","alternate")).unwrap();
+    assert!(!cli(&args).status.success());
+    let after=successful(&["vector","facts","edges",path,"repo",&head,"32","10"]);
+    assert_eq!(after,edges);
 }

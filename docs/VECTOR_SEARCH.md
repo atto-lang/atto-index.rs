@@ -266,3 +266,8 @@ of five checked-in Rust/Java pairs matched 16 declarations, 11 unique local
 call edges and two omitted call records per backend. The abstract finite JS
 model tested 480 combinations, 1 admitted and 23 witnesses for a weaker
 call rule; these are reference checks, not native compiler or Rust execution.
+
+An additional native CLI regression covers prepublication rejection of wrong
+source digests, separate raw/facts profiles, pinned edge evidence, idempotent
+replay and rejection of divergent producer evidence. It is committed but has
+not run in the current runner-blocked environment.
