@@ -161,7 +161,7 @@ def selftest():
         def test_malformed_producer_labels_fail_closed(self):
             producers = ("rs", "java", "llvm")
             digest = "a" * 64
-            for bad in ("", " ", "rs ", "r\\ns", "r\\x00s", "r\\u200bs", None, 1, True, []):
+            for bad in ("", " ", "rs ", "r\ns", "r\x00s", "r\u200bs", None, 1, True, []):
                 with self.assertRaises(ValueError):
                     pair_inventory(("rs", "java", bad), {}, [])
             for bad in (None, "abc", {"rs", "java", "llvm"}, ("rs", "java", "rs")):
