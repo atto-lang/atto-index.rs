@@ -75,3 +75,37 @@ function auditVerifiedScalarCfg(doc, selected, verify) {
  return {coverage:"scalar_arithmetic_model_only",obligations:rows};
 }
 export function auditScalarCfg(doc, selected) { return auditVerifiedScalarCfg(doc, selected, verifyScalarCfg); }
+
+/** Compare two models on the same immutable CFG, never certify either.
+ * Identity digests are computed by the caller over the supplied physical bytes.
+ */
+export function compareRustAudit(doc, selected, report, identities) {
+ const need=(p,m)=>{if(!p)throw Error(m)};
+ const fields=(o,keys)=>o&&typeof o==="object"&&!Array.isArray(o)&&
+   Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
+ const hex=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
+ need(doc?.producer==="atto-source.rs","Rust CFG producer required");
+ need(fields(identities,["source","cfg","guest"])&&Object.values(identities).every(hex),"digest identities");
+ need(fields(report,["schema","producer","unit","source_sha256","cfg_sha256","guest_sha256","callable","policy","evidence","analysis"]),"report fields");
+ need(report.schema==="atto-gradual-scalar-audit-v1"&&report.producer===doc.producer&&
+   report.unit===doc.unit&&report.callable===selected&&report.policy==="audit_only"&&
+   report.evidence==="model_only","report scope/policy");
+ need(report.source_sha256===identities.source&&doc.source_sha256===identities.source&&
+   report.cfg_sha256===identities.cfg&&report.guest_sha256===identities.guest,"report identity mismatch");
+ const expected=auditScalarCfg(doc,selected), got=report.analysis;
+ const unsupported=expected.coverage==="unsupported";
+ need(fields(got,unsupported?["coverage","reason","obligations"]:["coverage","obligations"]),"analysis fields");
+ need(got.coverage===expected.coverage&&(!unsupported||got.reason===expected.reason),"coverage disagreement");
+ need(Array.isArray(got.obligations)&&got.obligations.length===expected.obligations.length,"obligation inventory mismatch");
+ const keys=["block","value","op","left","right","result","disposition"];
+ const byId=new Map(expected.obligations.map(row=>[row.value,row]));
+ for(const row of got.obligations){
+   need(fields(row,keys),"obligation fields");
+   const model=byId.get(row.value);
+   need(model&&keys.every(k=>row[k]===model[k]),"obligation disagreement");
+   byId.delete(row.value);
+ }
+ need(byId.size===0,"missing obligation");
+ return {status:"MODEL_AGREEMENT_ONLY",coverage:expected.coverage,obligations:expected.obligations.length,
+   guest_execution:"NOT_ESTABLISHED_BY_COMPARISON",check_elision:false};
+}
