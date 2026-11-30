@@ -173,3 +173,9 @@ Graph edges can be retrieved with their evidence class and digest, or walked
 with explicit suggested-edge opt-in. The Rust integration test covers atomic
 admission, replay, cycle protection, scope isolation and budget overflow;
 execution remains pending.
+
+`hybrid_graph_search` integrates exact cosine candidates and explicitly anchored
+graph BFS via the existing integer rank fusion primitive. Both channels use the
+same SQLite read transaction and exclude the anchor. Graph traversal is bounded
+and suggested edges remain opt-in; overflow fails rather than returning a silent
+partial ranking. FTS5 and automatic query-to-anchor selection remain open.

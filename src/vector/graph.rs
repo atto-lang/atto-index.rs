@@ -281,8 +281,33 @@ impl VectorStore {
             return Err("invalid graph walk budget".into());
         }
         let tx=self.db.unchecked_transaction().map_err(err)?;
-        let (nodes,edges)=parse(&load(&tx,s,p)?,s)?;
-        check_inventory(&tx,s,p,&nodes)?;
+        let visits=walk_tx(&tx,s,p,anchor,depth,limit,include_suggested)?;
+        tx.commit().map_err(err)?;
+        Ok(visits)
+    }
+
+    /// Two-channel retrieval combining exact vector search and graph traversal
+    /// from an explicit anchor under one read transaction. No implicit inference
+    /// of an anchor, lexical channel or cross-repository expansion.
+    pub fn hybrid_graph_search(&self,s:&Scope<'_>,p:&Profile<'_>,query:&[f32],anchor:&Identity,depth:usize,k:usize,include_suggested:bool)->Result<Vec<crate::vector_retrieval::Ranked>> {
+        validate(s,p)?;
+        if !id_ok(anchor) || depth>MAX_DEPTH || !(1..=MAX_VISITS).contains(&k) {
+            return Err("invalid hybrid search budget".into());
+        }
+        let tx=self.db.unchecked_transaction().map_err(err)?;
+        let vector=Self::search_tx(&tx,s,p,query,MAX_VISITS,Some((&anchor.kind,&anchor.key)))?;
+        let graph=walk_tx(&tx,s,p,anchor,depth,MAX_VISITS,include_suggested)?;
+        let v:Vec<_>=vector.into_iter().map(|h|Identity{kind:h.kind,key:h.key}).collect();
+        let g:Vec<_>=graph.into_iter().map(|h|h.identity).collect();
+        let ranked=crate::vector_retrieval::fuse(&[&v,&g],k)?;
+        tx.commit().map_err(err)?;
+        Ok(ranked)
+    }
+}
+
+fn walk_tx(tx:&Transaction<'_>,s:&Scope<'_>,p:&Profile<'_>,anchor:&Identity,depth:usize,limit:usize,include_suggested:bool)->Result<Vec<Visit>> {
+        let (nodes,edges)=parse(&load(tx,s,p)?,s)?;
+        check_inventory(tx,s,p,&nodes)?;
         if !nodes.iter().any(|n| &n.identity==anchor) { return Err("missing graph anchor".into()); }
         let mut adj:BTreeMap<Identity,Vec<&Edge>>=BTreeMap::new();
         for e in &edges {
@@ -304,7 +329,5 @@ impl VectorStore {
                 }
             }
         }
-        tx.commit().map_err(err)?;
         Ok(visits)
-    }
 }
