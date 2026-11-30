@@ -118,3 +118,37 @@ for(const l of ['int','bool'])for(const r of ['int','bool'])for(const out of ['i
  opcodeCases++;opcodeAdmitted+=Number(valid);
 }
 console.log(JSON.stringify({opcodeCases,opcodeAdmitted,opcodeRejected:opcodeCases-opcodeAdmitted}));
+
+import {deriveScalarDivisionCandidates} from '../tools/scalar-cfg-ssa-bridge.mjs';
+const arg=(id,slot)=>({id,type:'int',op:'Argument',integer:String(slot)});
+const cmp=(id,op,left,right)=>({id,type:'bool',op,left,right});
+const div=(id,left,right)=>({id,type:'int',op:'CheckedDivide',left,right});
+const make=(op='GreaterThanI64',swap=false,k=0)=>doc([
+ fn('divide',['int','int'],'int',[
+  b('entry',[],[arg(0,0),arg(1,1),c(2,k),cmp(3,op,swap?2:1,swap?1:2)],branch(3,edge('yes'),edge('no'))),
+  b('yes',[],[div(4,0,1)],ret(4)),b('no',[],[div(5,0,1)],ret(5))
+ ]),fn('main',[],'int',[b('entry',[],[c(0,42)],ret(0))])
+]);
+let divisionCases=0;
+function checkDivision(d,expected){
+ const r=deriveScalarDivisionCandidates(d,unit,hash);
+ const actual=r.candidates.map(x=>x.model_result);
+ if(JSON.stringify(actual)!==JSON.stringify(expected))throw Error('division verdict mismatch '+JSON.stringify(actual));
+ if(r.check_elision_authorized||r.source_lowering_verified||r.exceptional_flow_verified||r.candidates.some(x=>x.runtime_check!=='retain'))throw Error('candidate overclaim');
+ divisionCases++;return r;
+}
+let positive=checkDivision(make(),['model_safe','unknown']);
+if(positive.candidates[0].guards[0].taken!==true||positive.candidates[0].operand_ids[1]!==1)throw Error('guard identity');
+checkDivision(make('LessThanOrEqualI64'),['unknown','model_safe']);
+checkDivision(make('LessThanI64',true),['model_safe','unknown']);
+checkDivision(make('NotEqualI64'),['unknown','unknown']);
+checkDivision(make('LessThanI64',false,-1),['model_safe','unknown']);
+checkDivision(make('EqualI64',false,-1),['unknown','unknown']);
+checkDivision(make('GreaterThanI64',false,'9223372036854775807'),['contradictory_path','unknown']);
+const stale=make();stale.functions[0].blocks[1].ops=[c(4,0),div(5,0,4)];stale.functions[0].blocks[1].term=ret(5);stale.functions[0].blocks[2].ops=[div(6,0,1)];stale.functions[0].blocks[2].term=ret(6);
+checkDivision(stale,['unknown','unknown']);
+const joined=make();joined.functions[0].blocks[1]={id:'yes',params:[],ops:[],term:jump('join')};joined.functions[0].blocks[2]={id:'no',params:[],ops:[],term:jump('join')};joined.functions[0].blocks.push(b('join',[],[div(4,0,1)],ret(4)));
+checkDivision(joined,['unsupported']);
+let denied=false;try{deriveScalarDivisionCandidates(make(),unit,'b'.repeat(64));}catch{denied=true;}if(!denied)throw Error('digest mismatch accepted');
+divisionCases++;
+console.log(JSON.stringify({divisionCandidateCases:divisionCases}));
