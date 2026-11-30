@@ -161,3 +161,28 @@ function orderedAudit() {
   console.log(JSON.stringify({orderedWorlds:worlds,orderedStates:states,orderedObservations:observations,maxIterations,witnesses}));
 }
 orderedAudit();
+
+// Metamorphic checks: swapping non-entry block identities must preserve
+// results after renaming, and adding an edge cannot remove a MAY definition.
+const swap=[0,2,1];
+const rename=(id)=>id.replace(/^b([012]):/,(_,b)=>'b'+swap[Number(b)]+':');
+const restore=rows=>swap.map(b=>rows[b].map(ids=>ids.map(rename).sort()));
+let renameChecks=0,edgeChecks=0;
+for(let mask=0;mask<64;mask++){
+  const edges=graph(mask);
+  for(const a of writes)for(const b of writes)for(const c of writes){
+    const ops=[a,b,c],base=solve(edges,ops);
+    const renamed=solve(swap.map(i=>edges[i].map(j=>swap[j])),swap.map(i=>ops[i]));
+    require(view(base)===view({before:restore(renamed.before),after:restore(renamed.after)}),'block renaming mismatch');
+    renameChecks++;
+    for(let i=0;i<possibleEdges.length;i++){
+      if(mask&(1<<i))continue;
+      const expanded=solve(graph(mask|(1<<i)),ops);
+      for(const k of ['before','after'])for(let block=0;block<N;block++)for(let v=0;v<vars.length;v++)
+        require(base[k][block][v].every(id=>expanded[k][block][v].includes(id)),'MAY edge monotonicity mismatch');
+      edgeChecks++;
+    }
+  }
+}
+require(renameChecks===4096&&edgeChecks===12288,'incomplete metamorphic domain');
+console.log(JSON.stringify({renameChecks,edgeChecks}));
