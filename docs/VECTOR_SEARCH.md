@@ -148,3 +148,19 @@ and facts path/digest. Both normal and optimized Python execution passed:
 16 accepted states, 240 digest-only mutant witnesses and 16 commit-blind
 mutant witnesses. The model specifies the intended admission contract, not
 production refinement: persistent repository/scope binding is still missing.
+
+## Persistent typed graph foundation
+
+A complete canonical graph manifest is stored in the vector SQLite database,
+keyed by the exact repository/commit/model/revision/template/dimensions.
+Graph publication requires all vector entity keys and input digests to match;
+identical retries are no-ops and divergent retries reject. File/symbol source
+receipts contain path/blob/source SHA-256; commit receipts bind the pinned commit
+and tree; other entities carry a record digest. These are caller assertions,
+not independent Git/compiler/proof authentication. The graph is published in a
+second transaction after vectors: missing graph is explicit, and combined
+publication is not atomic yet. Directed BFS has stable order, depth/visit caps,
+cycle protection and no cross-scope traversal. Suggested edges are opt-in and
+similarity cannot be labelled as nonsuggested. Neither edge class certifies a
+proof. The canonical manifest format prioritizes correctness over indexed
+adjacency performance; normalized adjacency and federation are future work.

@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
+pub mod graph;
+
 const MAX_DIM: usize = 4096;
 const MAX_ROWS: usize = 10_000;
 const MAX_COMPONENTS: usize = 4_000_000;
@@ -160,6 +162,7 @@ impl VectorStore {
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")
             .map_err(err)?;
         db.execute_batch(SCHEMA).map_err(err)?;
+        db.execute_batch(graph::SCHEMA).map_err(err)?;
         Ok(Self { db })
     }
 
