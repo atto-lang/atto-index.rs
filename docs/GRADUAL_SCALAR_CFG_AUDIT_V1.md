@@ -12,3 +12,18 @@ The consumer checks the exact source SHA-256 claimed by the producer against the
 Interop plan: Rust #937 currently emits selected-callable reports; the generic consumer accepts the shared CFG wire protocol from Rust, LLVM, Java, JS, .NET, Cranelift and other independent producers when available. Compare only obligations within their jointly admitted exact-source profile; differing SSA IDs are not semantic divergence. Java #2152 explicitly does not yet admit arithmetic; JS #404 is straight-line only; Cranelift #300 has authored arithmetic projection. Unsupported and unexecuted are separate from proven. AttoIndex #59/#64 structural work and conformance #798 six-producer direct-call work are complementary, not replaced. Compiler and guest evidence remains NOT_EXECUTED for this change.
 
 Local reference validation: exact fetched checker, audit and test module bodies executed in V8 with imports and assertion calls rewired; 324 concrete i64 arithmetic comparisons and nine branch/negative controls passed. This is synthetic model evidence, not native Node CLI or compiler execution. Exact-head Node workflow is required.
+
+## Independent comparison with the Rust compiler audit
+
+From an admitted Rust compiler build containing #937, run all three commands on the same unchanged source and logical unit:
+
+```sh
+attoc --index-cfg-v1 input.atto logical/input.atto > cfg.json
+attoc --verify-audit-scalar-v1 input.atto logical/input.atto calculate > report.json
+attoc input.atto -o guest.wasm
+node tools/gradual-scalar-audit.mjs --compare-rust cfg.json input.atto calculate report.json guest.wasm
+```
+
+The optional comparison mode requires the Rust producer profile, matching source/unit/selector, and the exact audit policy and evidence labels. It checks the physical CFG payload digest (removing exactly the one CLI LF delimiter), records the raw transport digest separately, and checks the supplied Wasm artifact digest. All files remain bounded to 1 MiB. It compares the full independent model obligation inventory by immutable SSA identity, including operation, operands, block, result and disposition; order alone is immaterial. Duplicate, missing, extra, changed or promoted obligations and inconsistent unsupported reasons fail. No successful comparison authorizes check removal or claims that the Wasm ran, that its source correspondence is authenticated, or that a compiler is release-qualified.
+
+Validation: exact fetched model/checker/test module bodies executed with import/assertion and JSON-only structuredClone shims: 324 arithmetic comparisons, 9 branch/negative controls, 15 agreement/tampering controls. Six real CLI process controls are authored for source/size/transport/guest-digest behavior using synthetic artifacts; no actual producer-pair run yet. Rust #937's prior exact-head compiled guest evidence is independent, not a comparison receipt. The original AttoIndex workflow and rerun had zero runner steps; no private source transfer.
