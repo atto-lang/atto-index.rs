@@ -5,6 +5,8 @@ on:
       - 'formal/gradual_scalar_audit.mjs'
       - 'formal/scalar_cfg_checker.mjs'
       - 'tests/gradual-scalar-audit.test.mjs'
+      - 'tools/gradual-scalar-audit.mjs'
+      - 'docs/GRADUAL_SCALAR_CFG_AUDIT_V1.md'
       - '.github/workflows/gradual-scalar-audit.yml'
 permissions:
   contents: read
