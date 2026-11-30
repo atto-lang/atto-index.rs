@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {auditScalarCfg} from '../formal/gradual_scalar_audit.mjs';
+import {auditScalarCfg, compareRustAudit} from '../formal/gradual_scalar_audit.mjs';
 
 const arg=(id,index)=>({id,type:'int',op:'Argument',integer:String(index)});
 const num=(id,n)=>({id,type:'int',op:'ConstantI64',integer:String(n)});
@@ -46,6 +46,36 @@ for(const x of points)for(const y of points)for(const op of ['CheckedAdd','Check
 }
 console.log(JSON.stringify({syntheticArithmeticComparisons:comparisons,negativeAndBranchCases:9,guestExecution:'NOT_EXECUTED'}));
 
+// Synthetic receipt controls only: no compiler or guest is invoked here.
+const rustFixture=fixture();rustFixture.producer='atto-source.rs';
+const ids={source:rustFixture.source_sha256,cfg:'1'.repeat(64),guest:'2'.repeat(64)};
+const rustReport={schema:'atto-gradual-scalar-audit-v1',producer:rustFixture.producer,unit:rustFixture.unit,
+ source_sha256:ids.source,cfg_sha256:ids.cfg,guest_sha256:ids.guest,callable:'guarded',policy:'audit_only',
+ evidence:'model_only',analysis:auditScalarCfg(rustFixture,'guarded')};
+assert.equal(compareRustAudit(rustFixture,'guarded',rustReport,ids).status,'MODEL_AGREEMENT_ONLY');
+const reorder=structuredClone(rustReport);reorder.analysis.obligations.reverse();
+assert.equal(compareRustAudit(rustFixture,'guarded',reorder,ids).obligations,2);
+for(const mutate of [
+ r=>r.source_sha256='3'.repeat(64),
+ r=>r.cfg_sha256='3'.repeat(64),
+ r=>r.guest_sha256='3'.repeat(64),
+ r=>r.callable='main',
+ r=>r.evidence='certified',
+ r=>r.analysis.obligations.pop(),
+ r=>r.analysis.obligations[1]=structuredClone(r.analysis.obligations[0]),
+ r=>r.analysis.obligations[1].result='model_safe',
+ r=>r.analysis.obligations[0].left=99,
+ r=>r.analysis.obligations[0].disposition='erase_check',
+ r=>r.analysis.obligations[0].extra=true,
+]){
+ const mutant=structuredClone(rustReport);mutate(mutant);
+ assert.throws(()=>compareRustAudit(rustFixture,'guarded',mutant,ids));
+}
+const opaque={...rustReport,callable:'main',analysis:auditScalarCfg(rustFixture,'main')};
+assert.equal(compareRustAudit(rustFixture,'main',opaque,ids).coverage,'unsupported');
+assert.throws(()=>compareRustAudit(rustFixture,'main',{...opaque,analysis:{...opaque.analysis,reason:'forged'}},ids));
+console.log('15 synthetic model agreement/negative cases');
+
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join as joinPath} from 'node:path';
@@ -69,3 +99,23 @@ try {
  assert.equal(large.stdout,'');assert.match(large.stderr,/input size/);
  console.log('3 actual CLI process cases; synthetic source only');
 } finally {rmSync(dir,{recursive:true,force:true});}
+
+const parityDir=mkdtempSync(joinPath(tmpdir(),'atto-gradual-compare-'));
+try {
+ const source=Buffer.from('synthetic comparison bytes; NOT compiled');
+ const guest=Buffer.from([0,97,115,109,1,0,0,0]); // empty module, NOT guest evidence
+ const hash=b=>createHash('sha256').update(b).digest('hex');
+ const cfg=fixture();cfg.producer='atto-source.rs';cfg.source_sha256=hash(source);
+ const payload=JSON.stringify(cfg);
+ const report={...rustReport,unit:cfg.unit,source_sha256:hash(source),cfg_sha256:hash(payload),guest_sha256:hash(guest),
+   analysis:auditScalarCfg(cfg,'guarded')};
+ const files=['cfg.json','source.atto','report.json','guest.wasm'].map(x=>joinPath(parityDir,x));
+ writeFileSync(files[0],payload+'\n');writeFileSync(files[1],source);writeFileSync(files[2],JSON.stringify(report));writeFileSync(files[3],guest);
+ const cli=fileURLToPath(new URL('../tools/gradual-scalar-audit.mjs',import.meta.url));
+ const invoke=()=>spawnSync(process.execPath,[cli,'--compare-rust',files[0],files[1],'guarded',files[2],files[3]],{encoding:'utf8',timeout:5000});
+ const good=invoke();assert.equal(good.status,0,good.stderr);assert.equal(JSON.parse(good.stdout).status,'MODEL_AGREEMENT_ONLY');
+ writeFileSync(files[0],payload+'\n\n');const bad=invoke();assert.equal(bad.status,1);assert.equal(bad.stdout,'');assert.match(bad.stderr,/transport delimiter/);
+ writeFileSync(files[0],payload+'\n');writeFileSync(files[3],Buffer.concat([guest,Buffer.from([0])]));
+ const altered=invoke();assert.equal(altered.status,1);assert.equal(altered.stdout,'');assert.match(altered.stderr,/identity mismatch/);
+ console.log('3 actual compare CLI process controls; synthetic artifacts only');
+} finally {rmSync(parityDir,{recursive:true,force:true});}
