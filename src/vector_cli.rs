@@ -1,9 +1,9 @@
 //! Local-only vector commands. Explicit database, repository identity, commit,
 //! and offline model profile. No implicit remote inference or source discovery.
-use atto_index::{vector::{graph::{Node,Provenance},EmbeddingProvider,Profile,Scope,VectorStore},vector_git,vector_retrieval::{Identity,LocalHash,MODEL,REVISION},Result};
+use atto_index::{vector::{graph::{Node,Provenance},EmbeddingProvider,Profile,Scope,VectorStore},vector_git,vector_facts,vector_retrieval::{Identity,LocalHash,MODEL,REVISION},Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeSet,path::Path};
+use std::{collections::BTreeSet,io::Read,path::Path};
 
 const TEMPLATE:&str="raw-git-file-commit-v1";
 const USAGE:&str="usage: atto-index vector embed DB REPO_ID REPO_DIR COMMIT DIM PATH... | search DB REPO_ID COMMIT DIM QUERY K | related DB REPO_ID COMMIT DIM KIND KEY K | graph DB REPO_ID COMMIT DIM KIND KEY DEPTH LIMIT";
@@ -22,8 +22,8 @@ fn scope<'a>(repository:&'a str,commit:&'a str)->Result<Scope<'a>>{
     }
     Ok(Scope{repository,commit})
 }
-fn profile(dim:&str)->Result<Profile<'static>>{
-    Ok(Profile{model:MODEL,revision:REVISION,template:TEMPLATE,dimensions:number(dim,4096,false)?})
+fn profile(dim:&str,template:&'static str)->Result<Profile<'static>>{
+    Ok(Profile{model:MODEL,revision:REVISION,template,dimensions:number(dim,4096,false)?})
 }
 fn hash(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 fn scope_json(s:&Scope<'_>,p:&Profile<'_>)->Value{
@@ -32,7 +32,7 @@ fn scope_json(s:&Scope<'_>,p:&Profile<'_>)->Value{
 fn embed(a:&[String])->Result<Value>{
     if !(7..=134).contains(&a.len()) { return Err(USAGE.into()); }
     let s=scope(&a[2],&a[4])?;
-    let p=profile(&a[5])?;
+    let p=profile(&a[5],TEMPLATE)?;
     let repo=Path::new(&a[3]);
     let mut seen=BTreeSet::new();
     for path in &a[6..] {
@@ -63,12 +63,75 @@ fn embed(a:&[String])->Result<Value>{
         "graph_edges":0,"complete_selected_inventory":true,"whole_repository":false,"provider":"offline_lexical_hash"}))
 }
 
+fn read_facts(path:&str,max:usize)->Result<String>{
+    let f=std::fs::File::open(path).map_err(|e|e.to_string())?;
+    if !f.metadata().map_err(|e|e.to_string())?.is_file(){return Err("facts must be a regular file".into());}
+    let mut bytes=Vec::new();
+    f.take((max+1) as u64).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>max{return Err("facts input exceeds total budget".into());}
+    String::from_utf8(bytes).map_err(|e|e.to_string())
+}
+
+fn embed_facts(a:&[String])->Result<Value>{
+    if !(8..=262).contains(&a.len())||(a.len()-6)%2!=0{return Err("usage: atto-index vector facts embed DB REPO_ID REPO_DIR COMMIT DIM PATH FACTS.jsonl [PATH FACTS.jsonl ...]".into());}
+    let s=scope(&a[2],&a[4])?;
+    let p=profile(&a[5],vector_facts::TEMPLATE)?;
+    let repo=Path::new(&a[3]);
+    let mut seen=BTreeSet::new();
+    for pair in a[6..].chunks_exact(2){
+        atto_index::facts::validate_unit_path(&pair[0])?;
+        if pair[0].len()>1024||!seen.insert(pair[0].clone()){return Err("invalid or duplicate source path".into());}
+    }
+    let commit=vector_git::commit(repo,s.commit)?;
+    let mut files=Vec::new();
+    let mut projections=Vec::new();
+    let mut nodes=vec![Node{identity:Identity{kind:"commit".into(),key:commit.commit.clone()},input_sha256:hash(&commit.message),provenance:Provenance::Commit{tree:commit.tree.clone()}}];
+    let mut edges=Vec::new();
+    let mut receipts=Vec::new();
+    let mut total=commit.message.len();
+    let mut facts_remaining=64*1024*1024;
+    let mut omitted=0usize;
+    for pair in a[6..].chunks_exact(2){
+        let file=vector_git::file(repo,s.commit,&pair[0])?;
+        let raw=read_facts(&pair[1],facts_remaining)?;
+        facts_remaining-=raw.len();
+        let projection=vector_facts::project(&file,&raw)?;
+        total+=file.bytes.len();
+        for symbol in &projection.symbols{total+=symbol.bytes.len();}
+        if total>32*1024*1024||nodes.len()+1+projection.nodes.len()>10_000||edges.len()+projection.edges.len()>20_000{
+            return Err("fact graph inventory exceeds total budget".into());
+        }
+        receipts.push(json!({"unit":file.path,"blob":file.blob,"source_sha256":file.source_sha256,"facts_sha256":projection.facts_sha256,
+            "compiler":projection.compiler,"compiler_version":projection.compiler_version,"compiler_git_sha":projection.compiler_git_sha,
+            "omitted_calls":projection.omitted_calls}));
+        omitted+=projection.omitted_calls;
+        nodes.push(Node{identity:Identity{kind:"file".into(),key:file.path.clone()},input_sha256:file.source_sha256.clone(),
+            provenance:Provenance::Source{path:file.path.clone(),blob:file.blob.clone(),source_sha256:file.source_sha256.clone()}});
+        nodes.extend(projection.nodes.iter().cloned());
+        edges.extend(projection.edges.iter().cloned());
+        files.push(file);projections.push(projection);
+    }
+    let mut inputs=vec![commit.as_input()];
+    inputs.extend(files.iter().map(|f|f.as_input()));
+    for projection in &projections{inputs.extend(projection.symbols.iter().map(|sym|sym.as_input()));}
+    let mut provider=LocalHash;
+    let mut store=VectorStore::open(Path::new(&a[1]))?;
+    let receipt=store.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&edges)?;
+    Ok(json!({"scope":scope_json(&s,&p),"entities":receipt.entities,"inferred":receipt.inferred,"reused":receipt.reused,
+        "graph_edges":edges.len(),"omitted_calls":omitted,"facts_receipts":receipts,"whole_repository":false,"producer_authenticated":false}))
+}
+
 pub fn run(a:&[String])->Result<Value>{
+    if a.first().map(String::as_str)==Some("facts"){return run_mode(&a[1..],vector_facts::TEMPLATE);}
+    run_mode(a,TEMPLATE)
+}
+
+fn run_mode(a:&[String],template:&'static str)->Result<Value>{
     let mode=a.first().map(String::as_str).ok_or(USAGE)?;
-    if mode=="embed" {return embed(a);}
+    if mode=="embed" {return if template==vector_facts::TEMPLATE{embed_facts(a)}else{embed(a)};}
     match mode {
         "search" if a.len()==7=>{
-            let s=scope(&a[2],&a[3])?;let p=profile(&a[4])?;let k=number(&a[6],100,false)?;
+            let s=scope(&a[2],&a[3])?;let p=profile(&a[4],template)?;let k=number(&a[6],100,false)?;
             let mut provider=LocalHash;
             let q=provider.embed(&p,a[5].as_bytes())?;
             let store=VectorStore::open_readonly(Path::new(&a[1]))?;
@@ -76,13 +139,13 @@ pub fn run(a:&[String])->Result<Value>{
             Ok(json!({"scope":scope_json(&s,&p),"ranking":"vector_and_key_fts5","hits":hits.into_iter().map(|h|json!({"kind":h.identity.kind,"key":h.identity.key,"score":h.score,"channels":h.channels})).collect::<Vec<_>>()}))
         }
         "related" if a.len()==8=>{
-            let s=scope(&a[2],&a[3])?;let p=profile(&a[4])?;let k=number(&a[7],100,false)?;
+            let s=scope(&a[2],&a[3])?;let p=profile(&a[4],template)?;let k=number(&a[7],100,false)?;
             let store=VectorStore::open_readonly(Path::new(&a[1]))?;
             let hits=store.related(&s,&p,&a[5],&a[6],k)?;
             Ok(json!({"scope":scope_json(&s,&p),"suggested":true,"hits":hits.into_iter().map(|h|json!({"kind":h.kind,"key":h.key,"input_sha256":h.input_sha256,"cosine":h.cosine})).collect::<Vec<_>>()}))
         }
         "graph" if a.len()==9=>{
-            let s=scope(&a[2],&a[3])?;let p=profile(&a[4])?;
+            let s=scope(&a[2],&a[3])?;let p=profile(&a[4],template)?;
             let depth=number(&a[7],8,true)?;let limit=number(&a[8],100,false)?;
             let store=VectorStore::open_readonly(Path::new(&a[1]))?;
             let anchor=Identity{kind:a[5].clone(),key:a[6].clone()};

@@ -242,3 +242,17 @@ omitted; no completeness or reachability claims follow from missing edges.
 Compiler metadata is self-reported, not authenticated. This projection does not
 replace compiler dependency receipts or canonical CFG/SSA evidence. It requires
 the file node to be included in the same atomic graph/vector publication.
+
+The local CLI now supports a distinct immutable facts profile:
+```sh
+atto-index vector facts embed DB REPO_ID REPO_DIR COMMIT DIM PATH FACTS.jsonl [PATH FACTS.jsonl ...]
+atto-index vector facts search DB REPO_ID COMMIT DIM QUERY K
+atto-index vector facts related DB REPO_ID COMMIT DIM KIND KEY K
+atto-index vector facts graph DB REPO_ID COMMIT DIM KIND KEY DEPTH LIMIT
+```
+The facts profile uses the same offline lexical hash model but a different input
+template, so a prior raw-file publication cannot be silently overwritten. Facts
+are local operator-supplied files and compiler metadata is not authenticated.
+The command reports per-unit source and facts digests, producer identity and
+omitted call counts. It publishes all selected files, symbols, commit and edges
+atomically; it does not claim whole-repository coverage. No remote service.
