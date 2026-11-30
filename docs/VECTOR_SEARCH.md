@@ -203,3 +203,22 @@ accepted. This is identifier/path retrieval, not full source-text search.
 anchor, under one SQLite read transaction. `open_readonly` never creates or
 migrates the persistent database. Learned embedding models, source-text indexing,
 indexed adjacency and performance qualification remain open.
+
+## Local CLI vertical slice
+
+```sh
+atto-index vector embed DB REPO_ID REPO_DIR COMMIT DIM PATH...
+atto-index vector search DB REPO_ID COMMIT DIM QUERY K
+atto-index vector related DB REPO_ID COMMIT DIM KIND KEY K
+atto-index vector graph DB REPO_ID COMMIT DIM KIND KEY DEPTH LIMIT
+```
+
+The embed command pins an explicit selection of regular Git files and the commit
+message, stores provenance and publishes vectors plus an initially edgeless graph
+atomically. It does not assert that a commit changed every selected file. It uses
+only the offline token-hash provider, which rejects input without ASCII tokens.
+Use a dedicated vector database. A changed file selection for the same profile
+and commit rejects instead of replacing history. Search is read-only and ranks
+cosine plus scoped FTS5 keys; related results are suggestions, graph traversal
+excludes suggested edges. The top-level `atto index` dispatcher, neural models,
+automatic graph edge production and MCP/AQL are not implemented by this slice.
