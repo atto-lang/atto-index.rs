@@ -222,3 +222,10 @@ and commit rejects instead of replacing history. Search is read-only and ranks
 cosine plus scoped FTS5 keys; related results are suggestions, graph traversal
 excludes suggested edges. The top-level `atto index` dispatcher, neural models,
 automatic graph edge production and MCP/AQL are not implemented by this slice.
+
+The independent FTS5 model in `formal/vector_lexical_model.py` was executed
+locally in normal and optimized Python: 279 checks per mode. It tests scoped
+ranking under unrelated corpus changes, Unicode and literal query treatment,
+exclusions, read snapshots, read-only access and query budgets. The production
+Rust/CLI integration tests are in `tests/vector_lexical_cli.rs`; they are not
+executed by that Python model and remain pending native qualification.
