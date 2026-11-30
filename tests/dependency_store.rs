@@ -246,4 +246,11 @@ fn combined_publication_pins_reader_and_rejects_stale_writer() {
     assert_eq!(fresh.manifest, next);
     assert_eq!(capture_fact_digest(&stale_writer).unwrap(), after);
     assert_eq!(current(&stale_writer).unwrap().unwrap(), fresh);
+    drop(reader);
+    drop(stale_writer);
+    drop(writer);
+    let reopened = Store::open_readonly(&path).unwrap();
+    assert_eq!(reopened.generation().unwrap(), 2);
+    assert_eq!(capture_fact_digest(&reopened).unwrap(), after);
+    assert_eq!(current(&reopened).unwrap().unwrap(), fresh);
 }
