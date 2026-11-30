@@ -62,7 +62,7 @@ export function traceSsaValue(text,expectedUnit,expectedDigest,functionId,valueI
 // all other values to v<id>.
 export function traceScalarCfgValue(doc,expectedUnit,expectedDigest,functionName,valueId){
   const {projected}=projectScalarCfgViaSsa(doc,expectedUnit,expectedDigest);
-  need(Number.isSafeInteger(valueId)&&valueId>=0,'invalid CFG value ID');
+  need(Number.isSafeInteger(valueId)&&!Object.is(valueId,-0)&&valueId>=0&&valueId<65536,'invalid CFG value ID');
   const f=doc.functions.find(fn=>fn.name===functionName);
   need(f,'unknown CFG function');
   let alias='v'+valueId;
