@@ -191,6 +191,32 @@ def selftest():
                 self.assertEqual([i for i in range(28) if original[i] != updated[i]], incident)
                 for i in range(28):
                     self.assertEqual(original[i]["report_sha256"], updated[i]["report_sha256"])
+        def test_declaration_digest_mutation_subsets(self):
+            # Multi-producer changes must update exactly the endpoint digests,
+            # without changing the independently bound comparison reports.
+            names = ("rs", "java", "llvm", "js", "net", "cranelift", "forge", "wasm")
+            worlds = rows = 0
+            for n in range(3, 9):
+                producers = names[:n]
+                declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()}
+                                for p in producers}
+                pairs = [(a, b, (a + ":" + b).encode())
+                         for a, b in itertools.combinations(producers, 2)]
+                baseline = pair_inventory(producers, declarations, pairs)
+                for mask in range(1 << n):
+                    changed = {p: {"fact_sha256": hashlib.sha256(("changed:" + p).encode()).hexdigest()
+                                   if mask & (1 << i) else declarations[p]["fact_sha256"]}
+                               for i, p in enumerate(producers)}
+                    actual = pair_inventory(producers, changed, list(reversed(pairs)))
+                    self.assertEqual(len(actual), len(baseline))
+                    for before, after in zip(baseline, actual):
+                        expected = dict(before)
+                        expected["left_fact_sha256"] = changed[before["left"]]["fact_sha256"]
+                        expected["right_fact_sha256"] = changed[before["right"]]["fact_sha256"]
+                        self.assertEqual(after, expected)
+                        rows += 1
+                    worlds += 1
+            self.assertEqual((worlds, rows), (504, 11256))
     result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Cases))
     if not result.wasSuccessful(): raise SystemExit(1)
 
