@@ -164,3 +164,12 @@ cycle protection and no cross-scope traversal. Suggested edges are opt-in and
 similarity cannot be labelled as nonsuggested. Neither edge class certifies a
 proof. The canonical manifest format prioritizes correctness over indexed
 adjacency performance; normalized adjacency and federation are future work.
+
+The preferred `publish_inputs_with_graph` entry point validates the complete
+input-digest inventory before inference and commits the vector inventory, cache
+and graph in a single SQLite transaction. A standalone `publish_graph` remains
+available for attaching metadata to an already published immutable inventory.
+Graph edges can be retrieved with their evidence class and digest, or walked
+with explicit suggested-edge opt-in. The Rust integration test covers atomic
+admission, replay, cycle protection, scope isolation and budget overflow;
+execution remains pending.

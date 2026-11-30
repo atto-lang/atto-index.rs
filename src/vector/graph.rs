@@ -131,7 +131,7 @@ fn edge_ok(e: &Edge) -> bool {
         && (e.relation!=Relation::SimilarTo || e.suggested)
 }
 
-fn canonical(s: &Scope<'_>, nodes: &[Node], edges: &[Edge]) -> Result<String> {
+pub(super) fn canonical(s: &Scope<'_>, nodes: &[Node], edges: &[Edge]) -> Result<String> {
     if nodes.len()>MAX_NODES || edges.len()>MAX_EDGES { return Err("graph inventory exceeds budget".into()); }
     let mut ns=BTreeMap::new();
     for n in nodes {
@@ -211,15 +211,24 @@ fn check_inventory(tx:&Transaction<'_>,s:&Scope<'_>,p:&Profile<'_>,nodes:&[Node]
     Ok(())
 }
 
-impl VectorStore {
-    /// Publish complete immutable graph metadata for an already published
-    /// vector snapshot. A missing graph is distinct from an empty graph.
-    /// This second transaction does not make vector+graph publication atomic.
-    pub fn publish_graph(&mut self,s:&Scope<'_>,p:&Profile<'_>,nodes:&[Node],edges:&[Edge])->Result<()> {
-        validate(s,p)?;
-        let raw=canonical(s,nodes,edges)?;
-        let tx=self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
-        check_inventory(&tx,s,p,nodes)?;
+pub(super) fn check_inputs(inputs:&[super::Input<'_>],nodes:&[Node])->Result<()> {
+    use sha2::{Digest,Sha256};
+    if inputs.len()!=nodes.len() || inputs.len()>MAX_NODES { return Err("graph/input inventory mismatch".into()); }
+    let mut expected:BTreeMap<_,_>=nodes.iter().map(|n|((n.identity.kind.as_str(),n.identity.key.as_str()),n.input_sha256.as_str())).collect();
+    let mut total=0usize;
+    for input in inputs {
+        if input.bytes.len()>super::MAX_INPUT { return Err("graph input exceeds budget".into()); }
+        total+=input.bytes.len();
+        if total>super::MAX_INPUT_TOTAL { return Err("graph input budget exceeded".into()); }
+        let digest=format!("{:x}",Sha256::digest(input.bytes));
+        if expected.remove(&(input.kind,input.key))!=Some(digest.as_str()) { return Err("graph/input digest mismatch".into()); }
+    }
+    if !expected.is_empty() { return Err("graph/input inventory mismatch".into()); }
+    Ok(())
+}
+
+pub(super) fn publish_tx(tx:&Transaction<'_>,s:&Scope<'_>,p:&Profile<'_>,nodes:&[Node],raw:&str)->Result<()> {
+        check_inventory(tx,s,p,nodes)?;
         let previous:Option<String>=tx.query_row("SELECT manifest FROM vector_graph_v1 WHERE repository=?1 AND commit_id=?2 AND model=?3 AND revision=?4 AND template=?5 AND dimensions=?6",
             params![s.repository,s.commit,p.model,p.revision,p.template,p.dimensions as i64],|r|r.get(0)).optional().map_err(err)?;
         match previous {
@@ -228,6 +237,18 @@ impl VectorStore {
             None=>{tx.execute("INSERT INTO vector_graph_v1 VALUES (?1,?2,?3,?4,?5,?6,?7)",
                 params![s.repository,s.commit,p.model,p.revision,p.template,p.dimensions as i64,raw]).map_err(err)?;},
         }
+    Ok(())
+}
+
+impl VectorStore {
+    /// Publish complete immutable graph metadata for an already published
+    /// vector snapshot. A missing graph is distinct from an empty graph.
+    /// This second transaction does not make vector+graph publication atomic.
+    pub fn publish_graph(&mut self,s:&Scope<'_>,p:&Profile<'_>,nodes:&[Node],edges:&[Edge])->Result<()> {
+        validate(s,p)?;
+        let raw=canonical(s,nodes,edges)?;
+        let tx=self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+        publish_tx(&tx,s,p,nodes,&raw)?;
         tx.commit().map_err(err)
     }
 
@@ -239,6 +260,17 @@ impl VectorStore {
         check_inventory(&tx,s,p,&nodes)?;
         tx.commit().map_err(err)?;
         Ok(nodes)
+    }
+
+    /// Read the typed edges and evidence digests without upgrading trust.
+    pub fn graph_edges(&self,s:&Scope<'_>,p:&Profile<'_>,include_suggested:bool)->Result<Vec<Edge>> {
+        validate(s,p)?;
+        let tx=self.db.unchecked_transaction().map_err(err)?;
+        let (nodes,mut edges)=parse(&load(&tx,s,p)?,s)?;
+        check_inventory(&tx,s,p,&nodes)?;
+        if !include_suggested { edges.retain(|e| !e.suggested); }
+        tx.commit().map_err(err)?;
+        Ok(edges)
     }
 
     /// Directed BFS, no cross-scope traversal. Suggested edges are opt-in.

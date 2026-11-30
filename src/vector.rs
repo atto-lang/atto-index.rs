@@ -244,6 +244,26 @@ impl VectorStore {
         inputs: &[Input<'_>],
         provider: &mut impl EmbeddingProvider,
     ) -> Result<Publication> {
+        self.publish_inputs_inner(s,p,inputs,provider,None)
+    }
+
+    /// Atomically publish provider-derived embeddings, cache and complete graph.
+    /// The caller supplies source/edge evidence; this does not certify it.
+    pub fn publish_inputs_with_graph(
+        &mut self, s:&Scope<'_>, p:&Profile<'_>, inputs:&[Input<'_>],
+        provider:&mut impl EmbeddingProvider, nodes:&[graph::Node], edges:&[graph::Edge],
+    ) -> Result<Publication> {
+        validate(s,p)?;
+        let raw=graph::canonical(s,nodes,edges)?;
+        // Reject mismatched provenance before invoking the provider.
+        graph::check_inputs(inputs,nodes)?;
+        self.publish_inputs_inner(s,p,inputs,provider,Some((nodes,raw)))
+    }
+
+    fn publish_inputs_inner(
+        &mut self, s:&Scope<'_>, p:&Profile<'_>, inputs:&[Input<'_>],
+        provider:&mut impl EmbeddingProvider, graph_data:Option<(&[graph::Node],String)>,
+    ) -> Result<Publication> {
         validate(s, p)?;
         if inputs.len() > row_limit(p.dimensions) {
             return Err("vector snapshot exceeds exact-search budget".into());
@@ -307,6 +327,7 @@ impl VectorStore {
             }
         }
         Self::replace(&tx, s, p, &entries)?;
+        if let Some((nodes,raw))=graph_data { graph::publish_tx(&tx,s,p,nodes,&raw)?; }
         tx.commit().map_err(err)?;
         Ok(Publication { entities: inputs.len(), inferred, reused: inputs.len() - inferred })
     }
