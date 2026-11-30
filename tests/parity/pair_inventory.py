@@ -217,6 +217,24 @@ def selftest():
                         rows += 1
                     worlds += 1
             self.assertEqual((worlds, rows), (504, 11256))
+        def test_same_cardinality_missing_and_duplicate_pair(self):
+            # A correct pair count is insufficient: replace one required
+            # edge with a duplicate of a different edge, preserving length.
+            names = ("rs", "java", "llvm", "js", "net", "cranelift", "forge", "wasm")
+            rejected = 0
+            for n in range(3, 9):
+                producers = names[:n]
+                declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()}
+                                for p in producers}
+                pairs = [(a, b, (a + ":" + b).encode())
+                         for a, b in itertools.combinations(producers, 2)]
+                for i, j in itertools.permutations(range(len(pairs)), 2):
+                    mutated = pairs.copy()
+                    mutated[i] = pairs[j]
+                    with self.assertRaisesRegex(ValueError, "^missing, duplicate or invalid pair receipt$"):
+                        pair_inventory(producers, declarations, mutated)
+                    rejected += 1
+            self.assertEqual(rejected, 1512)
     result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Cases))
     if not result.wasSuccessful(): raise SystemExit(1)
 
