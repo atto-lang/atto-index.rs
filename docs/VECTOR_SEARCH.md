@@ -229,3 +229,16 @@ ranking under unrelated corpus changes, Unicode and literal query treatment,
 exclusions, read snapshots, read-only access and query budgets. The production
 Rust/CLI integration tests are in `tests/vector_lexical_cli.rs`; they are not
 executed by that Python model and remain pending native qualification.
+
+## Compiler-derived graph projection
+
+`vector_facts::project` consumes a selected Git-pinned file and existing
+facts-v1 JSONL, validates the logical path/source digest and accepted outcome,
+then produces declaration symbol inputs, source provenance, file DEFINES
+symbol edges and EXACT unit-local direct CALLS edges. Each edge carries the
+exact supplied fact-stream SHA-256. Duplicate call sites collapse to one edge.
+Builtin, spawn/send, uncertain, external and self-call rows are counted as
+omitted; no completeness or reachability claims follow from missing edges.
+Compiler metadata is self-reported, not authenticated. This projection does not
+replace compiler dependency receipts or canonical CFG/SSA evidence. It requires
+the file node to be included in the same atomic graph/vector publication.

@@ -43,7 +43,7 @@ pub struct Node {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Relation {
     Defines, Implements, Changes, Tests, Proves, Specifies, DependsOn,
-    EquivalentTo, DivergesFrom, SimilarTo, Supersedes, Contradicts,
+    EquivalentTo, DivergesFrom, SimilarTo, Supersedes, Contradicts, Calls,
 }
 
 impl Relation {
@@ -53,7 +53,7 @@ impl Relation {
             Self::Tests=>"tests", Self::Proves=>"proves", Self::Specifies=>"specifies",
             Self::DependsOn=>"depends_on", Self::EquivalentTo=>"equivalent_to",
             Self::DivergesFrom=>"diverges_from", Self::SimilarTo=>"similar_to",
-            Self::Supersedes=>"supersedes", Self::Contradicts=>"contradicts",
+            Self::Supersedes=>"supersedes", Self::Contradicts=>"contradicts", Self::Calls=>"calls",
         }
     }
     fn parse(s: &str) -> Result<Self> {
@@ -62,7 +62,7 @@ impl Relation {
             "tests"=>Self::Tests,"proves"=>Self::Proves,"specifies"=>Self::Specifies,
             "depends_on"=>Self::DependsOn,"equivalent_to"=>Self::EquivalentTo,
             "diverges_from"=>Self::DivergesFrom,"similar_to"=>Self::SimilarTo,
-            "supersedes"=>Self::Supersedes,"contradicts"=>Self::Contradicts,
+            "supersedes"=>Self::Supersedes,"contradicts"=>Self::Contradicts,"calls"=>Self::Calls,
             _=>return Err("unknown graph relation".into()),
         })
     }
