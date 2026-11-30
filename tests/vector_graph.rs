@@ -30,6 +30,12 @@ fn atomic_graph_publication_and_directed_walk() {
     assert!(visits[1].suggested_path);
     assert!(store.graph_walk(&s,&p,&id("concept","a"),8,1,true).is_err());
     assert_eq!(store.graph_edges(&s,&p,false).unwrap().len(),2);
+    let query=vec![1.;32];
+    let hybrid=store.hybrid_graph_search(&s,&p,&query,&id("concept","a"),8,2,false).unwrap();
+    assert_eq!(hybrid[0].identity,id("concept","b"));
+    assert_eq!(hybrid[0].channels,2);
+    assert!(hybrid.iter().all(|h|h.identity!=id("concept","a")));
+    assert_eq!(store.hybrid_graph_search(&s,&p,&query,&id("concept","a"),8,2,true).unwrap().len(),2);
     assert_eq!(store.graph_nodes(&s,&p).unwrap().len(),3);
     nodes.reverse(); edges.reverse();
     assert_eq!(store.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&edges).unwrap().inferred,0);

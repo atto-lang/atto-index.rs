@@ -179,3 +179,15 @@ graph BFS via the existing integer rank fusion primitive. Both channels use the
 same SQLite read transaction and exclude the anchor. Graph traversal is bounded
 and suggested edges remain opt-in; overflow fails rather than returning a silent
 partial ranking. FTS5 and automatic query-to-anchor selection remain open.
+
+## Graph reference qualification
+
+Independent finite graph models enumerated 52,488 bounded walk cases over
+three nodes and six possible directed edges (absent, asserted, suggested).
+All distances matched an independent frontier oracle; 5,589 cases exceeded the
+requested visit budget. The checked-in `formal/vector_graph_model.mjs` was
+executed in a JavaScript isolate. A separate local synthetic SQLite model
+passed 512 two-action publication transitions, including rollback and
+conflicting replay. These are not executions of the production Rust code.
+The production integration test also covers two-channel ranking; native Rust
+execution remains pending.
