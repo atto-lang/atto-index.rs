@@ -81,3 +81,83 @@ for(let mask=0;mask<64;mask++){
 }
 require(worlds===4096&&Object.values(witnesses).every(x=>x>0),'incomplete domain or mutant not detected');
 console.log(JSON.stringify({worlds,states,observations,maxIterations,witnesses,examples}));
+
+// Ordered write-site identities and observations at every program point.
+// Independent concrete event-state exploration versus a block-summary fixed
+// point followed by per-event transfer. Repeated writes in one block are distinct.
+function orderedAudit() {
+  const sequences=[[],['x'],['y'],['x','x'],['x','y'],['y','x'],['y','y']];
+  const site=(b,i)=>'b'+b+':write:'+i;
+  const fresh=ops=>ops.map(row=>Array.from({length:row.length+1},()=>vars.map(()=>new Set())));
+  const normalize=points=>JSON.stringify(points.map(row=>canonical(row)));
+  function concrete(edges,ops) {
+    const points=fresh(ops),seen=new Set(),pending=[[0,0,...init]];
+    while(pending.length) {
+      const [b,i,x,y]=pending.pop(),sig=JSON.stringify([b,i,x,y]);
+      if(seen.has(sig))continue;
+      seen.add(sig);points[b][i][0].add(x);points[b][i][1].add(y);
+      if(i===ops[b].length) {
+        for(const next of edges[b])pending.push([next,0,x,y]);
+      } else {
+        const values=[x,y];values[vars.indexOf(ops[b][i])]=site(b,i);
+        pending.push([b,i+1,...values]);
+      }
+    }
+    return {points,states:seen.size};
+  }
+  function abstract(edges,ops,mutant='correct') {
+    const blank=()=>Array.from({length:N},()=>vars.map(()=>new Set()));
+    const incoming=blank(),outgoing=blank(),live=Array(N).fill(false);
+    const equal=(a,b)=>a.size===b.size&&[...a].every(x=>b.has(x));
+    const id=(b,i)=>mutant==='collapse-site'?key(b,ops[b][i]):site(b,i);
+    let iterations=0,changed=true;
+    while(changed) {
+      changed=false;if(++iterations>64)throw Error('ordered fixed point did not converge');
+      for(let b=0;b<N;b++) {
+        const pred=edges.map((row,p)=>live[p]&&row.includes(b)?p:-1).filter(p=>p>=0);
+        const reached=b===0||pred.length>0;
+        const input=vars.map((v,i)=>new Set(b===0?[init[i]]:[]));
+        for(const p of pred)for(let i=0;i<2;i++)for(const d of outgoing[p][i])input[i].add(d);
+        const output=input.map((s,i)=>{
+          if(!reached)return new Set();
+          const indices=ops[b].map((v,j)=>v===vars[i]?j:-1).filter(j=>j>=0);
+          if(!indices.length)return new Set(s);
+          const j=mutant==='first-write-wins'?indices[0]:indices[indices.length-1];
+          return new Set([id(b,j)]);
+        });
+        if(live[b]!==reached||input.some((s,i)=>!equal(s,incoming[b][i]))||
+           output.some((s,i)=>!equal(s,outgoing[b][i])))changed=true;
+        live[b]=reached;incoming[b]=input;outgoing[b]=output;
+      }
+    }
+    const points=fresh(ops);
+    for(let b=0;b<N;b++)if(live[b]) {
+      let values=incoming[b].map(s=>new Set(s));
+      points[b][0]=values;
+      for(let i=0;i<ops[b].length;i++) {
+        const next=values.map(s=>new Set(s));
+        const v=vars.indexOf(ops[b][i]);next[v]=new Set([id(b,i)]);
+        points[b][i+1]=next;values=next;
+      }
+      if(mutant==='post-block-read')for(let i=0;i<ops[b].length;i++)points[b][i]=values;
+    }
+    return {points,iterations};
+  }
+  const mutants=['collapse-site','first-write-wins','post-block-read'];
+  const witnesses=Object.fromEntries(mutants.map(m=>[m,0]));
+  let worlds=0,states=0,observations=0,maxIterations=0;
+  for(let mask=0;mask<64;mask++) {
+    const edges=graph(mask);
+    for(const a of sequences)for(const b of sequences)for(const c of sequences) {
+      const ops=[a,b,c],expected=concrete(edges,ops),actual=abstract(edges,ops);
+      const target=normalize(expected.points);
+      require(target===normalize(actual.points),'ordered mismatch '+JSON.stringify({edges,ops}));
+      worlds++;states+=expected.states;observations+=ops.reduce((n,row)=>n+2*(row.length+1),0);
+      maxIterations=Math.max(maxIterations,actual.iterations);
+      for(const m of mutants)if(target!==normalize(abstract(edges,ops,m).points))witnesses[m]++;
+    }
+  }
+  require(worlds===21952&&Object.values(witnesses).every(n=>n>0),'incomplete ordered domain');
+  console.log(JSON.stringify({orderedWorlds:worlds,orderedStates:states,orderedObservations:observations,maxIterations,witnesses}));
+}
+orderedAudit();
