@@ -15,6 +15,8 @@ jobs:
           python3 -O tests/parity/frozen_inputs.py
           python3 tests/parity/pair_inventory.py
           python3 -O tests/parity/pair_inventory.py
+          python3 tests/parity/test_extended_inventory.py
+          python3 -O tests/parity/test_extended_inventory.py
           python3 tests/parity/bounded_process.py
           python3 -O tests/parity/bounded_process.py
           python3 proofs/pr-priority-owner-model.py
@@ -34,6 +36,8 @@ jobs:
           sudo apt-get update && sudo apt-get install -y z3
           z3 -smt2 formal/parity_pair_inventory.smt2 > /tmp/parity-pairs
           printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/parity-pairs
+          z3 -smt2 formal/parity_seven_inventory.smt2 > /tmp/parity-seven
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/parity-seven
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
