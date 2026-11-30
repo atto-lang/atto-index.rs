@@ -7,6 +7,12 @@ def pair_inventory(producers, declarations, receipts):
         raise ValueError("invalid producer inventory")
     if set(declarations) != set(producers):
         raise ValueError("incomplete declaration inventory")
+    for producer in producers:
+        entry = declarations[producer]
+        digest = entry.get("fact_sha256") if isinstance(entry, dict) else None
+        if (type(digest) is not str or len(digest) != 64 or
+                any(c not in "0123456789abcdef" for c in digest)):
+            raise ValueError("invalid declaration fact digest")
     expected = list(itertools.combinations(producers, 2))
     seen = {}
     for left, right, report_bytes in receipts:

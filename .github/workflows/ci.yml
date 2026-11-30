@@ -17,6 +17,8 @@ jobs:
           python3 -O tests/parity/pair_inventory.py
           python3 tests/parity/test_extended_inventory.py
           python3 -O tests/parity/test_extended_inventory.py
+          python3 -B tests/parity/test_pair_digest.py
+          python3 -B -O tests/parity/test_pair_digest.py
           python3 tests/parity/bounded_process.py
           python3 -O tests/parity/bounded_process.py
           python3 proofs/pr-priority-owner-model.py
