@@ -63,6 +63,8 @@ deny(()=>trace(invalid,'x'));
 deny(()=>traceSsaValue(JSON.stringify(loop).replace('"schema":','"schema":"bad","schema":'),unit,digest,'main/1','x'));
 deny(()=>traceScalarCfgValue(cfg,unit,digest,'select',99));
 deny(()=>traceScalarCfgValue(cfg,unit,digest,'select',-1));
+for(const id of [-0,65536,1.5,NaN,Infinity,'0',null])
+  deny(()=>traceScalarCfgValue(cfg,unit,digest,'select',id));
 deny(()=>traceScalarCfgValue(cfg,unit,'b'.repeat(64),'select',3));
 const wrong=JSON.parse(JSON.stringify(cfg));wrong.functions[0].blocks[0].term.yes.args=[1];
 deny(()=>traceScalarCfgValue(wrong,unit,digest,'select',3));
