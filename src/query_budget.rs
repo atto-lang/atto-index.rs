@@ -49,6 +49,16 @@ mod tests {
     }
 
     #[test]
+    fn removes_progress_hook_after_success() {
+        let conn = Connection::open_in_memory().unwrap();
+        let result = run(&conn, 1, Duration::ZERO, || {
+            conn.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
+        });
+        assert_eq!(result.unwrap(), 1);
+        assert_unbudgeted_query(&conn);
+    }
+
+    #[test]
     fn removes_progress_hook_after_early_error() {
         let conn = Connection::open_in_memory().unwrap();
         let result: Result<(), &str> = run(&conn, 1, Duration::ZERO, || Err("early error"));
