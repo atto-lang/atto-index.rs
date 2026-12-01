@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+// Local, explicitly supplied compiler installations only. No fetch, checkout,
+// remote carrier, fake receipt, or substitution for an unavailable compiler.
+import assert from 'node:assert/strict';
+import {mkdtempSync,readFileSync,writeFileSync,statSync,rmSync,realpathSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {auditScalarCfg} from '../formal/gradual_scalar_audit.mjs';
+
+const MAX=1048576;
+const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+const cli=fileURLToPath(new URL('./gradual-scalar-audit.mjs',import.meta.url));
+const decode=raw=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+function readArtifact(path){
+  const st=statSync(path);
+  assert.ok(st.isFile()&&st.size<=MAX&&st.size>0,'artifact size/type');
+  const raw=readFileSync(path);
+  assert.ok(raw.length>0&&raw.length<=MAX,'artifact byte budget');
+  return raw;
+}
+function run(exe,args){
+  const p=spawnSync(exe,args,{encoding:null,timeout:30000,maxBuffer:MAX,windowsHide:true});
+  if(p.error)throw p.error;
+  assert.equal(p.status,0,`${exe}: ${String(p.stderr).slice(0,2000)}`);
+  assert.equal(p.signal,null);
+  assert.ok(p.stdout.length<=MAX,'stdout budget');
+  return p.stdout;
+}
+function inspect(raw,source,unit,producer,opcode){
+  const doc=decode(raw);
+  assert.equal(doc.producer,producer);
+  assert.equal(doc.unit,unit);
+  assert.equal(doc.source_sha256,hash(source));
+  const analysis=auditScalarCfg(doc,'calculate');
+  assert.equal(analysis.coverage,'scalar_arithmetic_model_only');
+  assert.equal(analysis.obligations.length,1);
+  const row=analysis.obligations[0];
+  assert.equal(row.op,opcode);
+  assert.equal(row.result,'unknown'); // unconstrained parameter inputs
+  assert.equal(row.disposition,'no_change_requested');
+  const fn=doc.functions.find(f=>f.name==='calculate');
+  const defs=new Map(fn.blocks.flatMap(b=>b.ops.map(o=>[o.id,o])));
+  const left=defs.get(row.left),right=defs.get(row.right);
+  assert.equal(left.op,'Argument');assert.equal(left.integer,'0');
+  assert.equal(right.op,'Argument');assert.equal(right.integer,'1');
+  return {producer,source_sha256:hash(source),raw_cfg_sha256:hash(raw),
+    op:row.op,result:row.result,disposition:row.disposition};
+}
+const cases=[
+  ['add','a + b','40, 2','CheckedAdd'],
+  ['subtract','a - b','44, 2','CheckedSubtract'],
+  ['multiply','a * b','6, 7','CheckedMultiply'],
+];
+try {
+  assert.equal(process.argv.length,4,'usage: node tools/gradual-scalar-live-parity.mjs /absolute/attoc /absolute/oreslang-jsc.mjs');
+  const rust=realpathSync(process.argv[2]),js=realpathSync(process.argv[3]);
+  assert.ok(statSync(rust).isFile()&&statSync(js).isFile(),'local compiler paths required');
+  const root=mkdtempSync(join(tmpdir(),'atto-live-cfg-'));
+  try {
+    const receipts=[];
+    for(const [name,expression,args,op] of cases){
+      const src=join(root,name+'.atto'),unit='src/'+name+'.atto';
+      const source=Buffer.from('fnc calculate(int a, int b): int { return '+expression+'; }\n'+
+        'pub fnc main(): int { return calculate('+args+'); }\n');
+      writeFileSync(src,source,{flag:'wx'});
+      const wasm=join(root,name+'.wasm'),esm=join(root,name+'.mjs');
+      const cfgPath=join(root,name+'.cfg.json'),reportPath=join(root,name+'.report.json');
+      const rustCfg=run(rust,['--index-cfg-v1',src,unit]);
+      const rustReport=run(rust,['--verify-audit-scalar-v1',src,unit,'calculate']);
+      run(rust,[src,'-o',wasm]);
+      writeFileSync(cfgPath,rustCfg,{flag:'wx'});writeFileSync(reportPath,rustReport,{flag:'wx'});
+      const comparison=decode(run(process.execPath,[cli,'--compare-rust',cfgPath,src,'calculate',reportPath,wasm]));
+      assert.equal(comparison.status,'MODEL_AGREEMENT_ONLY');
+      assert.equal(comparison.coverage,'scalar_arithmetic_model_only');
+      assert.equal(comparison.obligations,1);
+      const wasmBytes=readArtifact(wasm);
+      assert.equal(comparison.guest_sha256,hash(wasmBytes));
+      const rustFacts=inspect(rustCfg,source,unit,'atto-source.rs',op);
+      const jsCfg=run(process.execPath,[js,'--index-cfg-v1',src,unit]);
+      const jsFacts=inspect(jsCfg,source,unit,'atto-source.js',op);
+      run(process.execPath,[js,'--atto-scalar-v1',src,'--out='+esm]);
+      const esmBytes=readArtifact(esm);
+      // Use separate bounded processes; executing a compiler's generated guest
+      // is not part of the model comparison CLI itself.
+      const wg=run(process.execPath,['--input-type=module','-e',
+        'import fs from "node:fs";const {instance}=await WebAssembly.instantiate(fs.readFileSync(process.argv[1]),{});const r=instance.exports.main();if(r!==42&&r!==42n)process.exit(1);console.log("42")',wasm]);
+      const jg=run(process.execPath,['--input-type=module','-e',
+        'import {pathToFileURL} from "node:url";const m=await import(pathToFileURL(process.argv[1]).href);if(m.main()!==42n)process.exit(1);console.log("42")',esm]);
+      assert.equal(wg.toString(),'42\n');assert.equal(jg.toString(),'42\n');
+      assert.ok(readFileSync(src).equals(source),'source changed');
+      receipts.push({fixture:name,source_sha256:hash(source),rust:{...rustFacts,guest_sha256:hash(wasmBytes),model_agreement:comparison.status,guest_result:42},
+        js:{...jsFacts,guest_sha256:hash(esmBytes),guest_result:42}});
+    }
+    console.log(JSON.stringify({schema:'atto-gradual-local-parity-v1',status:'LOCAL_SELECTED_PROFILE_EXECUTED',
+      evidence:'LOCAL_UNATTESTED',check_elision:false,fixtures:receipts}));
+  } finally {rmSync(root,{recursive:true,force:true});}
+} catch(e) {
+  console.error('E_LIVE_SCALAR_PARITY: '+e.message);process.exitCode=1;
+}
