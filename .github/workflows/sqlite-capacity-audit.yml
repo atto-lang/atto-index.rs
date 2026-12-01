@@ -1,0 +1,27 @@
+name: SQLite capacity recovery reference audit
+on:
+  pull_request:
+    paths:
+      - 'formal/sqlite_capacity_model.py'
+      - '.github/workflows/sqlite-capacity-audit.yml'
+permissions:
+  contents: read
+jobs:
+  capacity-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Execute exact-head SQLite reference tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          python3 --version
+          python3 formal/sqlite_capacity_model.py
+          python3 -O formal/sqlite_capacity_model.py
+          echo SQLITE_REFERENCE_ONLY_NOT_RUST_STORE_QUALIFICATION
