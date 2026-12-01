@@ -183,20 +183,22 @@ fn fact_bindings(nodes:&[Node],edges:&[Edge])->Result<()> {
         if n.identity.kind!="symbol"{continue;}
         if let Provenance::Source{path,blob,source_sha256}=&n.provenance {
             if let Some(&(expected_blob,expected_source,digest))=files.get(path.as_str()){
-                if blob!=expected_blob||source_sha256!=expected_source {
+                if blob.as_str()!=expected_blob||source_sha256.as_str()!=expected_source {
                     return Err("symbol source does not match compiler file receipt".into());
                 }
                 symbols.insert(n.identity.clone(),(path.as_str(),digest));
             }
         }
     }
+    let mut definitions:BTreeSet<_>=symbols.keys().cloned().collect();
     for e in edges {
         if e.suggested {continue;}
         if e.relation==Relation::Defines {
             if let Some(&(path,digest))=symbols.get(&e.to) {
-                if e.from.kind!="file"||e.from.key!=path||e.evidence_sha256!=digest {
+                if e.from.kind!="file"||e.from.key.as_str()!=path||e.evidence_sha256.as_str()!=digest {
                     return Err("definition edge does not match compiler file receipt".into());
                 }
+                definitions.remove(&e.to);
             } else if e.from.kind=="file"&&files.contains_key(e.from.key.as_str()) {
                 return Err("definition edge lacks matching compiler symbol".into());
             }
@@ -211,6 +213,7 @@ fn fact_bindings(nodes:&[Node],edges:&[Edge])->Result<()> {
             }
         }
     }
+    if !definitions.is_empty(){return Err("missing compiler definition edges".into());}
     Ok(())
 }
 
@@ -325,6 +328,20 @@ fn parse(raw: &str, s: &Scope<'_>) -> Result<(Vec<Node>,Vec<Edge>)> {
     }
     if canonical(s,&nodes,&edges)?!=raw { return Err("noncanonical stored graph".into()); }
     Ok((nodes,edges))
+}
+
+pub(super) fn required(p:&Profile<'_>)->bool {
+    p.template==crate::vector_facts::TEMPLATE || p.template.starts_with("raw-git-history-v1:")
+}
+
+// Reserved evidence profiles must not return vector/lexical hits if the
+// graph is missing or disagrees with the same transaction's inventory.
+pub(super) fn require_receipt(tx:&Transaction<'_>,s:&Scope<'_>,p:&Profile<'_>)->Result<()> {
+    if required(p) {
+        let (nodes,_)=parse(&load(tx,s,p)?,s)?;
+        check_inventory(tx,s,p,&nodes)?;
+    }
+    Ok(())
 }
 
 pub(super) fn check_profile(p:&Profile<'_>,nodes:&[Node])->Result<()>{

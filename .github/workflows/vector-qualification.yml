@@ -10,14 +10,23 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: dtolnay/rust-toolchain@stable
       - name: Exact head and receipt model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          git rev-parse HEAD
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
+          git diff --exit-code HEAD --
+          printf 'QUALIFIED_SOURCE_HEAD=%s TREE=%s\n' "$EXPECTED_HEAD" "$(git rev-parse 'HEAD^{tree}')"
           node formal/vector_receipt_model.mjs
           node formal/vector_history_model.mjs
           node formal/vector_history_binding_model.mjs
           python3 formal/vector_declaration_history.py
           python3 -O formal/vector_declaration_history.py
       - name: Execute vector Rust and CLI regressions
-        run: cargo test --release --locked --test vector_facts --test vector_git --test vector_graph --test vector_lexical_cli --test vector_projection
+        run: |
+          cargo test --release --locked --lib vector
+          cargo test --release --locked --test vector_facts --test vector_git --test vector_graph --test vector_lexical_cli --test vector_projection

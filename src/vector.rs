@@ -181,6 +181,7 @@ impl VectorStore {
     /// this API does not authenticate Git objects, model weights or provider output.
     pub fn publish(&mut self, s: &Scope<'_>, p: &Profile<'_>, entries: &[Entry]) -> Result<()> {
         validate(s, p)?;
+        if graph::required(p) { return Err("evidence profile requires atomic graph publication".into()); }
         if entries.len() > row_limit(p.dimensions) {
             return Err("vector snapshot exceeds exact-search budget".into());
         }
@@ -275,6 +276,7 @@ impl VectorStore {
         provider:&mut impl EmbeddingProvider, graph_data:Option<(&[graph::Node],String)>,
     ) -> Result<Publication> {
         validate(s, p)?;
+        if graph::required(p) && graph_data.is_none() { return Err("evidence profile requires atomic graph publication".into()); }
         if inputs.len() > row_limit(p.dimensions) {
             return Err("vector snapshot exceeds exact-search budget".into());
         }
@@ -375,6 +377,7 @@ impl VectorStore {
 
     fn search_tx(tx: &Transaction<'_>, s: &Scope<'_>, p: &Profile<'_>, query: &[f32], k: usize, exclude: Option<(&str,&str)>) -> Result<Vec<Hit>> {
         let qnorm = norm(query, p.dimensions)?;
+        graph::require_receipt(tx,s,p)?;
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM vector_snapshots_v1 WHERE repository=?1 AND commit_id=?2 AND model=?3 AND revision=?4 AND template=?5 AND dimensions=?6)",
             params![s.repository,s.commit,p.model,p.revision,p.template,p.dimensions as i64],

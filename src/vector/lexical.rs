@@ -17,6 +17,7 @@ fn expression(query:&str)->Result<String> {
 }
 
 fn lexical_tx(tx:&Transaction<'_>,s:&Scope<'_>,p:&Profile<'_>,expr:&str,exclude:Option<&Identity>,k:usize)->Result<Vec<Identity>> {
+    graph::require_receipt(tx,s,p)?;
     let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM vector_snapshots_v1 WHERE repository=?1 AND commit_id=?2 AND model=?3 AND revision=?4 AND template=?5 AND dimensions=?6)",
         params![s.repository,s.commit,p.model,p.revision,p.template,p.dimensions as i64],|r|r.get(0)).map_err(err)?;
     if !exists { return Err("missing vector publication".into()); }

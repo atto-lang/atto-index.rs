@@ -391,3 +391,15 @@ body-equivalence proofs. Independent JS comparison of the five checked-in
 Rust/Java fixture pairs (16 declarations) produced identical classifications
 for 48 synthetic canonical projection mutations (add/remove/suspension flip).
 Those mutations are not regenerated compiler facts or actual source changes.
+
+## Qualification and evidence-profile closure
+
+The focused workflow now checks out the exact pull-request head (or push SHA),
+verifies the index tree and tracked worktree, and runs vector library unit tests
+as well as the integration binaries. The reserved facts v2 and parent-specific
+history profiles reject vector-only writes. Vector, related and lexical reads
+validate the required graph and inventory in the same transaction. Every symbol
+bound to a compiler file receipt requires its nonsuggested DEFINES edge.
+This closes missing-receipt admission, not producer authentication. Older
+incomplete publications fail closed; a valid graph can be attached explicitly.
+Native qualification remains pending.

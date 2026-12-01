@@ -99,7 +99,41 @@ fn fact_graph_rejects_disagreeing_symbol_and_edge_receipts(){
     assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&[f.clone(),bad_symbol],std::slice::from_ref(&edge)).is_err());
     let mut bad_edge=edge.clone();bad_edge.evidence_sha256=hash(b"other facts");
     let nodes=[f,symbol];
+    assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&[]).is_err());
     assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&[bad_edge]).is_err());
     db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,std::slice::from_ref(&edge)).unwrap();
     assert_eq!(db.graph_edges(&s,&p,false).unwrap(),vec![edge]);
+}
+
+#[test]
+fn reserved_profiles_require_graph_and_reject_missing_receipts_on_reads(){
+    use atto_index::vector::Entry;
+    let s=Scope{repository:"repo",commit:"1111111111111111111111111111111111111111"};
+    let p=Profile{model:MODEL,revision:REVISION,template:atto_index::vector_facts::TEMPLATE,dimensions:32};
+    let bytes=b"empty source";
+    let input=Input{kind:"file",key:"a.atto",bytes};
+    let mut db=VectorStore::open(Path::new(":memory:")).unwrap();
+    let mut provider=LocalHash;
+    let entry=Entry{kind:"file".into(),key:"a.atto".into(),input_sha256:hash(bytes),vector:vec![1.;32]};
+    assert!(db.publish(&s,&p,std::slice::from_ref(&entry)).is_err());
+    assert!(db.publish_inputs(&s,&p,std::slice::from_ref(&input),&mut provider).is_err());
+    assert!(db.search(&s,&p,&[1.;32],1).is_err());
+    // Simulate an earlier version's incomplete publication through direct SQL.
+    let root=std::env::temp_dir().join(format!("atto-vector-receipt-{}-{}.sqlite",std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch{fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+    let scratch=Scratch(root);
+    let mut persisted=VectorStore::open(&scratch.0).unwrap();
+    let node=Node{identity:id("file","a.atto"),input_sha256:hash(bytes),provenance:Provenance::SourceFacts{
+        path:"a.atto".into(),blob:"2".repeat(40),source_sha256:hash(bytes),facts_sha256:hash(b"facts"),
+        compiler:"synthetic".into(),compiler_version:"1".into(),compiler_git_sha:None}};
+    persisted.publish_inputs_with_graph(&s,&p,&[input],&mut provider,&[node],&[]).unwrap();
+    assert_eq!(persisted.search(&s,&p,&[1.;32],1).unwrap().len(),1);
+    let sql=rusqlite::Connection::open(&scratch.0).unwrap();
+    sql.execute("DELETE FROM vector_graph_v1",[]).unwrap();
+    assert!(persisted.search(&s,&p,&[1.;32],1).is_err());
+    assert!(persisted.related(&s,&p,"file","a.atto",1).is_err());
+    assert!(persisted.lexical_search(&s,&p,"a",1).is_err());
+    assert!(persisted.hybrid_search(&s,&p,"a",&[1.;32],1,None,0,false).is_err());
 }
