@@ -13,7 +13,11 @@ const cases=[
  ['intermediate','(a + b) - b','9223372036854775807, 1','7f1d18d4959efef754424d1884e81a3483a77938a0d5a37b5ea402e49582a0d9']
 ];
 assert.equal(process.argv.length,6,'usage: node tools/gradual-scalar-wasm-parity.mjs /wasm-tree /llvm-compiler /clang /wasm-ld');
-const [repo,compiler,clang,wasmLinker]=process.argv.slice(2).map(p=>fs.realpathSync(p));
+const [repo,compiler,clang]=process.argv.slice(2,5).map(p=>fs.realpathSync(p));
+// LLD selects its driver from argv[0]; preserve the wasm-ld symlink name.
+const wasmLinker=path.resolve(process.argv[5]);
+assert.match(path.basename(wasmLinker),/^wasm-ld(?:-[0-9]+)?$/);
+fs.accessSync(wasmLinker,fs.constants.X_OK);
 const {compileOresToWasm,readBoundedRegularFile}=await import(pathToFileURL(path.join(repo,'scripts/compile-ores.mjs')).href);
 const compilerSha256=hash((await readBoundedRegularFile(compiler,256*1024*1024)).bytes);
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'atto-gradual-wasm-'));
