@@ -60,3 +60,24 @@ if(rust){
    console.log('PATH_SMT_COMPILER_EXECUTED models=2 MODEL_ONLY');
  }finally{rmSync(root,{recursive:true,force:true});}
 }
+
+// Unreachable normal paths cannot regain satisfiability, but siblings may.
+const prefix=doc(fn('guarded',['int'],[
+ block('b0',[arg(0,0),c(1,1),bin(2,'int','CheckedAdd',0,1),c(3,0),bin(4,'bool','GreaterThanI64',2,3)],branch(4,edge('yes'),edge('no'))),
+ block('yes',[bin(5,'int','CheckedSubtract',2,1)],ret(5)),
+ block('no',[bin(6,'int','CheckedSubtract',2,1)],ret(6))
+]));
+const pm=buildPathSmt(prefix,'guarded');
+const tr=(m,status)=>m.queries.flatMap((q,i)=>[q.label,status[i]]).join('\n')+'\n';
+assert.equal(pm.queries.length,8);
+for(const status of [
+ ['unsat','unsat','sat','unsat','sat','unsat','unsat','unsat'],
+ ['unsat','unknown','unknown','sat','unknown','unsat','unsat','unsat'],
+ ['unsat','unsat','unknown','unknown','sat','unsat','unsat','unsat'],
+ ['unsat','unsat','unsat','unsat','unsat','sat','unsat','sat'],
+])assert.throws(()=>classifyPathSmt(pm,tr(pm,status)),/inconsistent path transcript/);
+const sm=buildPathSmt(phi,'guarded');
+const sibling=['unsat','unsat','unsat','sat','unsat','sat'];
+assert.equal(classifyPathSmt(sm,tr(sm,sibling)).normalReturns[1].status,'sat');
+assert.equal(classifyPathSmt(pm,tr(pm,['unsat','unknown','unknown','unknown','unknown','unknown','unknown','unknown'])).check_elision,false);
+console.log('PATH_SCOPE_CONSISTENCY rejected=4 conservative_controls=2 MODEL_ONLY');

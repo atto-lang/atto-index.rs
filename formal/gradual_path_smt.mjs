@@ -21,9 +21,9 @@ export function buildPathSmt(doc,selected='main'){
     '(define-fun valid ((x Int)) Bool (and (<= (- 9223372036854775808) x) (<= x 9223372036854775807)))'];
   const queries=[]; let serial=0,fuel=0,visits=0,returns=0;
   const emit=x=>lines.push(x);
-  const query=(kind,site,predicate)=>{
+  const query=(kind,site,scope,predicate)=>{
     if(queries.length>=256)throw Error('path query budget');
-    const label='q'+queries.length;queries.push({label,kind,site});
+    const label='q'+queries.length;queries.push({label,kind,site,scope:[...scope]});
     emit('(echo "'+label+'")');emit('(push)');
     if(predicate)emit('(assert '+predicate+')');
     emit('(check-sat)');emit('(pop)');
@@ -39,10 +39,10 @@ export function buildPathSmt(doc,selected='main'){
   const bin={CheckedAdd:'+',CheckedSubtract:'-',CheckedMultiply:'*',
     LessThanI64:'<',LessThanOrEqualI64:'<=',GreaterThanI64:'>',GreaterThanOrEqualI64:'>=',
     EqualI64:'=',NotEqualI64:'distinct',EqualBool:'=',NotEqualBool:'distinct',XorBool:'xor'};
-  function walk(id,incoming,values,ancestors,route){
+  function walk(id,incoming,values,ancestors,route,parentScope){
     if(ancestors.includes(id))throw Error('cycle requires invariant');
     if(++visits>128)throw Error('path expansion budget');
-    const b=map.get(id),env=new Map(values),stack=[...ancestors,id];
+    const b=map.get(id),env=new Map(values),stack=[...ancestors,id],scope=[...parentScope,visits];
     b.params.forEach((p,i)=>env.set(p.id,incoming[i]));
     const read=id=>{if(!env.has(id))throw Error('missing path operand');return env.get(id)};
     for(const o of b.ops){
@@ -56,23 +56,23 @@ export function buildPathSmt(doc,selected='main'){
         v=bind(o.type,'('+bin[o.op]+' '+read(o.left)+' '+read(o.right)+')');
         if(o.op.startsWith('Checked')){
           const site=route+'/'+id+':'+o.id+':'+o.op;
-          query('reachable',site);query('overflow',site,'(not (valid '+v+'))');bound(v);
+          query('reachable',site,scope);query('overflow',site,scope,'(not (valid '+v+'))');bound(v);
         }
       }else throw Error('unsupported path opcode');
       env.set(o.id,v);
     }
     const t=b.term;
-    if(t.op==='return'){++returns;query('normal_return',route+'/'+id);return}
+    if(t.op==='return'){++returns;query('normal_return',route+'/'+id,scope);return}
     const edge=(e,suffix,condition)=>{
       const actual=e.args.map(read);
       emit('(push)');if(condition)emit('(assert '+condition+')');
-      walk(e.target,actual,env,stack,route+'/'+id+suffix);
+      walk(e.target,actual,env,stack,route+'/'+id+suffix,scope);
       emit('(pop)');
     };
     if(t.op==='jump')edge(t.edge,':jump');
     else {const c=read(t.condition);edge(t.yes,':true',c);edge(t.no,':false','(not '+c+')')}
   }
-  walk(f.entry,[],new Map(),[],selected);
+  walk(f.entry,[],new Map(),[],selected,[]);
   return {schema:'atto-gradual-path-smt-v1',producer:doc.producer,unit:doc.unit,source_sha256:doc.source_sha256,
     selected,queries,script:lines.join('\n')+'\n',returns,evidence:'model_only',check_elision:false};
 }
@@ -85,6 +85,14 @@ export function classifyPathSmt(model,out){
     if(lines[2*i]!==q.label||!['sat','unsat','unknown'].includes(status))throw Error('path transcript order/status');
     return {...q,status};
   });
+  // Every child scope adds constraints. A proven unreachable prefix cannot
+  // regain reachability; sibling visits, even at the same join block, are distinct.
+  const unreachable=new Set();
+  for(const row of rows){
+    if(!Array.isArray(row.scope)||!row.scope.length||row.scope.some(n=>!Number.isSafeInteger(n)||n<1||n>128))throw Error('path scope inventory');
+    if(row.status==='sat'&&row.scope.some(n=>unreachable.has(n)))throw Error('inconsistent path transcript');
+    if(row.kind==='reachable'&&row.status==='unsat')unreachable.add(row.scope.at(-1));
+  }
   const obligations=[],normalReturns=[];
   for(let i=0;i<rows.length;i++){
     const a=rows[i];
