@@ -448,3 +448,16 @@ the production open method enables WAL. Focused CI runs it on the exact
 checked-out source before native qualification.
 
 The expanded DDL test separates malformed cache inserts from conflicts by using a fresh repository key; it independently tests entry blob length and invalid snapshot dimensions. The final model passed 34 checks in each Python mode. `formal/vector_cache_key.smt2` models exact cache and snapshot key equality. Local libz3 returned three UNSAT and three SAT results, including cross-commit reuse and separation witnesses for repository and dimension omissions. This is a key-model theorem, not a proof of production Rust or SQLite internals.
+
+## Source-bound checked-in compiler fixture qualification
+
+`formal/vector_fixture_parity.mjs` independently checks the exact source
+SHA-256, logical path, declared producer, accepted outcome, ordered parameter
+inventory, canonical declaration input digests and exact local call topology
+for five existing Rust/Java fixture pairs. The core audit function ran against
+all ten fetched fact streams in a JS isolate using an independently checked
+ASCII SHA-256 implementation: 16 matching declarations, 11 matching distinct
+call edges, two omitted calls per backend and 40 rejected negative controls
+(stale source, wrong path, wrong producer and missing parameter). The
+committed Node wrapper uses native SHA-256 and is scheduled in focused CI.
+This is existing-fixture parity, not fresh compiler execution or Rust refinement.
