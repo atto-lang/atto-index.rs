@@ -4,6 +4,17 @@
 // recursion summary is inferred. Solver text is generated, not source text.
 import {verifyScalarCfg} from './scalar_cfg_checker.mjs';
 export function buildCallSmt(doc, selected='main') {
+  // Preflight before the independent dominance checker; do not pass an
+  // oversized externally supplied document into its graph construction.
+  if(!doc||!Array.isArray(doc.functions)||doc.functions.length>65)throw Error('call model function budget');
+  let blocks=0,defs=0;
+  for(const f of doc.functions){
+    if(!f||!Array.isArray(f.blocks)||(blocks+=f.blocks.length)>128)throw Error('call model block budget');
+    for(const b of f.blocks){
+      if(!b||!Array.isArray(b.ops)||!Array.isArray(b.params)||
+         (defs+=b.ops.length+b.params.length)>4096)throw Error('call model definition budget');
+    }
+  }
   const inventory=verifyScalarCfg(doc);
   if(inventory.blocks>128||inventory.definitions>4096||inventory.uses>16384)
     throw Error('call model document budget');
@@ -75,6 +86,7 @@ export function classifyCallSmt(model,output){
       throw Error('solver transcript order or status');
     return {...q,status:lines[2*i+1]};
   });
+  if(rows.length<1||rows.length%2!==1||rows.at(-1).kind!=='normal_return')throw Error('query inventory');
   const obligations=[];
   for(let i=0;i<rows.length-1;i+=2){
     const a=rows[i],b=rows[i+1];
