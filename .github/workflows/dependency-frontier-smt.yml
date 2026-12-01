@@ -1,0 +1,31 @@
+name: Dependency frontier SMT laws
+on:
+  pull_request:
+    paths:
+      - 'formal/dependency_frontier_laws.smt2'
+      - 'src/dependencies.rs'
+      - '.github/workflows/dependency-frontier-smt.yml'
+permissions:
+  contents: read
+jobs:
+  frontier-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Check exact-head invalidation laws
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/dependency_frontier_laws.smt2 > "$RUNNER_TEMP/frontier-results"
+          printf '%s\n' sat unsat unsat unsat unsat unsat sat sat sat unsat sat | diff - "$RUNNER_TEMP/frontier-results"
+          cat "$RUNNER_TEMP/frontier-results"
+          echo FRONTIER_LOCAL_LAWS_ONLY_6_PROOFS_5_SAT_CONTROLS
