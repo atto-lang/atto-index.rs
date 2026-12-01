@@ -433,3 +433,16 @@ producer authenticity or Rust refinement.
 The symbolic datatype model `formal/vector_relation.smt2` was executed locally
 with libz3: four UNSAT and two SAT results. It checks the abstract vocabulary
 boundary and ordinary/suggested compatibility, not production refinement.
+
+## Actual-DDL SQL reference qualification
+
+`formal/vector_sql_schema.py` extracts both vector DDL strings from the Rust
+source files and executes them against SQLite. It independently exercises
+transaction rollback at four stages, foreign keys, composite key isolation,
+cache-conflict rollback, blob-length checks, WAL read snapshots and cascade
+behavior. Local execution against the reproduced production DDL passed 29
+checks in both normal and optimized Python (SQLite 3.46.1). The test uses
+an independent SQL transaction implementation and explicitly enables WAL;
+this does not establish Rust execution, Rust transaction refinement, or that
+the production open method enables WAL. Focused CI runs it on the exact
+checked-out source before native qualification.
