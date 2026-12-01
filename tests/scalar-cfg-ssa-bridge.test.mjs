@@ -184,3 +184,15 @@ for(const op of ops)for(const swap of [false,true])for(const k of limits){
 }
 if(modelSafeSamples===0)throw Error('vacuous concrete oracle');
 console.log(JSON.stringify({concreteCases,modelSafeSamples}));
+
+import {createHash as bindingHash} from 'node:crypto';
+import {deriveBoundDivisionCandidates} from '../tools/scalar-division-bound.mjs';
+const boundSource=Buffer.from('synthetic source identity only');
+const byteHash=b=>bindingHash('sha256').update(b).digest('hex');
+const boundDoc=make();boundDoc.source_sha256=byteHash(boundSource);
+const boundBytes=Buffer.from(JSON.stringify(boundDoc));
+const boundPins={unit,producer:boundDoc.producer,source_sha256:boundDoc.source_sha256,cfg_sha256:byteHash(boundBytes)};
+const bound=deriveBoundDivisionCandidates(boundSource,boundBytes,boundPins);
+if(bound.candidates[0].model_result!=='model_safe'||bound.identity.cfg_sha256!==boundPins.cfg_sha256||bound.producer_attested||bound.check_elision_authorized)throw Error('bound candidate mismatch');
+let changedDenied=false;try{deriveBoundDivisionCandidates(boundSource,Buffer.concat([boundBytes,Buffer.from('\n')]),boundPins);}catch{changedDenied=true;}if(!changedDenied)throw Error('stale CFG bytes accepted');
+console.log(JSON.stringify({boundPipelineCases:2}));
