@@ -101,3 +101,67 @@ fn invalid_or_stale_inputs_fail_closed() {
     invalid.interface = "not-a-digest".into();
     assert!(round_frontier(&old, &BTreeMap::from([("provider".into(), Some(invalid))])).is_err());
 }
+
+// Same bounded cohort as the independent SQL oracle, but call the actual
+// Rust planner. One dimension per ordered non-self pair in this cohort;
+// the existing two-node tests cover simultaneous dimensions on one pair.
+#[test]
+fn exhaustive_three_declaration_dimension_frontiers() {
+    let names = ["a", "b", "c"];
+    let dims = [Dimension::Interface, Dimension::Implementation, Dimension::Analysis];
+    let edges: Vec<_> = names.iter().flat_map(|&a|
+        names.iter().filter(move |&&b| a != b).map(move |&b| (a, b))
+    ).collect();
+    let fps: Vec<_> = (0..8).map(fingerprints).collect();
+    let mut scenarios = Vec::new();
+    for name in names {
+        for mask in 0..8u8 {
+            scenarios.push(BTreeMap::from([(name, Some(mask))]));
+        }
+        scenarios.push(BTreeMap::from([(name, None)]));
+    }
+    for i in 0..names.len() {
+        for j in i + 1..names.len() {
+            scenarios.push(BTreeMap::from([(names[i], Some(1)), (names[j], Some(6))]));
+        }
+    }
+    assert_eq!(scenarios.len(), 30);
+    let mut count = 0;
+    for graph in 0..4096usize {
+        let mut old: Manifest = names.iter().map(|&n| (n.to_owned(), entry(0))).collect();
+        let mut selected = Vec::new();
+        for (i, &(owner, target)) in edges.iter().enumerate() {
+            let label = (graph >> (2 * i)) & 3;
+            if label == 0 {
+                continue;
+            }
+            let d = label - 1;
+            old.get_mut(owner).unwrap().dependencies.insert(Dependency {
+                target: target.into(),
+                dimension: dims[d],
+                consumed: consumed(&fps[0], dims[d]),
+            });
+            selected.push((owner, target, d));
+        }
+        for scenario in &scenarios {
+            let replacements: BTreeMap<String, Option<Fingerprints>> = scenario.iter()
+                .map(|(&n, &mask)| (n.to_owned(), mask.map(|m| fps[usize::from(m)].clone())))
+                .collect();
+            let mut expected = BTreeSet::new();
+            for &(owner, target, d) in &selected {
+                if scenario.contains_key(owner) {
+                    continue;
+                }
+                if let Some(mask) = scenario.get(target) {
+                    if mask.is_none_or(|m| m & (1 << d) != 0) {
+                        expected.insert(owner.to_owned());
+                    }
+                }
+            }
+            assert_eq!(round_frontier(&old, &replacements).unwrap(), expected,
+                       "graph {graph}, scenario {scenario:?}");
+            count += 1;
+        }
+    }
+    assert_eq!(count, 122_880);
+}
