@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/sqlite_capacity_model.py'
+      - 'formal/sqlite_busy_model.py'
       - '.github/workflows/sqlite-capacity-audit.yml'
 permissions:
   contents: read
@@ -24,4 +25,6 @@ jobs:
           python3 --version
           python3 formal/sqlite_capacity_model.py
           python3 -O formal/sqlite_capacity_model.py
+          python3 formal/sqlite_busy_model.py
+          python3 -O formal/sqlite_busy_model.py
           echo SQLITE_REFERENCE_ONLY_NOT_RUST_STORE_QUALIFICATION
