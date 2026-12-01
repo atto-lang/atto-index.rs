@@ -227,3 +227,86 @@ pub fn changes(repo:&Path,parent:&str,child:&str,paths:&[String])->Result<Vec<Fi
     }
     Ok(out)
 }
+
+#[derive(Debug,PartialEq,Eq)]
+pub struct DeclarationChange {
+    pub key:String,
+    pub before_sha256:Option<String>,
+    pub after_sha256:Option<String>,
+}
+impl DeclarationChange {
+    pub fn kind(&self)->&'static str {
+        match (&self.before_sha256,&self.after_sha256){
+            (None,Some(_))=>"added",
+            (Some(_),None)=>"removed",
+            (Some(a),Some(b)) if a==b=>"unchanged_projection",
+            (Some(_),Some(_))=>"changed_projection",
+            (None,None)=>"absent",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct DeclarationDelta {
+    pub before_source_sha256:String,
+    pub after_source_sha256:String,
+    pub before_facts_sha256:String,
+    pub after_facts_sha256:String,
+    pub compiler:String,
+    pub compiler_version:String,
+    pub compiler_git_sha:String,
+    pub declarations:Vec<DeclarationChange>,
+}
+
+fn sha256(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
+
+fn producer(unit:&facts::Unit)->Result<(&str,&str,&str)> {
+    let revision=unit.compiler_git_sha.as_deref().filter(|s|oid(s)).ok_or("declaration history requires a full compiler revision")?;
+    for value in [&unit.compiler,&unit.compiler_version] {
+        if value.trim().is_empty()||value.len()>1024||value.chars().any(char::is_control){
+            return Err("invalid declaration history producer metadata".into());
+        }
+    }
+    Ok((&unit.compiler,&unit.compiler_version,revision))
+}
+
+/// Compare canonical declaration projections for a selected file present in
+/// both direct-parent revisions. Rehash both Git blobs and require matching
+/// declared producer name, version and full revision. This does not authenticate
+/// the compiler, its flags or receipt completeness, nor compare function bodies.
+/// Renames and changed function IDs appear as removal/addition, not inferred matches.
+pub fn declaration_changes(repo:&Path,parent:&str,child:&str,path:&str,before_facts:&str,after_facts:&str)->Result<DeclarationDelta>{
+    if before_facts.len()>32*1024*1024||after_facts.len()>32*1024*1024 {
+        return Err("declaration history facts exceed budget".into());
+    }
+    let change=changes(repo,parent,child,&[path.to_owned()])?.pop().ok_or("missing tree comparison")?;
+    let old_entry=change.before.ok_or("declaration history requires both live files")?;
+    let new_entry=change.after.ok_or("declaration history requires both live files")?;
+    let old_file=file(repo,parent,path)?;
+    let new_file=file(repo,child,path)?;
+    if old_file.blob!=old_entry.blob||old_file.mode!=old_entry.mode||new_file.blob!=new_entry.blob||new_file.mode!=new_entry.mode {
+        return Err("declaration history tree entries differ".into());
+    }
+    let old=facts::parse(before_facts)?;
+    let new=facts::parse(after_facts)?;
+    let identity=producer(&old)?;
+    if identity!=producer(&new)?{return Err("declaration history producer mismatch".into());}
+    let a=declarations_for_file(&old_file,before_facts)?;
+    let b=declarations_for_file(&new_file,after_facts)?;
+    // Equal source and declared producer with different projections is evidence
+    // disagreement, not a historical declaration change.
+    if old_file.source_sha256==new_file.source_sha256&&a!=b {
+        return Err("equal source has contradictory declaration projections".into());
+    }
+    let mut rows=std::collections::BTreeMap::<String,(Option<String>,Option<String>)>::new();
+    for symbol in a {
+        rows.entry(symbol.key).or_default().0=Some(sha256(&symbol.bytes));
+    }
+    for symbol in b {
+        rows.entry(symbol.key).or_default().1=Some(sha256(&symbol.bytes));
+    }
+    let declarations=rows.into_iter().map(|(key,(before_sha256,after_sha256))|DeclarationChange{key,before_sha256,after_sha256}).collect();
+    Ok(DeclarationDelta{before_source_sha256:old_file.source_sha256,after_source_sha256:new_file.source_sha256,
+        before_facts_sha256:sha256(before_facts.as_bytes()),after_facts_sha256:sha256(after_facts.as_bytes()),
+        compiler:identity.0.to_owned(),compiler_version:identity.1.to_owned(),compiler_git_sha:identity.2.to_owned(),declarations})
+}

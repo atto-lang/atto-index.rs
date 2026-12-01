@@ -157,6 +157,19 @@ fn history_embed(a:&[String],parent:&str,template:&str)->Result<Value>{
 }
 
 pub fn run(a:&[String])->Result<Value>{
+    if a.first().map(String::as_str)==Some("declaration-changes"){
+        if a.len()!=7{return Err("usage: atto-index vector declaration-changes REPO_DIR PARENT CHILD PATH BEFORE_FACTS AFTER_FACTS".into());}
+        let before=read_facts(&a[5],32*1024*1024)?;
+        let after=read_facts(&a[6],32*1024*1024)?;
+        let result=vector_git::declaration_changes(Path::new(&a[1]),&a[2],&a[3],&a[4],&before,&after)?;
+        return Ok(json!({"parent":a[2],"child":a[3],"path":a[4],"direct_parent":true,
+            "before_source_sha256":result.before_source_sha256,"after_source_sha256":result.after_source_sha256,
+            "before_facts_sha256":result.before_facts_sha256,"after_facts_sha256":result.after_facts_sha256,
+            "compiler":result.compiler,"compiler_version":result.compiler_version,"compiler_git_sha":result.compiler_git_sha,
+            "producer_authenticated":false,"function_bodies_compared":false,"whole_repository":false,
+            "declarations":result.declarations.into_iter().map(|x|json!({"kind":x.kind(),"key":x.key,
+                "before_sha256":x.before_sha256,"after_sha256":x.after_sha256})).collect::<Vec<_>>()}));
+    }
     if a.first().map(String::as_str)==Some("history"){
         let parent=a.get(1).ok_or("missing history parent")?;
         if !matches!(parent.len(),40|64)||!parent.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){

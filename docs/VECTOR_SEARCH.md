@@ -362,3 +362,17 @@ The independent symbolic history-binding contract in
 queries and one SAT mismatched-digest negative control with libz3. This
 assumes digest identity equality and proves the abstract admission predicate,
 not Rust refinement, hash collision resistance or Git authenticity.
+
+## Declaration-level historical comparison
+
+`atto-index vector declaration-changes REPO_DIR PARENT CHILD PATH BEFORE_FACTS AFTER_FACTS`
+compares one regular file present in both direct-parent revisions. Both blobs
+are rehashed and both facts streams checked against exact source/path and
+accepted outcome. The declared compiler name/version/full revision must match;
+missing revision rejects. The result gives added/removed/changed_projection/
+unchanged_projection and both canonical declaration digests, ordered by key.
+Equal source with contradictory declaration projections rejects instead of
+reporting a historical change. The facts digests and producer metadata are
+returned, not independently authenticated. This does not compare function
+bodies, certify completeness, identify renames, or establish equal compiler
+flags. No persistent graph mutation. Native qualification pending.
