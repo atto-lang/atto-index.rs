@@ -51,5 +51,11 @@ function audit(fixtures,sha){
  require(streams===10&&declarations===16&&calls===11&&negative===40&&omitted===2,"unexpected fixture inventory");
  return {streams,declarations,calls,omitted,negative,details};
 }
-const fixtures=["bools","chain","nested","pay","reassign"].map(name=>({name,source:readFileSync(new URL(`../tests/parity/${name}.atto`,import.meta.url),"utf8"),rust:readFileSync(new URL(`../tests/parity/${name}.rs.jsonl`,import.meta.url),"utf8"),java:readFileSync(new URL(`../tests/parity/${name}.java.jsonl`,import.meta.url),"utf8")}));
+function readUtf8(name){
+ const bytes=readFileSync(new URL(name,import.meta.url));
+ const text=bytes.toString("utf8");
+ if(!Buffer.from(text,"utf8").equals(bytes))throw Error("non-lossless fixture UTF-8: "+name);
+ return text;
+}
+const fixtures=["bools","chain","nested","pay","reassign"].map(name=>({name,source:readUtf8(`../tests/parity/${name}.atto`),rust:readUtf8(`../tests/parity/${name}.rs.jsonl`),java:readUtf8(`../tests/parity/${name}.java.jsonl`)}));
 console.log(JSON.stringify(audit(fixtures,s=>createHash("sha256").update(s,"utf8").digest("hex"))));

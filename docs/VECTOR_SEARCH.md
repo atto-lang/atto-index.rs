@@ -461,3 +461,9 @@ call edges, two omitted calls per backend and 40 rejected negative controls
 (stale source, wrong path, wrong producer and missing parameter). The
 committed Node wrapper uses native SHA-256 and is scheduled in focused CI.
 This is existing-fixture parity, not fresh compiler execution or Rust refinement.
+
+The fixture wrapper rejects non-lossless UTF-8 before hashing, so decoding
+cannot substitute replacement characters for source bytes. The focused
+workflow runs reference checks before Rust toolchain setup, preserving their
+separate evidence if toolchain installation fails. Neither is a substitute
+for executed native qualification.

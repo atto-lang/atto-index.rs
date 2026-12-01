@@ -11,7 +11,6 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: dtolnay/rust-toolchain@stable
       - name: Exact head and receipt model
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -33,6 +32,7 @@ jobs:
           python3 formal/vector_sql_schema.py
           python3 -O formal/vector_sql_schema.py
           node formal/vector_fixture_parity.mjs
+      - uses: dtolnay/rust-toolchain@stable
       - name: Execute vector Rust and CLI regressions
         run: |
           cargo test --release --locked --lib vector
