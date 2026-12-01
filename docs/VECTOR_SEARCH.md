@@ -382,3 +382,12 @@ and optimized Python; 756 admissible cases and 702 equal-source contradictory
 projection cases were identified. The Rust Git regression covers projection
 changes, additions/removals, body-only changes, wrong receipts, producer drift
 and equal-source disagreement. It is committed but not yet executed.
+
+The symbolic array model `formal/vector_declaration_history.smt2` was executed
+with libz3 (five UNSAT, two SAT). Negative controls show contradictory
+same-source declarations and changed source with unchanged projection. These
+are abstract admission/classification properties, not Rust refinement or
+body-equivalence proofs. Independent JS comparison of the five checked-in
+Rust/Java fixture pairs (16 declarations) produced identical classifications
+for 48 synthetic canonical projection mutations (add/remove/suspension flip).
+Those mutations are not regenerated compiler facts or actual source changes.
