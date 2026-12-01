@@ -429,3 +429,7 @@ optimized Python, 4,215 vocabulary-admitted and 2,103 rejected unsupported
 asserted combinations per execution. This checks only the vocabulary rule,
 not full graph admission (self edges, digests, inventory and source checks),
 producer authenticity or Rust refinement.
+
+The symbolic datatype model `formal/vector_relation.smt2` was executed locally
+with libz3: four UNSAT and two SAT results. It checks the abstract vocabulary
+boundary and ordinary/suggested compatibility, not production refinement.
