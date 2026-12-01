@@ -32,6 +32,8 @@ jobs:
           python3 -O formal/retention_independent_key_domains.py
           python3 formal/dependency_edges.py
           python3 -O formal/dependency_edges.py
+          python3 -O formal/combined_publication_model.py
+          python3 -O formal/dependency_fixed_point_model.py
           node tests/web_browser.test.js
           node formal/source_bound_model.mjs
           node formal/straightline_scalar_cfg_semantics.mjs
