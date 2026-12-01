@@ -467,3 +467,15 @@ cannot substitute replacement characters for source bytes. The focused
 workflow runs reference checks before Rust toolchain setup, preserving their
 separate evidence if toolchain installation fails. Neither is a substitute
 for executed native qualification.
+
+## File-backed journal qualification
+
+The production writer now explicitly requests SQLite WAL and rejects a
+non-WAL response for file-backed databases. Explicit `:memory:` stores retain
+SQLite's memory journal. FULL synchronous and foreign keys remain enabled.
+Read-only open does not change the journal. The native unit regression uses
+independent connections to check actual WAL configuration and publication
+visibility across a pinned read transaction. An independent Python SQLite
+3.46.1 check passed nine journal/snapshot/read-only checks locally. Native
+Rust execution is still pending; this does not prove crash durability or
+support for every filesystem. WAL requires a suitable local filesystem.

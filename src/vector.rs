@@ -160,6 +160,13 @@ impl VectorStore {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path).map_err(err)?;
         db.busy_timeout(std::time::Duration::from_millis(250)).map_err(err)?;
+        // The independent-reader qualification assumes WAL. Require it for
+        // durable databases rather than silently falling back to rollback mode.
+        // SQLite's explicit in-memory database cannot use WAL.
+        let mode:String=db.query_row("PRAGMA journal_mode=WAL",[],|r|r.get(0)).map_err(err)?;
+        if mode!="wal" && !(path==Path::new(":memory:") && mode=="memory") {
+            return Err("file-backed vector store requires SQLite WAL".into());
+        }
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")
             .map_err(err)?;
         db.execute_batch(SCHEMA).map_err(err)?;
@@ -462,6 +469,40 @@ mod tests {
         db.publish(&empty,&p,&[]).unwrap();
         assert!(db.search(&empty,&p,&[1.,0.],1).unwrap().is_empty());
     }
+    #[test]
+    fn file_backed_wal_reader_observes_one_snapshot() {
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.0); }
+        }
+        let scratch=Scratch(std::env::temp_dir().join(format!("atto-vector-wal-{}-{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
+        std::fs::create_dir(&scratch.0).unwrap();
+        let path=scratch.0.join("vectors.sqlite");
+        let mut writer=VectorStore::open(&path).unwrap();
+        let mode:String=writer.db.query_row("PRAGMA journal_mode",[],|r|r.get(0)).unwrap();
+        assert_eq!(mode,"wal");
+        let sync:i64=writer.db.query_row("PRAGMA synchronous",[],|r|r.get(0)).unwrap();
+        assert_eq!(sync,2);
+        let s=scope();
+        let p=profile();
+        writer.publish(&s,&p,&[entry("first",[1.,0.])]).unwrap();
+        let reader=VectorStore::open_readonly(&path).unwrap();
+        let tx=reader.db.unchecked_transaction().unwrap();
+        assert_eq!(VectorStore::search_tx(&tx,&s,&p,&[1.,0.],1,None).unwrap()[0].key,"first");
+        let next=Scope{commit:"2222222222222222222222222222222222222222",..s.clone()};
+        writer.publish(&next,&p,&[entry("second",[1.,0.])]).unwrap();
+        assert!(VectorStore::search_tx(&tx,&next,&p,&[1.,0.],1,None).is_err());
+        assert_eq!(VectorStore::search_tx(&tx,&s,&p,&[1.,0.],1,None).unwrap()[0].key,"first");
+        tx.commit().unwrap();
+        assert_eq!(reader.search(&next,&p,&[1.,0.],1).unwrap()[0].key,"second");
+        assert!(reader.db.execute("DELETE FROM vector_snapshots_v1",[]).is_err());
+        drop(reader);
+        drop(writer);
+        let reopened=VectorStore::open_readonly(&path).unwrap();
+        assert_eq!(reopened.search(&next,&p,&[1.,0.],1).unwrap()[0].key,"second");
+    }
+
     struct CountingProvider { calls: usize, fail: bool }
     impl EmbeddingProvider for CountingProvider {
         fn embed(&mut self, _: &Profile<'_>, bytes: &[u8]) -> Result<Vec<f32>> {
