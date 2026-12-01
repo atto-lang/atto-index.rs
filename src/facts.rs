@@ -57,6 +57,16 @@ pub fn validate_source_identity(unit:&Unit)->Result<()>{
     }
     Ok(())
 }
+// Zero is valid for position-free producers. Optional coordinates may be
+// absent, but a supplied coordinate must be a nonnegative signed integer.
+fn validate_position(v: &Value, key: &str, line: usize, required: bool) -> Result<()> {
+    match v.get(key) {
+        None if !required => Ok(()),
+        Some(value) if value.as_i64().is_some_and(|n| n >= 0) => Ok(()),
+        _ => Err(format!("facts line {line}: invalid nonnegative integer field '{key}'")),
+    }
+}
+
 pub fn parse(text: &str) -> Result<Unit> {
     let mut lines = text
         .lines()
@@ -73,6 +83,7 @@ pub fn parse(text: &str) -> Result<Unit> {
             "facts: unsupported schema '{schema}' (expected {SCHEMA})"
         ));
     }
+    validate_position(&h, "lines", 1, false)?;
     let mut unit = Unit {
         path: s(&h, "unit", 1)?.to_string(),
         sha256: s(&h, "source_sha256", 1)?.to_string(),
@@ -112,8 +123,10 @@ pub fn parse(text: &str) -> Result<Unit> {
                 ));
             }
         }
-        if v.get("line").and_then(Value::as_i64).is_none() {
-            return Err(format!("facts line {n}: missing integer field 'line'"));
+        validate_position(&v, "line", n, true)?;
+        validate_position(&v, "col", n, false)?;
+        if kind == "function" {
+            validate_position(&v, "end_line", n, false)?;
         }
         if kind == "site" {
             if let Some(id) = v.get("id") {
