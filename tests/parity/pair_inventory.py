@@ -10,7 +10,7 @@ def pair_inventory(producers, declarations, receipts):
                 any(c.isspace() or not c.isprintable() for c in p) for p in producers) or
             len(set(producers)) != len(producers)):
         raise ValueError("invalid producer inventory")
-    if set(declarations) != set(producers):
+    if not isinstance(declarations, dict) or set(declarations) != set(producers):
         raise ValueError("incomplete declaration inventory")
     for producer in producers:
         entry = declarations[producer]
@@ -20,7 +20,16 @@ def pair_inventory(producers, declarations, receipts):
             raise ValueError("invalid declaration fact digest")
     expected = list(itertools.combinations(producers, 2))
     seen = {}
-    for left, right, report_bytes in receipts:
+    if not isinstance(receipts, (tuple, list)):
+        raise ValueError("invalid pair receipt inventory")
+    if len(receipts) > len(expected):
+        raise ValueError("missing, duplicate or invalid pair receipt")
+    for row in receipts:
+        if not isinstance(row, (tuple, list)) or len(row) != 3:
+            raise ValueError("missing, duplicate or invalid pair receipt")
+        left, right, report_bytes = row
+        if type(left) is not str or type(right) is not str:
+            raise ValueError("missing, duplicate or invalid pair receipt")
         pair = (left, right)
         if pair not in expected or pair in seen or not isinstance(report_bytes, bytes) or not report_bytes:
             raise ValueError("missing, duplicate or invalid pair receipt")
@@ -217,6 +226,51 @@ def selftest():
                         rows += 1
                     worlds += 1
             self.assertEqual((worlds, rows), (504, 11256))
+        def test_malformed_inventory_containers(self):
+            producers = ("rs", "java", "llvm")
+            declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()}
+                            for p in producers}
+            pairs = [(a, b, b"report") for a, b in itertools.combinations(producers, 2)]
+            for bad in (None, 7, True, "rs", list(producers), tuple(producers), set(producers)):
+                with self.assertRaisesRegex(ValueError, "^incomplete declaration inventory$"):
+                    pair_inventory(producers, bad, pairs)
+            for bad in (None, 7, True, "receipt", {}, set(), iter(pairs)):
+                with self.assertRaisesRegex(ValueError, "^invalid pair receipt inventory$"):
+                    pair_inventory(producers, declarations, bad)
+            for bad in (None, 7, "abc", b"abc", {}, (), ("rs", "java"),
+                        ("rs", "java", b"report", 0), ([], "java", b"report"),
+                        ("rs", [], b"report"), ("rs", True, b"report"),
+                        ("rs", "java", bytearray(b"report"))):
+                changed = [bad, *pairs[1:]]
+                with self.assertRaisesRegex(ValueError, "^missing, duplicate or invalid pair receipt$"):
+                    pair_inventory(producers, declarations, changed)
+            self.assertEqual(pair_inventory(producers, declarations, tuple(pairs)),
+                             pair_inventory(producers, declarations, [list(p) for p in pairs]))
+
+        def test_report_digest_independence(self):
+            # A mutation of one opaque comparison report changes exactly one
+            # receipt digest, never its declaration endpoint digests.
+            names = ("rs", "java", "llvm", "js", "net", "cranelift", "forge", "wasm")
+            cases = 0
+            for n in range(3, 9):
+                producers = names[:n]
+                declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()}
+                                for p in producers}
+                pairs = [(a, b, (a + ":" + b).encode())
+                         for a, b in itertools.combinations(producers, 2)]
+                baseline = pair_inventory(producers, declarations, pairs)
+                for i, (a, b, report) in enumerate(pairs):
+                    changed = pairs[:]
+                    new_report = report + b":changed"
+                    changed[i] = (a, b, new_report)
+                    actual = pair_inventory(producers, declarations, list(reversed(changed)))
+                    expected = [dict(row) for row in baseline]
+                    expected[i]["report_sha256"] = hashlib.sha256(new_report).hexdigest()
+                    self.assertEqual(actual, expected)
+                    self.assertNotEqual(actual[i], baseline[i])
+                    cases += 1
+            self.assertEqual(cases, 83)
+
         def test_same_cardinality_missing_and_duplicate_pair(self):
             # A correct pair count is insufficient: replace one required
             # edge with a duplicate of a different edge, preserving length.
