@@ -14,8 +14,19 @@ const cases=[
  ['multiply','a * b','6, 7','daf102366f2bf8241498ee05ccf819c4cb6cda446996df0871321619fddd55d0'],
  ['intermediate','(a + b) - b','9223372036854775807, 1','7f1d18d4959efef754424d1884e81a3483a77938a0d5a37b5ea402e49582a0d9']
 ];
-assert.equal(process.argv.length,5,'usage: node tools/gradual-live-call-smt.mjs /attoc /oreslang-jsc.mjs /z3');
-const [rust,js,z3]=process.argv.slice(2).map(p=>fs.realpathSync(p));
+let producers,z3;
+if(process.argv[2]==='--producer'){
+ const [producer,solver,exe,...prefix]=process.argv.slice(3);
+ assert.ok(['atto-source.llvm','atto-source.cranelift','atto-source.forge','atto-source.net','atto-source.java'].includes(producer),'unknown producer');
+ assert.ok(solver&&exe);
+ z3=fs.realpathSync(solver);
+ producers=[[producer,fs.realpathSync(exe),prefix]];
+}else{
+ assert.equal(process.argv.length,5,'usage: node tools/gradual-live-call-smt.mjs /attoc /oreslang-jsc.mjs /z3 OR --producer LABEL /z3 /compiler [prefix...]');
+ const [rust,js,solver]=process.argv.slice(2).map(p=>fs.realpathSync(p));
+ z3=solver;
+ producers=[['atto-source.rs',rust,[]],['atto-source.js',process.execPath,[js]]];
+}
 function run(exe,args,input){
  const p=spawnSync(exe,args,{input,timeout:30000,maxBuffer:1048576});
  if(p.error)throw p.error;
@@ -32,7 +43,7 @@ try{
   const src=path.join(root,name+'.atto'),unit='src/'+name+'.atto';
   fs.writeFileSync(src,source,{flag:'wx'});
   const results=[];
-  for(const [producer,exe,prefix] of [['atto-source.rs',rust,[]],['atto-source.js',process.execPath,[js]]]){
+  for(const [producer,exe,prefix] of producers){
    const cli=[...prefix,'--index-cfg-v1',src,unit];
    const raw=run(exe,cli);
    assert.ok(raw.equals(run(exe,cli)));
@@ -59,9 +70,9 @@ try{
    results.push(report.obligations.map(o=>[o.result,o.reachability,o.overflow]));
    console.log(JSON.stringify({fixture:name,producer,source_sha256:pin,cfg_sha256:hash(raw),model_sha256:hash(model.script),transcript_sha256:hash(out),report,unconstrained:unconstrainedReport}));
   }
-  assert.deepEqual(results[0],results[1]);
+  for(const result of results.slice(1))assert.deepEqual(results[0],result);
   assert.ok(fs.readFileSync(src).equals(source));
  }
- assert.deepEqual([safe,possible,unreachable,queries],[6,2,2,56]);
- console.log('LIVE_CALL_SMT_EXECUTED producers=2 fixtures=4 queries=56 safe=6 overflow_possible=2 unreachable=2 MODEL_ONLY');
+ assert.deepEqual([safe,possible,unreachable,queries],[3,1,1,28].map(n=>n*producers.length));
+ console.log('LIVE_CALL_SMT_EXECUTED producers='+producers.length+' fixtures=4 queries='+queries+' safe='+safe+' overflow_possible='+possible+' unreachable='+unreachable+' MODEL_ONLY');
 }finally{fs.rmSync(root,{recursive:true,force:true});}

@@ -2,6 +2,8 @@ name: Gradual Java arithmetic parity (public pinned source)
 on:
   pull_request:
     paths:
+      - 'tools/gradual-live-call-smt.mjs'
+      - 'formal/gradual_call_smt.mjs'
       - '.github/workflows/gradual-live-public-java.yml'
       - 'formal/gradual_scalar_audit.mjs'
       - 'formal/scalar_cfg_checker.mjs'
@@ -101,3 +103,9 @@ jobs:
             console.log('JAVA_INDEPENDENT_CFG_MODEL_EXECUTED fixtures=4');
           } finally {fs.rmSync(root,{recursive:true,force:true});}
           JS
+      - name: Execute independent compiler-derived call-site SMT obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y z3
+          node tools/gradual-live-call-smt.mjs --producer atto-source.java "$(command -v z3)" "$(command -v java)" -cp "$RUNNER_TEMP/atto-java/target/classes:$(cat "$RUNNER_TEMP/java-classpath.txt")" dev.oreslang.launcher.OresMain
