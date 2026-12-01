@@ -15,5 +15,6 @@ jobs:
         run: |
           git rev-parse HEAD
           node formal/vector_receipt_model.mjs
+          node formal/vector_history_model.mjs
       - name: Execute vector Rust and CLI regressions
         run: cargo test --release --locked --test vector_facts --test vector_git --test vector_graph --test vector_lexical_cli --test vector_projection

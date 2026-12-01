@@ -307,3 +307,11 @@ Nonregular entries fail closed; duplicate paths and symbolic refs reject.
 This is tree metadata only: blob contents, LFS resolution, complete diff,
 rename identity and changed symbol bodies are not verified. No persistent graph
 edges are inferred from this command. No database or working tree is modified.
+
+Local independent real-Git command reference: 28 checks passed in synthetic
+SHA-1 and SHA-256 repositories, including all seven change classes, exact
+commit rehash, parent membership, dirty working tree independence, symlink
+rejection and non-parent exclusion. The finite JS classification model checked
+50 abstract cases (25 non-parent denials) and all seven change classes. These
+are independent reference checks, not native Rust execution. Rust integration
+regression and focused workflow include the new history API.
