@@ -6,6 +6,7 @@ on:
       - 'src/lib.rs'
       - 'schema/proof_receipts_v1.sql'
       - 'formal/proof_receipt_storage_model.py'
+      - 'formal/proof_freshness_laws.smt2'
       - '.github/workflows/proof-receipts.yml'
 permissions:
   contents: read
@@ -26,4 +27,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           python3 -B formal/proof_receipt_storage_model.py
           python3 -B -O formal/proof_receipt_storage_model.py
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/proof_freshness_laws.smt2 > "$RUNNER_TEMP/proof-freshness-results"
+          printf '%s\n' sat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/proof-freshness-results"
+          cat "$RUNNER_TEMP/proof-freshness-results"
           cargo test --locked --lib proof_receipts::tests:: -- --nocapture
