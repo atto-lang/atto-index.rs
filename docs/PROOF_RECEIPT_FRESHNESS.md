@@ -26,3 +26,18 @@ No proof result grants merge authority or runtime-check elimination.
 Run both normal and optimized Python. The reference checks 17,496 combinations of
 seven input roles, added dependency and four outcomes, plus three real WAL read
 observations. This does not execute the production Rust index, MCP or solver.
+
+## Native storage pilot
+
+`ProofReceiptStore` is an explicit separate host database API, not yet a
+production CLI/MCP query or an atomic static-index publisher. It appends a
+claim, historical outcome and bounded nonempty input map in one transaction.
+The content ID is SHA-256 of compact JSON
+["atto-proof-receipt-v1", claim, outcome, sorted [[name,digest],...]].
+Duplicate inserts return an error. Inspection checks the stored content ID and
+claim in a read transaction, compares an independently supplied current input
+map, and reports changed, missing and added names. A bounded reverse lookup
+returns historical receipt IDs for a claim/input. Certification is always false.
+Do not use the static index file or infer current inputs from the stored receipt.
+Local exact-schema Python tests passed normal and optimized modes; Rust tests
+are authored, not locally executed. Dedicated CI runs both.
