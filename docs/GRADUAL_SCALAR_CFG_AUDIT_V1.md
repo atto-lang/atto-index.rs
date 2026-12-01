@@ -27,3 +27,13 @@ node tools/gradual-scalar-audit.mjs --compare-rust cfg.json input.atto calculate
 The optional comparison mode requires the Rust producer profile, matching source/unit/selector, and the exact audit policy and evidence labels. It checks the physical CFG payload digest (removing exactly the one CLI LF delimiter), records the raw transport digest separately, and checks the supplied Wasm artifact digest. All files remain bounded to 1 MiB. It compares the full independent model obligation inventory by immutable SSA identity, including operation, operands, block, result and disposition; order alone is immaterial. Duplicate, missing, extra, changed or promoted obligations and inconsistent unsupported reasons fail. No successful comparison authorizes check removal or claims that the Wasm ran, that its source correspondence is authenticated, or that a compiler is release-qualified.
 
 Validation: exact fetched model/checker/test module bodies executed with import/assertion and JSON-only structuredClone shims: 324 arithmetic comparisons, 9 branch/negative controls, 15 agreement/tampering controls. Six real CLI process controls are authored for source/size/transport/guest-digest behavior using synthetic artifacts; no actual producer-pair run yet. Rust #937's prior exact-head compiled guest evidence is independent, not a comparison receipt. The original AttoIndex workflow and rerun had zero runner steps; no private source transfer.
+
+## Live Rust and JavaScript parity (opt-in)
+
+Run from the AttoIndex checkout with explicitly supplied trusted local compiler installations (Rust #943 + symmetric follow-up #937 and JS #404):
+
+```sh
+node tools/gradual-scalar-live-parity.mjs /absolute/attoc /absolute/oreslang-jsc.mjs
+```
+
+Three exact-source dynamic-operand addition/subtraction/multiplication fixtures match the positive source forms in LLVM #1237. The harness invokes each actual producer, verifies the same source digest/unit, independently analyzes `calculate`, requires the corresponding unknown arithmetic obligation with ordered argument identities, compares the Rust compiler report with the independent model and exact guest digest, and runs the actual Wasm and ESM in separate time-bounded child processes. Each guest must return 42. Unavailable compilers fail without producing a successful receipt; no mock, alternate compiler, repository fetch, or source export. The emitted receipt is local unattested evidence, not release qualification or check-elision authority. Execute only trusted local compiler installations and their generated fixed scalar guests. Dedicated CI syntax-checks the harness and missing-argument rejection; live compiler-pair execution is NOT_EXECUTED until supplied paths are available.
