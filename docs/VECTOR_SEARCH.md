@@ -315,3 +315,10 @@ rejection and non-parent exclusion. The finite JS classification model checked
 50 abstract cases (25 non-parent denials) and all seven change classes. These
 are independent reference checks, not native Rust execution. Rust integration
 regression and focused workflow include the new history API.
+
+The abstract SMT history model `formal/vector_history.smt2` independently
+checks classification range, unchanged and absence predicates, inverse
+classification and direct-parent admission. Five counterexample queries
+returned UNSAT; a mode-only change with equal blobs returned SAT as a
+negative control for blob-only classification. This is an abstract theorem
+about the stated rules, not a Rust refinement proof or Git authenticity proof.
