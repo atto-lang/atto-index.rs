@@ -5,6 +5,8 @@ on:
       - 'src/proof_receipts.rs'
       - 'src/lib.rs'
       - 'schema/proof_receipts_v1.sql'
+      - 'schema/proof_impact_v1.sql'
+      - 'formal/proof_impact_model.py'
       - 'formal/proof_receipt_storage_model.py'
       - 'formal/proof_freshness_laws.smt2'
       - '.github/workflows/proof-receipts.yml'
@@ -27,6 +29,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           python3 -B formal/proof_receipt_storage_model.py
           python3 -B -O formal/proof_receipt_storage_model.py
+          python3 -B formal/proof_impact_model.py
+          python3 -B -O formal/proof_impact_model.py
           sudo apt-get update
           sudo apt-get install -y z3
           z3 --version

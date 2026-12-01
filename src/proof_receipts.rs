@@ -10,6 +10,7 @@ pub type InputInventory = BTreeMap<String, String>;
 const MAX_INPUTS: usize = 128;
 const MAX_DEPENDENTS: usize = 1024;
 const DDL: &str = include_str!("../schema/proof_receipts_v1.sql");
+const IMPACT: &str = include_str!("../schema/proof_impact_v1.sql");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceiptStatus {
@@ -68,6 +69,17 @@ impl ProofReceiptStore {
     pub fn record(&self, claim: &str, outcome: &str, inputs: &InputInventory) -> Result<String> {
         let id = identity(claim,outcome,inputs)?;
         let tx = Transaction::new_unchecked(&self.conn,TransactionBehavior::Immediate).map_err(err)?;
+        // A reserved receipt:<claim> input references an already stored exact
+        // historical receipt, not whatever happens to be newest for that claim.
+        for (k,v) in inputs {
+            if let Some(target)=k.strip_prefix("receipt:") {
+                if !name(target,248) {return Err("invalid referenced claim".into());}
+                let found: bool=tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM proof_receipts_v1 WHERE id=?1 AND claim=?2)",
+                    params![v,target], |r|r.get(0)).map_err(err)?;
+                if !found {return Err("unknown referenced proof receipt".into());}
+            }
+        }
         tx.execute("INSERT INTO proof_receipts_v1(id,claim,outcome) VALUES (?1,?2,?3)",params![&id,claim,outcome]).map_err(err)?;
         for (k,v) in inputs {
             tx.execute("INSERT INTO proof_receipt_inputs_v1(receipt_id,name,digest) VALUES (?1,?2,?3)",params![&id,k,v]).map_err(err)?;
@@ -113,6 +125,19 @@ impl ProofReceiptStore {
         if ids.len()>MAX_DEPENDENTS {return Err("proof dependent result budget exceeded".into());}
         Ok(ids)
     }
+    /// Conservative historical impact of an ordinary input identity across
+    /// claims and explicitly bound receipt edges. A result is a candidate set,
+    /// not a freshness or authenticity verdict. No implicit dependency edges.
+    pub fn impact(&self, input: &str) -> Result<Vec<String>> {
+        if !name(input,256) || input.starts_with("receipt:") {
+            return Err("invalid ordinary proof input".into());
+        }
+        let mut st=self.conn.prepare(IMPACT).map_err(err)?;
+        let rows=st.query_map([input],|r|r.get::<_,String>(0)).map_err(err)?;
+        let ids=rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+        if ids.len()>MAX_DEPENDENTS {return Err("proof impact result budget exceeded".into());}
+        Ok(ids)
+    }
 }
 
 #[cfg(test)]
@@ -146,6 +171,31 @@ mod tests {
         assert!(db.record("f/0","PROVEN",&base).is_err());
         assert!(db.record("f/0","UNSAT",&InputInventory::new()).is_err());
         assert_eq!(db.inspect(&"0".repeat(64),"f/0",&base).unwrap().freshness,"INCOMPLETE");
+    }
+    #[test]
+    fn impact_follows_exact_receipt_versions_across_claims() {
+        let db=ProofReceiptStore::open_memory().unwrap();
+        let root=db.record("a","UNSAT",&BTreeMap::from([("source:a".into(),"a".repeat(64))])).unwrap();
+        let other=db.record("a","SAT",&BTreeMap::from([("source:b".into(),"b".repeat(64))])).unwrap();
+        let mid=db.record("b","UNSAT",&BTreeMap::from([("receipt:a".into(),root.clone())])).unwrap();
+        let leaf=db.record("c","UNKNOWN",&BTreeMap::from([("receipt:b".into(),mid.clone())])).unwrap();
+        let _different=db.record("d","UNSAT",&BTreeMap::from([("receipt:a".into(),other.clone())])).unwrap();
+        let _ordinary=db.record("e","UNKNOWN",&BTreeMap::from([("ordinary".into(),root.clone())])).unwrap();
+        let mut expected=vec![root.clone(),mid,leaf];expected.sort();
+        assert_eq!(db.impact("source:a").unwrap(),expected);
+        assert!(db.impact("receipt:a").is_err());
+        assert!(db.record("wrong","UNSAT",&BTreeMap::from([("receipt:b".into(),root)])).is_err());
+        assert!(db.record("missing","UNKNOWN",&BTreeMap::from([("receipt:a".into(),"0".repeat(64))])).is_err());
+    }
+    #[test]
+    fn impact_budget_is_not_silent_truncation() {
+        let db=ProofReceiptStore::open_memory().unwrap();
+        for i in 0..1024 {
+            db.record(&format!("claim:{i}"),"UNKNOWN",&inputs()).unwrap();
+        }
+        assert_eq!(db.impact("source").unwrap().len(),1024);
+        db.record("claim:1024","UNKNOWN",&inputs()).unwrap();
+        assert!(db.impact("source").is_err());
     }
     #[test]
     fn rollback_and_content_validation() {

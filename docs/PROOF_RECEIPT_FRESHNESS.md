@@ -41,3 +41,22 @@ returns historical receipt IDs for a claim/input. Certification is always false.
 Do not use the static index file or infer current inputs from the stored receipt.
 Local exact-schema Python tests passed normal and optimized modes; Rust tests
 are authored, not locally executed. Dedicated CI runs both.
+
+## Cross-claim impact pilot
+
+Reserve the input name prefix `receipt:` for a prior exact receipt ID.
+The suffix is its claim (at most 248 ASCII bytes); the digest is its stored
+content ID. Native recording checks the referenced claim and ID exist inside
+the append transaction. No assumption about its solver outcome is inferred.
+Existing pilot rows are not retroactively authenticated.
+
+`impact(input)` returns sorted historical receipt IDs reachable from receipts
+declaring the ordinary input name, following explicit reverse receipt edges
+by both claim and exact receipt ID. It is conservative across historical
+versions and does not mark individual receipts stale or certify them.
+The single recursive SQLite statement uses UNION to deduplicate cycles and
+returns an extra row at the 1024-result boundary; the native API rejects
+oversized results. This is a result cap, not a CPU-time guarantee.
+The reference model exercises arbitrary synthetic graphs including cycles,
+not all of which can be produced by the append-only Rust API.
+No implicit edges or compiler dependency completeness are claimed.
