@@ -69,15 +69,16 @@ jobs:
           const r=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
           assert.equal(r.status,'LOCAL_SELECTED_PROFILE_EXECUTED');
           assert.equal(r.check_elision,false);
-          assert.deepEqual(r.fixtures.map(f=>f.fixture),['add','subtract','multiply']);
+          assert.deepEqual(r.fixtures.map(f=>f.fixture),['add','subtract','multiply','intermediate']);
           for(const f of r.fixtures) {
-            assert.equal(f.rust.guest_result,42);
-            assert.equal(f.js.guest_result,42);
+            const want=f.fixture==='intermediate'?'overflow':42;
+            assert.equal(f.rust.guest_result,want);
+            assert.equal(f.js.guest_result,want);
             assert.equal(f.rust.model_agreement,'MODEL_AGREEMENT_ONLY');
             assert.equal(f.llvm.source_sha256,f.source_sha256);
             assert.equal(f.llvm.op,f.rust.op);
             assert.equal(f.llvm.result,'unknown');
-            assert.deepEqual(f.llvm.native.map(n=>[n.optimization,n.guest_result]),[['-O0',42],['-O2',42]]);
+            assert.deepEqual(f.llvm.native.map(n=>[n.optimization,n.guest_result]),[['-O0',want],['-O2',want]]);
           }
-          console.log('LIVE_TRIPLE_EXECUTED fixtures=3 guests=12 rust_model_comparisons=3');
+          console.log('LIVE_TRIPLE_EXECUTED fixtures=4 guests=16 rust_model_comparisons=4');
           JS

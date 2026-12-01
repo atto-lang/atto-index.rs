@@ -59,11 +59,12 @@ jobs:
           const r=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
           assert.equal(r.status,'LOCAL_SELECTED_PROFILE_EXECUTED');
           assert.equal(r.check_elision,false);
-          assert.deepEqual(r.fixtures.map(f=>f.fixture),['add','subtract','multiply']);
+          assert.deepEqual(r.fixtures.map(f=>f.fixture),['add','subtract','multiply','intermediate']);
           for(const f of r.fixtures) {
-            assert.equal(f.rust.guest_result,42);
-            assert.equal(f.js.guest_result,42);
+            const want=f.fixture==='intermediate'?'overflow':42;
+            assert.equal(f.rust.guest_result,want);
+            assert.equal(f.js.guest_result,want);
             assert.equal(f.rust.model_agreement,'MODEL_AGREEMENT_ONLY');
           }
-          console.log('LIVE_PAIR_EXECUTED fixtures=3 guests=6 model_comparisons=3');
+          console.log('LIVE_PAIR_EXECUTED fixtures=4 guests=8 model_comparisons=4');
           JS
