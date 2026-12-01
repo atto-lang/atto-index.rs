@@ -76,6 +76,20 @@ assert.equal(compareRustAudit(rustFixture,'main',opaque,ids).coverage,'unsupport
 assert.throws(()=>compareRustAudit(rustFixture,'main',{...opaque,analysis:{...opaque.analysis,reason:'forged'}},ids));
 console.log('15 synthetic model agreement/negative cases');
 
+
+ // Equivalent comparison order must preserve the independent model verdict.
+ const symmetricOps=[['LessThanI64','GreaterThanI64'],['LessThanOrEqualI64','GreaterThanOrEqualI64'],['GreaterThanI64','LessThanI64'],['GreaterThanOrEqualI64','LessThanOrEqualI64'],['EqualI64','EqualI64'],['NotEqualI64','NotEqualI64']];
+ let symmetricCases=0;
+ for(const [op,reverse] of symmetricOps)for(const k of points){
+   const lhs=fixture();const o=lhs.functions[0].blocks[0].ops;
+   o[1].integer=String(k);o[2].op=op;
+   const rhs=structuredClone(lhs);const c=rhs.functions[0].blocks[0].ops[2];
+   c.op=reverse;[c.left,c.right]=[c.right,c.left];
+   assert.deepEqual(auditScalarCfg(lhs,'guarded'),auditScalarCfg(rhs,'guarded'));
+   symmetricCases++;
+ }
+ console.log(JSON.stringify({symmetricCases}));
+
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join as joinPath} from 'node:path';

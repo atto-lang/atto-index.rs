@@ -53,8 +53,11 @@ function auditVerifiedScalarCfg(doc, selected, verify) {
      if(test){
        const a=ranges.get(test.left),c=ranges.get(test.right);
        if(!a||!c)fail("missing comparison fact");
-       if(c[0]===c[1]){
-         const k=c[0],op=taken?test.op:complement[test.op];let [lo,hi]=a;
+       const reverse={LessThanI64:"GreaterThanI64",LessThanOrEqualI64:"GreaterThanOrEqualI64",GreaterThanI64:"LessThanI64",GreaterThanOrEqualI64:"LessThanOrEqualI64",EqualI64:"EqualI64",NotEqualI64:"NotEqualI64"};
+       const refine=(left,right,op)=>{
+         const [rlo,rhi]=next.get(right);
+         if(rlo!==rhi)return true;
+         const k=rlo;let [lo,hi]=next.get(left);
          switch(op){
           case "LessThanI64":hi=min(hi,k-1n);break;
           case "LessThanOrEqualI64":hi=min(hi,k);break;
@@ -63,9 +66,12 @@ function auditVerifiedScalarCfg(doc, selected, verify) {
           case "EqualI64":lo=max(lo,k);hi=min(hi,k);break;
           case "NotEqualI64":if(lo===k)lo++;else if(hi===k)hi--;break;
          }
-         if(lo>hi)return unsupported("unvalidated_contradiction");
-         next.set(test.left,[lo,hi]);
-       }
+         if(lo>hi)return false;
+         next.set(left,[lo,hi]);return true;
+       };
+       const op=taken?test.op:complement[test.op];
+       if(!refine(test.left,test.right,op)||!refine(test.right,test.left,reverse[op]))
+         return unsupported("unvalidated_contradiction");
      }
      pending.push([edge.target,next,new Map(cmp)]);
    }
