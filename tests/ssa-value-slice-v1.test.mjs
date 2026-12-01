@@ -69,3 +69,35 @@ deny(()=>traceScalarCfgValue(cfg,unit,'b'.repeat(64),'select',3));
 const wrong=JSON.parse(JSON.stringify(cfg));wrong.functions[0].blocks[0].term.yes.args=[1];
 deny(()=>traceScalarCfgValue(wrong,unit,digest,'select',3));
 console.log(JSON.stringify({cases,edges,negatives}));
+
+
+// Full permitted definition inventory: iterative traversal must preserve
+// both operand slots even when every operation uses the same value twice.
+const chainOps=[c('v0',1)];
+for(let i=1;i<4096;i++)chainOps.push(op('v'+i,'v'+(i-1),'v'+(i-1)));
+const chain=d([fn('main/0',[],'int',[b(ret('v4095'),chainOps)])]);
+const chainSlice=trace(chain,'v4095','main/0');
+need(chainSlice.nodes.length===4096&&chainSlice.edges.length===8190,'full-budget chain inventory');
+need(same(chainSlice.origins.map(o=>o.id),['v0']),'full-budget chain origin');
+const byDestination=new Map();
+for(const e of chainSlice.edges){
+  if(!byDestination.has(e.dst))byDestination.set(e.dst,[]);
+  byDestination.get(e.dst).push(e);
+}
+for(let i=1;i<4096;i++){
+  const pair=byDestination.get('v'+i);
+  need(pair?.length===2&&pair.every((e,j)=>e.src==='v'+(i-1)&&e.kind==='operand'&&e.index===j),'chain operand identity');
+}
+const over=JSON.parse(JSON.stringify(chain));
+over.functions[0].blocks[0].ops.push(op('v4096','v4095','v4095'));
+over.functions[0].blocks[0].term=ret('v4096');
+deny(()=>trace(over,'v4096','main/0'));
+// Function-local IDs may be reused across different functions without
+// leaking nodes or origins from another function.
+const isolated=d([fn('helper/0',[],'int',[b(ret('shared'),[c('shared',99)])]),
+  fn('main/0',[],'int',[b(ret('shared'),[c('shared',7)])])]);
+for(const [owner,expected] of [['helper/0','99'],['main/0','7']]){
+  const one=trace(isolated,'shared',owner);
+  need(one.nodes.length===1&&one.nodes[0].value===expected&&one.origins.length===1&&one.edges.length===0,'function-local slice identity');
+}
+console.log(JSON.stringify({fullBudgetDefinitions:4096,fullBudgetEdges:8190,additionalNegatives:1,isolatedFunctions:2}));
