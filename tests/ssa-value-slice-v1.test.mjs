@@ -131,3 +131,22 @@ for(const lhs of boundaries)for(const rhs of boundaries){
 }
 need(jointCases===25&&jointSafe===19,'incomplete division matrix');
 console.log(JSON.stringify({jointCases,jointSafe,jointUnknown:jointCases-jointSafe}));
+
+// Producer-label invariance of the consumer only: these are synthetic
+// relabelled receipts, not independent compiler execution or parity proof.
+const producerLabels=['atto-source.rs','atto-source.java','atto-source.llvm','atto-source.forge','atto-source.net','atto-source.cranelift','atto-source.js'];
+let producerCases=0;
+for(const producer of producerLabels){
+  const sample=JSON.parse(JSON.stringify(cfg));
+  sample.producer=producer;
+  for(const id of [0,1,2,3]){
+    const expected=traceScalarCfgValue(cfg,unit,digest,'select',id);
+    const actual=traceScalarCfgValue(sample,unit,digest,'select',id);
+    need(actual.declared_producer===producer,'producer provenance lost');
+    need(same(actual,{...expected,declared_producer:producer}),'producer label changed semantic slice');
+    need(!actual.producer_attested&&!actual.semantic_equivalence_proved&&!actual.g8_certified,'synthetic producer overclaim');
+    producerCases++;
+  }
+}
+need(producerCases===28,'producer matrix incomplete');
+console.log(JSON.stringify({syntheticProducerCases:producerCases}));
