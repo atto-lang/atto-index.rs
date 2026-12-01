@@ -408,3 +408,8 @@ The independent SQLite reference in `formal/vector_receipt_read_model.py`
 executed 76 checks in each of normal and optimized Python, including 72
 inventory/scope cases and four WAL snapshot/rollback checks. This uses a
 simplified schema and is not production Rust execution or a refinement proof.
+
+The symbolic receipt-read model `formal/vector_receipt_read.smt2` executed
+with libz3: four UNSAT counterexample checks and two SAT compatibility/failure
+witnesses. The model assumes abstract inventory equality; it does not prove
+Rust refinement, compiler authenticity or SQLite crash safety.
