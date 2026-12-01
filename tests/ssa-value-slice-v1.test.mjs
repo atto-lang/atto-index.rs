@@ -1,4 +1,5 @@
 import {traceSsaValue,traceScalarCfgValue} from '../tools/ssa-value-slice-v1.mjs';
+import {deriveScalarDivisionCandidates} from '../tools/scalar-cfg-ssa-bridge.mjs';
 const unit='src/slice.atto',digest='a'.repeat(64);
 const c=(id,value)=>({id,type:'int',op:'const',value:String(value)});
 const op=(id,...args)=>({id,type:'int',op:'add',args});
@@ -101,3 +102,32 @@ for(const [owner,expected] of [['helper/0','99'],['main/0','7']]){
   need(one.nodes.length===1&&one.nodes[0].value===expected&&one.origins.length===1&&one.edges.length===0,'function-local slice identity');
 }
 console.log(JSON.stringify({fullBudgetDefinitions:4096,fullBudgetEdges:8190,additionalNegatives:1,isolatedFunctions:2}));
+
+// Joint regression: division-candidate and slicing APIs agree on operation
+// identity and ordered operands, without certifying or eliding checks.
+const boundaries=[-(1n<<63n),-1n,0n,1n,(1n<<63n)-1n];
+let jointCases=0,jointSafe=0;
+for(const lhs of boundaries)for(const rhs of boundaries){
+  const doc=JSON.parse(JSON.stringify(cfg));
+  doc.functions=[{name:'main',params:[],ret:'int',entry:'entry',blocks:[
+    {id:'entry',params:[],ops:[
+      {id:0,type:'int',op:'ConstantI64',integer:String(rhs)},
+      {id:1,type:'int',op:'ConstantI64',integer:String(lhs)},
+      {id:2,type:'int',op:'CheckedDivide',left:1,right:0}
+    ],term:{op:'return',value:2}}
+  ]}];
+  const audit=deriveScalarDivisionCandidates(doc,unit,digest);
+  need(audit.candidates.length===1,'division inventory');
+  const candidate=audit.candidates[0];
+  const safe=rhs!==0n&&!(lhs===boundaries[0]&&rhs===-1n);
+  need(candidate.model_result===(safe?'model_safe':'unknown'),'division verdict');
+  need(candidate.function_id==='main/0'&&candidate.operation_id===2&&same(candidate.operand_ids,[1,0]),'division identity');
+  need(candidate.runtime_check==='retain'&&audit.check_elision_authorized===false,'division overclaim');
+  const sliced=traceScalarCfgValue(doc,unit,digest,'main',2);
+  check(sliced,['v1','v0','v2'],[['v2','v1','operand',0],['v2','v0','operand',1]],['v1','v0']);
+  need(sliced.nodes.find(n=>n.id==='v2').op==='checked_div','lost checked division opcode');
+  need(sliced.nodes.find(n=>n.id==='v1').value===String(lhs)&&sliced.nodes.find(n=>n.id==='v0').value===String(rhs),'operand value mismatch');
+  jointCases++;jointSafe+=Number(safe);
+}
+need(jointCases===25&&jointSafe===19,'incomplete division matrix');
+console.log(JSON.stringify({jointCases,jointSafe,jointUnknown:jointCases-jointSafe}));
