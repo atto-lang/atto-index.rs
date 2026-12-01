@@ -24,11 +24,13 @@ def exercise(path, mode, failure_stage, extra_pages):
     db = sqlite3.connect(path, isolation_level=None, timeout=0)
     reader = None
     try:
-        need(db.execute('PRAGMA journal_mode=' + mode).fetchone()[0] == mode.lower(), 'journal mode')
+        # Page size must be selected before WAL creates the database header.
         db.execute('PRAGMA page_size=1024')
+        need(db.execute('PRAGMA journal_mode=' + mode).fetchone()[0] == mode.lower(), 'journal mode')
         db.executescript('CREATE TABLE meta(generation INTEGER); INSERT INTO meta VALUES(1);'
                          'CREATE TABLE facts(id INTEGER PRIMARY KEY, payload BLOB); INSERT INTO facts VALUES(1, x\'01\');'
                          'CREATE TABLE manifest(generation INTEGER, digest BLOB); INSERT INTO manifest VALUES(1,x\'01\');')
+        need(db.execute('PRAGMA page_size').fetchone() == (1024,), 'effective page size')
         before = snapshot(db)
         pages = db.execute('PRAGMA page_count').fetchone()[0]
         original_max = db.execute('PRAGMA max_page_count').fetchone()[0]
