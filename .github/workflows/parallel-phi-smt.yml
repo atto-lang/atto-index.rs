@@ -20,7 +20,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y z3
-      - name: Execute exact-head three-slot symbolic obligations
+      - name: Execute exact-head three-to-five-slot symbolic obligations
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -32,4 +32,4 @@ jobs:
           cmp "$RUNNER_TEMP/parallel.smt2" "$RUNNER_TEMP/parallel-opt.smt2"
           z3 -smt2 "$RUNNER_TEMP/parallel.smt2" | tee "$RUNNER_TEMP/parallel-results"
           diff -u formal/parallel_phi.expected "$RUNNER_TEMP/parallel-results"
-          echo SSA_PARALLEL_PHI proofs=27 counterexamples=5 scope=three_slot_reference_only
+          echo SSA_PARALLEL_PHI proofs=3408 counterexamples=7 scope=three_to_five_slot_reference_only
