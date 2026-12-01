@@ -189,6 +189,19 @@ fn combined_publication_pins_reader_and_rejects_stale_writer() {
         units: &units, removed: &[], identity: "config",
         final_facts_sha256: &after, manifest: &next, reanalyzed: &receipts,
     };
+    // A separate connection already owns the write lock. Admission must
+    // fail without publishing facts, leaking a transaction, or changing
+    // the reader's committed state. Retry after the lock is released.
+    writer.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+    stale_writer.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let failure = apply_combined(&mut writer, &change).expect_err("writer admission must fail");
+    assert!(failure.to_string().contains("database is locked"), "unexpected failure: {failure}");
+    assert!(writer.conn.is_autocommit());
+    assert_eq!(writer.generation().unwrap(), 1);
+    assert_eq!(capture_fact_digest(&writer).unwrap(), before);
+    assert_eq!(current(&writer).unwrap().unwrap(), old_snapshot);
+    stale_writer.conn.execute_batch("ROLLBACK").unwrap();
+    assert!(stale_writer.conn.is_autocommit());
     // Force a real SQLITE_FULL after facts have been updated, rather than
     // merely raising an application-level error. The small fixture has far
     // less than 16 MiB of free pages. Limit the writer's database page count,
