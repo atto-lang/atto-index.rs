@@ -16,8 +16,8 @@ jobs:
       GIT_TERMINAL_PROMPT: '0'
       LLVM_HEAD: 'd83bda4941c162c189291ad363f80b46d2553d9d'
       LLVM_TREE: '88bd73f8acfff3a83d38e8e86e22b33cc8ed74f4'
-      WASM_HEAD: 'a74cb1718bfaf72d0cb7f1dec7828c72a62cf274'
-      WASM_TREE: '7b3bcb37f4f9b0914f37bb6e5fd2b61d48c5be58'
+      WASM_HEAD: '782663e414749de9e6c40f1e41dbf8c03430b850'
+      WASM_TREE: '093ecfa75a0dffe17574a112cd4b1ed54d2da1b0'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -49,6 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           node tests/gradual-wasm-overflow-diagnostic.test.mjs
+          node --test "$RUNNER_TEMP/atto-wasm/tests/checked-overflow-ir.test.mjs"
           sudo apt-get update
           sudo apt-get install -y build-essential cmake clang lld llvm-dev
           cmake -S "$RUNNER_TEMP/atto-llvm" -B "$RUNNER_TEMP/atto-llvm-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
