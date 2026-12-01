@@ -403,3 +403,8 @@ bound to a compiler file receipt requires its nonsuggested DEFINES edge.
 This closes missing-receipt admission, not producer authentication. Older
 incomplete publications fail closed; a valid graph can be attached explicitly.
 Native qualification remains pending.
+
+The independent SQLite reference in `formal/vector_receipt_read_model.py`
+executed 76 checks in each of normal and optimized Python, including 72
+inventory/scope cases and four WAL snapshot/rollback checks. This uses a
+simplified schema and is not production Rust execution or a refinement proof.
