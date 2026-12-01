@@ -1,0 +1,35 @@
+name: SSA parallel phi SMT reference
+on:
+  pull_request:
+    paths:
+      - 'formal/parallel_phi.py'
+      - 'formal/parallel_phi.expected'
+      - '.github/workflows/parallel-phi-smt.yml'
+permissions:
+  contents: read
+jobs:
+  smt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Install solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+      - name: Execute exact-head three-slot symbolic obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          z3 --version
+          python3 formal/parallel_phi.py > "$RUNNER_TEMP/parallel.smt2"
+          python3 -O formal/parallel_phi.py > "$RUNNER_TEMP/parallel-opt.smt2"
+          cmp "$RUNNER_TEMP/parallel.smt2" "$RUNNER_TEMP/parallel-opt.smt2"
+          z3 -smt2 "$RUNNER_TEMP/parallel.smt2" | tee "$RUNNER_TEMP/parallel-results"
+          diff -u formal/parallel_phi.expected "$RUNNER_TEMP/parallel-results"
+          echo SSA_PARALLEL_PHI proofs=27 counterexamples=5 scope=three_slot_reference_only
