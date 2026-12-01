@@ -146,6 +146,51 @@ fn edge_ok(e: &Edge) -> bool {
         && (e.relation!=Relation::SimilarTo || e.suggested)
 }
 
+// Enforce consistency of compiler-derived declarations with their persisted
+// file receipts. This is internal evidence binding, not producer authentication.
+fn fact_bindings(nodes:&[Node],edges:&[Edge])->Result<()> {
+    let files:BTreeMap<_,_>=nodes.iter().filter_map(|n|match &n.provenance {
+        Provenance::SourceFacts{path,blob,source_sha256,facts_sha256,..} =>
+            Some((path.as_str(),(blob.as_str(),source_sha256.as_str(),facts_sha256.as_str()))),
+        _=>None,
+    }).collect();
+    if files.is_empty(){return Ok(());}
+    let mut symbols=BTreeMap::new();
+    for n in nodes {
+        if n.identity.kind!="symbol"{continue;}
+        if let Provenance::Source{path,blob,source_sha256}=&n.provenance {
+            if let Some(&(expected_blob,expected_source,digest))=files.get(path.as_str()){
+                if blob!=expected_blob||source_sha256!=expected_source {
+                    return Err("symbol source does not match compiler file receipt".into());
+                }
+                symbols.insert(n.identity.clone(),(path.as_str(),digest));
+            }
+        }
+    }
+    for e in edges {
+        if e.suggested {continue;}
+        if e.relation==Relation::Defines {
+            if let Some(&(path,digest))=symbols.get(&e.to) {
+                if e.from.kind!="file"||e.from.key!=path||e.evidence_sha256!=digest {
+                    return Err("definition edge does not match compiler file receipt".into());
+                }
+            } else if e.from.kind=="file"&&files.contains_key(e.from.key.as_str()) {
+                return Err("definition edge lacks matching compiler symbol".into());
+            }
+        }
+        if e.relation==Relation::Calls {
+            if let Some(&(path,digest))=symbols.get(&e.from) {
+                if symbols.get(&e.to)!=Some(&(path,digest))||e.evidence_sha256!=digest {
+                    return Err("local call edge does not match compiler file receipt".into());
+                }
+            } else if symbols.contains_key(&e.to) {
+                return Err("call edge lacks matching compiler caller".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn canonical(s: &Scope<'_>, nodes: &[Node], edges: &[Edge]) -> Result<String> {
     if nodes.len()>MAX_NODES || edges.len()>MAX_EDGES { return Err("graph inventory exceeds budget".into()); }
     let mut ns=BTreeMap::new();
@@ -162,6 +207,7 @@ pub(super) fn canonical(s: &Scope<'_>, nodes: &[Node], edges: &[Edge]) -> Result
             return Err("invalid, duplicate or dangling graph edge".into());
         }
     }
+    fact_bindings(nodes,edges)?;
     let manifest=serde_json::to_string(&json!([
         ns.into_values().collect::<Vec<_>>(),
         es.into_iter().map(|e|json!([e.from.kind,e.from.key,e.to.kind,e.to.key,e.relation.name(),e.suggested,e.evidence_sha256])).collect::<Vec<_>>()

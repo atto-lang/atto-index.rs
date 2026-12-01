@@ -322,3 +322,12 @@ classification and direct-parent admission. Five counterexample queries
 returned UNSAT; a mode-only change with equal blobs returned SAT as a
 negative control for blob-only classification. This is an abstract theorem
 about the stated rules, not a Rust refinement proof or Git authenticity proof.
+
+### Compiler receipt consistency
+
+Graph admission and readback now check source blob and SHA-256 consistency
+between symbols and their file receipts, and bind nonsuggested DEFINES and
+source-local CALLS edges to the corresponding facts digest. This only checks
+consistency where SourceFacts receipts are present. It is not compiler
+identity authentication, edge completeness, or a validation of arbitrary
+cross-file dependencies. A mismatched receipt rejects the publication.
