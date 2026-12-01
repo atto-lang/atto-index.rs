@@ -6,6 +6,7 @@ on:
       - 'formal/scalar_cfg_checker.mjs'
       - 'tests/gradual-scalar-audit.test.mjs'
       - 'tools/gradual-scalar-audit.mjs'
+      - 'tools/gradual-scalar-live-parity.mjs'
       - 'docs/GRADUAL_SCALAR_CFG_AUDIT_V1.md'
       - '.github/workflows/gradual-scalar-audit.yml'
 permissions:
@@ -27,4 +28,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           node --version
           node tests/gradual-scalar-audit.test.mjs
+          node --check tools/gradual-scalar-live-parity.mjs
+          if node tools/gradual-scalar-live-parity.mjs > "$RUNNER_TEMP/live-out" 2> "$RUNNER_TEMP/live-err"; then exit 1; fi
+          test ! -s "$RUNNER_TEMP/live-out"
+          grep -q 'usage: node tools/gradual-scalar-live-parity.mjs' "$RUNNER_TEMP/live-err"
           echo HOST_MODEL_ONLY_NOT_COMPILER_PARITY
