@@ -292,7 +292,7 @@ fn arr(v: &Value, len: usize) -> Result<&[Value]> {
     v.as_array().filter(|a|a.len()==len).map(Vec::as_slice).ok_or("invalid stored graph row".into())
 }
 fn txt(v: &Value) -> Result<String> { v.as_str().map(str::to_owned).ok_or("invalid stored graph string".into()) }
-fn parse(raw: &str, s: &Scope<'_>) -> Result<(Vec<Node>,Vec<Edge>)> {
+fn parse(raw: &str, s: &Scope<'_>, p: &Profile<'_>) -> Result<(Vec<Node>,Vec<Edge>)> {
     if raw.len()>MAX_MANIFEST { return Err("stored graph exceeds budget".into()); }
     let root: Value=serde_json::from_str(raw).map_err(err)?;
     let pair=arr(&root,2)?;
@@ -326,6 +326,7 @@ fn parse(raw: &str, s: &Scope<'_>) -> Result<(Vec<Node>,Vec<Edge>)> {
             relation:Relation::parse(&txt(&row[4])?)?,suggested:row[5].as_bool().ok_or("invalid evidence class")?,
             evidence_sha256:txt(&row[6])?});
     }
+    check_profile_edges(p,&edges)?;
     if canonical(s,&nodes,&edges)?!=raw { return Err("noncanonical stored graph".into()); }
     Ok((nodes,edges))
 }
@@ -338,8 +339,25 @@ pub(super) fn required(p:&Profile<'_>)->bool {
 // graph is missing or disagrees with the same transaction's inventory.
 pub(super) fn require_receipt(tx:&Transaction<'_>,s:&Scope<'_>,p:&Profile<'_>)->Result<()> {
     if required(p) {
-        let (nodes,_)=parse(&load(tx,s,p)?,s)?;
+        let (nodes,_)=parse(&load(tx,s,p)?,s,p)?;
         check_inventory(tx,s,p,&nodes)?;
+    }
+    Ok(())
+}
+
+// Evidence-specific profiles admit only asserted relationship types whose
+// endpoint and receipt rules are implemented for that profile. Suggestions
+// are still explicitly distinguished from asserted evidence.
+pub(super) fn check_profile_edges(p:&Profile<'_>,edges:&[Edge])->Result<()>{
+    for e in edges.iter().filter(|e|!e.suggested){
+        let allowed=if p.template==crate::vector_facts::TEMPLATE {
+            matches!((e.relation,e.from.kind.as_str(),e.to.kind.as_str()),
+                (Relation::Defines,"file","symbol")|(Relation::Calls,"symbol","symbol"))
+        } else if p.template.starts_with("raw-git-history-v1:"){
+            matches!((e.relation,e.from.kind.as_str(),e.to.kind.as_str()),
+                (Relation::Changes,"commit","file"))
+        } else {true};
+        if !allowed{return Err("asserted edge not supported by evidence profile".into());}
     }
     Ok(())
 }
@@ -428,6 +446,7 @@ impl VectorStore {
     pub fn publish_graph(&mut self,s:&Scope<'_>,p:&Profile<'_>,nodes:&[Node],edges:&[Edge])->Result<()> {
         validate(s,p)?;
         check_profile(p,nodes)?;
+        check_profile_edges(p,edges)?;
         let raw=canonical(s,nodes,edges)?;
         let tx=self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
         publish_tx(&tx,s,p,nodes,&raw)?;
@@ -438,7 +457,7 @@ impl VectorStore {
     pub fn graph_nodes(&self,s:&Scope<'_>,p:&Profile<'_>)->Result<Vec<Node>> {
         validate(s,p)?;
         let tx=self.db.unchecked_transaction().map_err(err)?;
-        let (nodes,_)=parse(&load(&tx,s,p)?,s)?;
+        let (nodes,_)=parse(&load(&tx,s,p)?,s,p)?;
         check_inventory(&tx,s,p,&nodes)?;
         tx.commit().map_err(err)?;
         Ok(nodes)
@@ -448,7 +467,7 @@ impl VectorStore {
     pub fn graph_edges(&self,s:&Scope<'_>,p:&Profile<'_>,include_suggested:bool)->Result<Vec<Edge>> {
         validate(s,p)?;
         let tx=self.db.unchecked_transaction().map_err(err)?;
-        let (nodes,mut edges)=parse(&load(&tx,s,p)?,s)?;
+        let (nodes,mut edges)=parse(&load(&tx,s,p)?,s,p)?;
         check_inventory(&tx,s,p,&nodes)?;
         if !include_suggested { edges.retain(|e| !e.suggested); }
         tx.commit().map_err(err)?;
@@ -488,7 +507,7 @@ impl VectorStore {
 }
 
 pub(super) fn walk_tx(tx:&Transaction<'_>,s:&Scope<'_>,p:&Profile<'_>,anchor:&Identity,depth:usize,limit:usize,include_suggested:bool)->Result<Vec<Visit>> {
-        let (nodes,edges)=parse(&load(tx,s,p)?,s)?;
+        let (nodes,edges)=parse(&load(tx,s,p)?,s,p)?;
         check_inventory(tx,s,p,&nodes)?;
         if !nodes.iter().any(|n| &n.identity==anchor) { return Err("missing graph anchor".into()); }
         let mut adj:BTreeMap<Identity,Vec<&Edge>>=BTreeMap::new();

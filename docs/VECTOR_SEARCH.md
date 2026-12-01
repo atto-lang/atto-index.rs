@@ -413,3 +413,13 @@ The symbolic receipt-read model `formal/vector_receipt_read.smt2` executed
 with libz3: four UNSAT counterexample checks and two SAT compatibility/failure
 witnesses. The model assumes abstract inventory equality; it does not prove
 Rust refinement, compiler authenticity or SQLite crash safety.
+
+### Reserved evidence relation vocabulary
+
+The facts v2 profile admits nonsuggested DEFINES (file to symbol) and CALLS
+(symbol to symbol) only; history v1 admits nonsuggested CHANGES (commit to
+file) only. Unsupported asserted relations reject before inference or graph
+attachment and on stored graph readback. Generic graph profiles retain the
+existing relationship vocabulary. Suggested edges remain marked as such.
+This is an admission boundary, not independent proof of edge truth or compiler
+authenticity. Native regressions are added but not yet executed.

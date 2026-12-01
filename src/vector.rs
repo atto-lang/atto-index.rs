@@ -265,6 +265,7 @@ impl VectorStore {
     ) -> Result<Publication> {
         validate(s,p)?;
         graph::check_profile(p,nodes)?;
+        graph::check_profile_edges(p,edges)?;
         let raw=graph::canonical(s,nodes,edges)?;
         // Reject mismatched provenance before invoking the provider.
         graph::check_inputs(inputs,nodes)?;

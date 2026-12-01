@@ -70,6 +70,8 @@ fn history_receipts_bind_exact_edges_and_parent_profile(){
     assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&[]).is_err());
     let mut bad=e.clone();bad.evidence_sha256=hash(b"wrong");
     assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&[bad]).is_err());
+    let mut unsupported=e.clone();unsupported.relation=Relation::Proves;
+    assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&[e.clone(),unsupported]).is_err());
     let wrong=Profile{template:"raw-git-history-v1:0000000000000000000000000000000000000000",..p.clone()};
     assert!(db.publish_inputs_with_graph(&s,&wrong,&inputs,&mut provider,&nodes,std::slice::from_ref(&e)).is_err());
     db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,std::slice::from_ref(&e)).unwrap();
@@ -99,6 +101,10 @@ fn fact_graph_rejects_disagreeing_symbol_and_edge_receipts(){
     assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&[f.clone(),bad_symbol],std::slice::from_ref(&edge)).is_err());
     let mut bad_edge=edge.clone();bad_edge.evidence_sha256=hash(b"other facts");
     let nodes=[f,symbol];
+    let mut unsupported=edge.clone();unsupported.relation=Relation::Calls;
+    assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&[edge.clone(),unsupported]).is_err());
+    let mut unsupported=edge.clone();unsupported.relation=Relation::Proves;
+    assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&[edge.clone(),unsupported]).is_err());
     assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&[]).is_err());
     assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&[bad_edge]).is_err());
     db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,std::slice::from_ref(&edge)).unwrap();
