@@ -263,6 +263,7 @@ impl VectorStore {
         provider:&mut impl EmbeddingProvider, nodes:&[graph::Node], edges:&[graph::Edge],
     ) -> Result<Publication> {
         validate(s,p)?;
+        graph::check_profile(p,nodes)?;
         let raw=graph::canonical(s,nodes,edges)?;
         // Reject mismatched provenance before invoking the provider.
         graph::check_inputs(inputs,nodes)?;

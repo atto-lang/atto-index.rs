@@ -327,7 +327,39 @@ fn parse(raw: &str, s: &Scope<'_>) -> Result<(Vec<Node>,Vec<Edge>)> {
     Ok((nodes,edges))
 }
 
+pub(super) fn check_profile(p:&Profile<'_>,nodes:&[Node])->Result<()>{
+    let history=p.template.strip_prefix("raw-git-history-v1:");
+    let mut count=0;
+    for n in nodes {
+        match &n.provenance {
+            Provenance::CommitHistory{parent,..}=>{
+                if history!=Some(parent.as_str()){return Err("history parent differs from profile".into());}
+                count+=1;
+            },
+            Provenance::HistorySource{..}=>{
+                if history.is_none(){return Err("history file requires history profile".into());}
+            },
+            _=>if history.is_some(){return Err("nonhistory node in history profile".into());},
+        }
+    }
+    if history.is_some()&&count!=1{return Err("history profile requires one commit receipt".into());}
+    if p.template==crate::vector_facts::TEMPLATE{
+        let files:BTreeSet<_>=nodes.iter().filter_map(|n|match &n.provenance{
+            Provenance::SourceFacts{path,..}=>Some(path.as_str()),_=>None,
+        }).collect();
+        for n in nodes{
+            match &n.provenance{
+                Provenance::Source{path,..} if n.identity.kind=="symbol"&&files.contains(path.as_str())=>{},
+                Provenance::SourceFacts{..}|Provenance::Commit{..}=>{},
+                _=>return Err("facts profile node lacks compiler source receipt".into()),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_inventory(tx:&Transaction<'_>,s:&Scope<'_>,p:&Profile<'_>,nodes:&[Node])->Result<()> {
+    check_profile(p,nodes)?;
     let present:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM vector_snapshots_v1 WHERE repository=?1 AND commit_id=?2 AND model=?3 AND revision=?4 AND template=?5 AND dimensions=?6)",
         params![s.repository,s.commit,p.model,p.revision,p.template,p.dimensions as i64],|r|r.get(0)).map_err(err)?;
     if !present { return Err("missing vector publication".into()); }
@@ -378,6 +410,7 @@ impl VectorStore {
     /// This second transaction does not make vector+graph publication atomic.
     pub fn publish_graph(&mut self,s:&Scope<'_>,p:&Profile<'_>,nodes:&[Node],edges:&[Edge])->Result<()> {
         validate(s,p)?;
+        check_profile(p,nodes)?;
         let raw=canonical(s,nodes,edges)?;
         let tx=self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
         publish_tx(&tx,s,p,nodes,&raw)?;

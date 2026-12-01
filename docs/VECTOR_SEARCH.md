@@ -347,3 +347,12 @@ Deleted or absent selections reject; use the nonpersistent `vector changes`
 query to inspect them. The parent blob bytes are not rehashed, and neither Git
 store authenticity nor source-independent proof is claimed. The provider is
 still the offline lexical baseline, not learned inference.
+
+The library validates the history parent against the profile, requires exactly
+one history commit receipt, and rejects nonhistory nodes in that profile.
+Compiler-facts v2 symbols require corresponding file receipts. The history
+profile exposes stored parent/current metadata through the receipts query.
+Native graph tests cover missing and mismatched change edges, incorrect parent
+profiles, immutable replay and compiler source/edge mismatch. The finite
+reference model checks 48 states (2 valid, 22 weaker-rule counterexamples).
+Native tests are pending.

@@ -49,3 +49,57 @@ fn atomic_graph_publication_and_directed_walk() {
     assert!(store.publish_inputs_with_graph(&next,&p,&inputs,&mut provider,&nodes,&[invalid]).is_err());
     assert!(store.search(&next,&p,&[1.;32],1).is_err());
 }
+
+#[test]
+fn history_receipts_bind_exact_edges_and_parent_profile(){
+    use atto_index::{vector::graph::history_change_digest,vector_git::TreeEntry};
+    let s=Scope{repository:"repo",commit:"1111111111111111111111111111111111111111"};
+    let parent="2222222222222222222222222222222222222222";
+    let template=format!("raw-git-history-v1:{parent}");
+    let p=Profile{model:MODEL,revision:REVISION,template:&template,dimensions:32};
+    let c=Node{identity:id("commit",s.commit),input_sha256:hash(b"commit message"),
+        provenance:Provenance::CommitHistory{tree:"3".repeat(40),parent:parent.into(),parent_tree:"4".repeat(40)}};
+    let file=Node{identity:id("file","a.atto"),input_sha256:hash(b"source"),
+        provenance:Provenance::HistorySource{path:"a.atto".into(),blob:"5".repeat(40),source_sha256:hash(b"source"),
+            mode:"100644".into(),before:Some(TreeEntry{blob:"6".repeat(40),mode:"100644".into()})}};
+    let e=Edge{from:c.identity.clone(),to:file.identity.clone(),relation:Relation::Changes,suggested:false,
+        evidence_sha256:history_change_digest(&s,&c,&file).unwrap().unwrap()};
+    let nodes=[c.clone(),file.clone()];
+    let inputs=[Input{kind:"commit",key:s.commit,bytes:b"commit message"},Input{kind:"file",key:"a.atto",bytes:b"source"}];
+    let mut db=VectorStore::open(Path::new(":memory:")).unwrap();let mut provider=LocalHash;
+    assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&[]).is_err());
+    let mut bad=e.clone();bad.evidence_sha256=hash(b"wrong");
+    assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&[bad]).is_err());
+    let wrong=Profile{template:"raw-git-history-v1:0000000000000000000000000000000000000000",..p.clone()};
+    assert!(db.publish_inputs_with_graph(&s,&wrong,&inputs,&mut provider,&nodes,std::slice::from_ref(&e)).is_err());
+    db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,std::slice::from_ref(&e)).unwrap();
+    assert_eq!(db.graph_edges(&s,&p,false).unwrap(),vec![e.clone()]);
+    assert_eq!(db.graph_walk(&s,&p,&c.identity,1,2,false).unwrap()[0].identity,file.identity);
+    let mut changed=file.clone();
+    if let Provenance::HistorySource{before,..}=&mut changed.provenance{*before=None;}
+    assert_ne!(history_change_digest(&s,&c,&changed).unwrap(),Some(e.evidence_sha256.clone()));
+    assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&[c,changed],&[e]).is_err());
+}
+
+#[test]
+fn fact_graph_rejects_disagreeing_symbol_and_edge_receipts(){
+    let s=Scope{repository:"repo",commit:"1111111111111111111111111111111111111111"};
+    let p=Profile{model:MODEL,revision:REVISION,template:atto_index::vector_facts::TEMPLATE,dimensions:32};
+    let key=r#"["a.atto","f/0"]"#;
+    let f=Node{identity:id("file","a.atto"),input_sha256:hash(b"source"),provenance:Provenance::SourceFacts{
+        path:"a.atto".into(),blob:"2".repeat(40),source_sha256:hash(b"source"),facts_sha256:hash(b"facts"),
+        compiler:"synthetic".into(),compiler_version:"1".into(),compiler_git_sha:None}};
+    let symbol=Node{identity:id("symbol",key),input_sha256:hash(b"function"),provenance:Provenance::Source{
+        path:"a.atto".into(),blob:"2".repeat(40),source_sha256:hash(b"source")}};
+    let edge=Edge{from:f.identity.clone(),to:symbol.identity.clone(),relation:Relation::Defines,suggested:false,evidence_sha256:hash(b"facts")};
+    let inputs=[Input{kind:"file",key:"a.atto",bytes:b"source"},Input{kind:"symbol",key,bytes:b"function"}];
+    let mut db=VectorStore::open(Path::new(":memory:")).unwrap();let mut provider=LocalHash;
+    let mut bad_symbol=symbol.clone();
+    if let Provenance::Source{blob,..}=&mut bad_symbol.provenance{*blob="3".repeat(40);}
+    assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&[f.clone(),bad_symbol],std::slice::from_ref(&edge)).is_err());
+    let mut bad_edge=edge.clone();bad_edge.evidence_sha256=hash(b"other facts");
+    let nodes=[f,symbol];
+    assert!(db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&[bad_edge]).is_err());
+    db.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,std::slice::from_ref(&edge)).unwrap();
+    assert_eq!(db.graph_edges(&s,&p,false).unwrap(),vec![edge]);
+}

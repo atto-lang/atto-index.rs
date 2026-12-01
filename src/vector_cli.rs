@@ -203,7 +203,11 @@ fn run_mode(a:&[String],template:&str)->Result<Value>{
                 Provenance::SourceFacts{path,blob,source_sha256,facts_sha256,compiler,compiler_version,compiler_git_sha}=>{
                     Some(json!({"unit":path,"blob":blob,"source_sha256":source_sha256,"facts_sha256":facts_sha256,
                         "compiler":compiler,"compiler_version":compiler_version,"compiler_git_sha":compiler_git_sha}))
-                },_=>None,
+                },
+                Provenance::CommitHistory{tree,parent,parent_tree}=>Some(json!({"kind":"commit_history","tree":tree,"parent":parent,"parent_tree":parent_tree})),
+                Provenance::HistorySource{path,blob,source_sha256,mode,before}=>Some(json!({"kind":"history_source","unit":path,"blob":blob,
+                    "source_sha256":source_sha256,"mode":mode,"before":before.map(|e|json!({"blob":e.blob,"mode":e.mode}))})),
+                _=>None,
             }).collect();
             let total=receipts.len();
             Ok(json!({"scope":scope_json(&s,&p),"total":total,"truncated":total>k,"producer_authenticated":false,
