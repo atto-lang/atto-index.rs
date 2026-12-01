@@ -106,7 +106,9 @@ fn embed_facts(a:&[String])->Result<Value>{
             "omitted_calls":projection.omitted_calls}));
         omitted+=projection.omitted_calls;
         nodes.push(Node{identity:Identity{kind:"file".into(),key:file.path.clone()},input_sha256:file.source_sha256.clone(),
-            provenance:Provenance::Source{path:file.path.clone(),blob:file.blob.clone(),source_sha256:file.source_sha256.clone()}});
+            provenance:Provenance::SourceFacts{path:file.path.clone(),blob:file.blob.clone(),source_sha256:file.source_sha256.clone(),
+                facts_sha256:projection.facts_sha256.clone(),compiler:projection.compiler.clone(),
+                compiler_version:projection.compiler_version.clone(),compiler_git_sha:projection.compiler_git_sha.clone()}});
         nodes.extend(projection.nodes.iter().cloned());
         edges.extend(projection.edges.iter().cloned());
         files.push(file);projections.push(projection);
@@ -143,6 +145,19 @@ fn run_mode(a:&[String],template:&'static str)->Result<Value>{
             let store=VectorStore::open_readonly(Path::new(&a[1]))?;
             let hits=store.related(&s,&p,&a[5],&a[6],k)?;
             Ok(json!({"scope":scope_json(&s,&p),"suggested":true,"hits":hits.into_iter().map(|h|json!({"kind":h.kind,"key":h.key,"input_sha256":h.input_sha256,"cosine":h.cosine})).collect::<Vec<_>>()}))
+        }
+        "receipts" if a.len()==6=>{
+            let s=scope(&a[2],&a[3])?;let p=profile(&a[4],template)?;let k=number(&a[5],100,false)?;
+            let store=VectorStore::open_readonly(Path::new(&a[1]))?;
+            let receipts:Vec<_>=store.graph_nodes(&s,&p)?.into_iter().filter_map(|n|match n.provenance {
+                Provenance::SourceFacts{path,blob,source_sha256,facts_sha256,compiler,compiler_version,compiler_git_sha}=>{
+                    Some(json!({"unit":path,"blob":blob,"source_sha256":source_sha256,"facts_sha256":facts_sha256,
+                        "compiler":compiler,"compiler_version":compiler_version,"compiler_git_sha":compiler_git_sha}))
+                },_=>None,
+            }).collect();
+            let total=receipts.len();
+            Ok(json!({"scope":scope_json(&s,&p),"total":total,"truncated":total>k,"producer_authenticated":false,
+                "receipts":receipts.into_iter().take(k).collect::<Vec<_>>()}))
         }
         "edges" if a.len()==6=>{
             let s=scope(&a[2],&a[3])?;let p=profile(&a[4],template)?;let k=number(&a[5],100,false)?;

@@ -6,7 +6,7 @@ use serde_json::Value;
 use sha2::{Digest,Sha256};
 use std::collections::{BTreeMap,BTreeSet};
 
-pub const TEMPLATE:&str="git-facts-declaration-graph-v1";
+pub const TEMPLATE:&str="git-facts-declaration-graph-v2";
 const MAX_FACTS:usize=64*1024*1024;
 const MAX_SYMBOLS:usize=10_000;
 const MAX_EDGES:usize=20_000;

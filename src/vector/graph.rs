@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS vector_graph_v1 (
 pub enum Provenance {
     /// File or symbol source identity. Repository and commit come from Scope.
     Source { path: String, blob: String, source_sha256: String },
+    /// A file with supplied compiler facts, including empty declaration inventories.
+    /// Metadata is asserted by the producer, not independently authenticated.
+    SourceFacts { path:String, blob:String, source_sha256:String, facts_sha256:String,
+        compiler:String, compiler_version:String, compiler_git_sha:Option<String> },
     /// Commit message for the pinned commit.
     Commit { tree: String },
     /// Other evidence, e.g. a specification or concept registry record.
@@ -110,6 +114,17 @@ fn node_value(n: &Node, s: &Scope<'_>) -> Result<Value> {
             }
             json!(["source",path,blob,source_sha256])
         }
+        Provenance::SourceFacts{path,blob,source_sha256,facts_sha256,compiler,compiler_version,compiler_git_sha} => {
+            facts::validate_unit_path(path)?;
+            if n.identity.kind!="file" || n.identity.key!=*path || n.input_sha256!=*source_sha256
+                || path.len()>1024 || !hex(blob,s.commit.len()) || !hex(source_sha256,64)
+                || !hex(facts_sha256,64) || !valid_text(compiler) || !valid_text(compiler_version)
+                || compiler.trim().is_empty() || compiler_version.trim().is_empty()
+                || compiler_git_sha.as_ref().is_some_and(|x| !(hex(x,40)||hex(x,64))) {
+                return Err("invalid compiler fact provenance".into());
+            }
+            json!(["source_facts",path,blob,source_sha256,facts_sha256,compiler,compiler_version,compiler_git_sha])
+        }
         Provenance::Commit{tree} => {
             if n.identity.kind!="commit" || n.identity.key!=s.commit || !hex(tree,s.commit.len()) {
                 return Err("commit provenance does not match scope".into());
@@ -177,6 +192,9 @@ fn parse(raw: &str, s: &Scope<'_>) -> Result<(Vec<Node>,Vec<Edge>)> {
         let pr=row[3].as_array().ok_or("invalid stored provenance")?;
         let provenance=match pr.first().and_then(Value::as_str) {
             Some("source") if pr.len()==4=>Provenance::Source{path:txt(&pr[1])?,blob:txt(&pr[2])?,source_sha256:txt(&pr[3])?},
+            Some("source_facts") if pr.len()==8=>Provenance::SourceFacts{path:txt(&pr[1])?,blob:txt(&pr[2])?,
+                source_sha256:txt(&pr[3])?,facts_sha256:txt(&pr[4])?,compiler:txt(&pr[5])?,compiler_version:txt(&pr[6])?,
+                compiler_git_sha:if pr[7].is_null(){None}else{Some(txt(&pr[7])?)}},
             Some("commit") if pr.len()==2=>Provenance::Commit{tree:txt(&pr[1])?},
             Some("record") if pr.len()==2=>Provenance::Record{evidence_sha256:txt(&pr[1])?},
             _=>return Err("invalid stored provenance".into()),

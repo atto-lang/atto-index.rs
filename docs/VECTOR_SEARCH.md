@@ -271,3 +271,14 @@ An additional native CLI regression covers prepublication rejection of wrong
 source digests, separate raw/facts profiles, pinned edge evidence, idempotent
 replay and rejection of divergent producer evidence. It is committed but has
 not run in the current runner-blocked environment.
+
+## Persistent producer receipt (facts profile v2)
+
+The previous graph stored fact-stream digests only on edges, so an accepted
+unit with zero declarations had no durable compiler receipt. The v2 facts
+profile records the exact fact digest and declared compiler name/version/OID
+on every file node, including empty units. This remains self-reported evidence,
+not compiler authentication. Changed receipts reject immutable replay even when
+there are no edges. The old v1 profile is not silently migrated. Raw-file
+publication is unchanged. Query receipts using
+`atto-index vector facts receipts DB REPO_ID COMMIT DIM K`.
