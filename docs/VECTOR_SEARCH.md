@@ -282,3 +282,10 @@ not compiler authentication. Changed receipts reject immutable replay even when
 there are no edges. The old v1 profile is not silently migrated. Raw-file
 publication is unchanged. Query receipts using
 `atto-index vector facts receipts DB REPO_ID COMMIT DIM K`.
+
+Independent abstract receipt model: 9216 pair comparisons, 96 identical
+pairs, 1632 divergent receipts admitted by a weaker edge-only model,
+including 1104 without edges. The model logic was executed in a JS
+isolate; this is not Rust refinement. A separate focused native workflow
+runs all five vector integration test binaries without relying on the unrelated
+AQL reference gate; it does not replace required CI. Native tests pending.

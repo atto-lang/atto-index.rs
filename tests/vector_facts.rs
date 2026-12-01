@@ -100,6 +100,9 @@ fn facts_cli_is_pinned_and_separate_from_raw_profile(){
     let receipt=successful(&args);
     assert_eq!(receipt["entities"],4);assert_eq!(receipt["graph_edges"],3);
     assert_eq!(receipt["producer_authenticated"],false);
+    let persisted=successful(&["vector","facts","receipts",path,"repo",&head,"32","10"]);
+    assert_eq!(persisted["total"],1);
+    assert_eq!(persisted["receipts"][0]["facts_sha256"],digest(raw.as_bytes()));
     let edges=successful(&["vector","facts","edges",path,"repo",&head,"32","10"]);
     assert_eq!(edges["total"],3);assert_eq!(edges["truncated"],false);
     assert!(edges["edges"].as_array().unwrap().iter().all(|e|e["evidence_sha256"]==digest(raw.as_bytes())));
@@ -112,4 +115,25 @@ fn facts_cli_is_pinned_and_separate_from_raw_profile(){
     assert!(!cli(&args).status.success());
     let after=successful(&["vector","facts","edges",path,"repo",&head,"32","10"]);
     assert_eq!(after,edges);
+}
+
+#[test]
+fn empty_fact_receipt_is_immutable_and_queryable(){
+    use atto_index::{vector::{graph::{Node,Provenance},Input,Profile,Scope,VectorStore},vector_retrieval::{Identity,LocalHash,MODEL,REVISION}};
+    use std::path::Path;
+    let s=Scope{repository:"repo",commit:"1111111111111111111111111111111111111111"};
+    let p=Profile{model:MODEL,revision:REVISION,template:atto_index::vector_facts::TEMPLATE,dimensions:32};
+    let bytes=b"// empty unit";
+    let input=Input{kind:"file",key:"empty.atto",bytes};
+    let make=|facts_sha256:String|Node{identity:Identity{kind:"file".into(),key:"empty.atto".into()},
+        input_sha256:digest(bytes),provenance:Provenance::SourceFacts{path:"empty.atto".into(),blob:"2".repeat(40),
+        source_sha256:digest(bytes),facts_sha256,compiler:"synthetic".into(),compiler_version:"1".into(),compiler_git_sha:None}};
+    let node=make(digest(b"facts A"));
+    let mut store=VectorStore::open(Path::new(":memory:")).unwrap();
+    let mut provider=LocalHash;
+    store.publish_inputs_with_graph(&s,&p,std::slice::from_ref(&input),&mut provider,std::slice::from_ref(&node),&[]).unwrap();
+    assert_eq!(store.graph_nodes(&s,&p).unwrap(),vec![node.clone()]);
+    assert!(store.graph_edges(&s,&p,false).unwrap().is_empty());
+    assert!(store.publish_inputs_with_graph(&s,&p,&[input],&mut provider,&[make(digest(b"facts B"))],&[]).is_err());
+    assert_eq!(store.graph_nodes(&s,&p).unwrap(),vec![node]);
 }

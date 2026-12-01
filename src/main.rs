@@ -14,7 +14,7 @@ atto-index: incremental, compiler-native semantic index for AttoLang
 USAGE
   atto-index vector embed DB REPO_ID REPO_DIR COMMIT DIM PATH...
   atto-index vector facts embed DB REPO_ID REPO_DIR COMMIT DIM PATH FACTS.jsonl [PATH FACTS.jsonl ...]
-  Prefix search, related, graph and edges with vector facts to query this profile.
+  Prefix search, related, graph, edges and receipts with vector facts to query this profile.
   atto-index vector search DB REPO_ID COMMIT DIM QUERY K
   atto-index vector related DB REPO_ID COMMIT DIM KIND KEY K
   atto-index vector graph DB REPO_ID COMMIT DIM KIND KEY DEPTH LIMIT

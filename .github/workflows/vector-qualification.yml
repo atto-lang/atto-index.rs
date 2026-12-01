@@ -1,0 +1,19 @@
+name: Vector exact-head focused qualification
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  vector:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Exact head and receipt model
+        run: |
+          git rev-parse HEAD
+          node formal/vector_receipt_model.mjs
+      - name: Execute vector Rust and CLI regressions
+        run: cargo test --release --locked --test vector_facts --test vector_git --test vector_graph --test vector_lexical_cli --test vector_projection
