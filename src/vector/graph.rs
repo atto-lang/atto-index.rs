@@ -31,6 +31,12 @@ pub enum Provenance {
     /// Metadata is asserted by the producer, not independently authenticated.
     SourceFacts { path:String, blob:String, source_sha256:String, facts_sha256:String,
         compiler:String, compiler_version:String, compiler_git_sha:Option<String> },
+    /// A selected live file in a direct-parent comparison. The before entry
+    /// is absent for an addition. Current blob bytes are rehashed by the CLI.
+    HistorySource {path:String, blob:String, source_sha256:String, mode:String,
+        before:Option<crate::vector_git::TreeEntry>},
+    /// Parent-specific commit provenance; both trees are Git object identities.
+    CommitHistory {tree:String,parent:String,parent_tree:String},
     /// Commit message for the pinned commit.
     Commit { tree: String },
     /// Other evidence, e.g. a specification or concept registry record.
@@ -125,6 +131,23 @@ fn node_value(n: &Node, s: &Scope<'_>) -> Result<Value> {
             }
             json!(["source_facts",path,blob,source_sha256,facts_sha256,compiler,compiler_version,compiler_git_sha])
         }
+        Provenance::HistorySource{path,blob,source_sha256,mode,before} => {
+            facts::validate_unit_path(path)?;
+            if n.identity.kind!="file"||n.identity.key!=*path||n.input_sha256!=*source_sha256
+                ||path.len()>1024||!hex(blob,s.commit.len())||!hex(source_sha256,64)
+                ||!matches!(mode.as_str(),"100644"|"100755")
+                ||before.as_ref().is_some_and(|e|!hex(&e.blob,s.commit.len())||!matches!(e.mode.as_str(),"100644"|"100755")){
+                return Err("invalid history source provenance".into());
+            }
+            json!(["history_source",path,blob,source_sha256,mode,before.as_ref().map(|e|json!([e.blob,e.mode]))])
+        }
+        Provenance::CommitHistory{tree,parent,parent_tree} => {
+            if n.identity.kind!="commit"||n.identity.key!=s.commit||parent==s.commit
+                ||!hex(tree,s.commit.len())||!hex(parent,s.commit.len())||!hex(parent_tree,s.commit.len()){
+                return Err("invalid history commit provenance".into());
+            }
+            json!(["commit_history",tree,parent,parent_tree])
+        }
         Provenance::Commit{tree} => {
             if n.identity.kind!="commit" || n.identity.key!=s.commit || !hex(tree,s.commit.len()) {
                 return Err("commit provenance does not match scope".into());
@@ -191,6 +214,46 @@ fn fact_bindings(nodes:&[Node],edges:&[Edge])->Result<()> {
     Ok(())
 }
 
+/// Canonical evidence digest for a selected live file relative to a parent.
+/// Returns None for unchanged entries. This does not authenticate supplied Git
+/// metadata; the caller must derive it from the pinned local object database.
+pub fn history_change_digest(s:&Scope<'_>,commit:&Node,file:&Node)->Result<Option<String>>{
+    use sha2::{Digest,Sha256};
+    node_value(commit,s)?;node_value(file,s)?;
+    let Provenance::CommitHistory{tree,parent,parent_tree}=&commit.provenance else{return Err("missing history commit".into());};
+    let Provenance::HistorySource{path,blob,source_sha256,mode,before}=&file.provenance else{return Err("missing history file".into());};
+    let kind=match before {
+        None=>"added",
+        Some(e)=>match (e.blob!=*blob,e.mode!=*mode){
+            (false,false)=>return Ok(None),(true,false)=>"content",(false,true)=>"mode",(true,true)=>"content_and_mode",
+        }
+    };
+    let payload=json!(["atto-git-history-edge-v1",s.repository,s.commit,tree,parent,parent_tree,path,
+        before.as_ref().map(|e|json!([e.blob,e.mode])),[blob,mode],source_sha256,kind]);
+    let bytes=serde_json::to_vec(&payload).map_err(err)?;
+    Ok(Some(format!("{:x}",Sha256::digest(bytes))))
+}
+
+fn history_bindings(s:&Scope<'_>,nodes:&[Node],edges:&[Edge])->Result<()>{
+    let mut commits=nodes.iter().filter(|n|matches!(&n.provenance,Provenance::CommitHistory{..}));
+    let commit=commits.next();
+    if commits.next().is_some(){return Err("multiple history commits".into());}
+    let mut expected=BTreeMap::new();
+    for file in nodes.iter().filter(|n|matches!(&n.provenance,Provenance::HistorySource{..})){
+        let c=commit.ok_or("history file without parent receipt")?;
+        if let Some(d)=history_change_digest(s,c,file)?{expected.insert(file.identity.clone(),d);}
+    }
+    if let Some(c)=commit{
+        for e in edges.iter().filter(|e|e.relation==Relation::Changes&&!e.suggested){
+            if e.from!=c.identity||expected.remove(&e.to).as_deref()!=Some(e.evidence_sha256.as_str()){
+                return Err("history edge differs from parent receipt".into());
+            }
+        }
+        if !expected.is_empty(){return Err("missing history change edges".into());}
+    }
+    Ok(())
+}
+
 pub(super) fn canonical(s: &Scope<'_>, nodes: &[Node], edges: &[Edge]) -> Result<String> {
     if nodes.len()>MAX_NODES || edges.len()>MAX_EDGES { return Err("graph inventory exceeds budget".into()); }
     let mut ns=BTreeMap::new();
@@ -208,6 +271,7 @@ pub(super) fn canonical(s: &Scope<'_>, nodes: &[Node], edges: &[Edge]) -> Result
         }
     }
     fact_bindings(nodes,edges)?;
+    history_bindings(s,nodes,edges)?;
     let manifest=serde_json::to_string(&json!([
         ns.into_values().collect::<Vec<_>>(),
         es.into_iter().map(|e|json!([e.from.kind,e.from.key,e.to.kind,e.to.key,e.relation.name(),e.suggested,e.evidence_sha256])).collect::<Vec<_>>()
@@ -241,6 +305,10 @@ fn parse(raw: &str, s: &Scope<'_>) -> Result<(Vec<Node>,Vec<Edge>)> {
             Some("source_facts") if pr.len()==8=>Provenance::SourceFacts{path:txt(&pr[1])?,blob:txt(&pr[2])?,
                 source_sha256:txt(&pr[3])?,facts_sha256:txt(&pr[4])?,compiler:txt(&pr[5])?,compiler_version:txt(&pr[6])?,
                 compiler_git_sha:if pr[7].is_null(){None}else{Some(txt(&pr[7])?)}},
+            Some("history_source") if pr.len()==6=>Provenance::HistorySource{
+                path:txt(&pr[1])?,blob:txt(&pr[2])?,source_sha256:txt(&pr[3])?,mode:txt(&pr[4])?,
+                before:if pr[5].is_null(){None}else{let row=arr(&pr[5],2)?;Some(crate::vector_git::TreeEntry{blob:txt(&row[0])?,mode:txt(&row[1])?})}},
+            Some("commit_history") if pr.len()==4=>Provenance::CommitHistory{tree:txt(&pr[1])?,parent:txt(&pr[2])?,parent_tree:txt(&pr[3])?},
             Some("commit") if pr.len()==2=>Provenance::Commit{tree:txt(&pr[1])?},
             Some("record") if pr.len()==2=>Provenance::Record{evidence_sha256:txt(&pr[1])?},
             _=>return Err("invalid stored provenance".into()),

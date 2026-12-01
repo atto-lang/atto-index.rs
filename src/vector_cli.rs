@@ -1,6 +1,6 @@
 //! Local-only vector commands. Explicit database, repository identity, commit,
 //! and offline model profile. No implicit remote inference or source discovery.
-use atto_index::{vector::{graph::{Node,Provenance},EmbeddingProvider,Profile,Scope,VectorStore},vector_git,vector_facts,vector_retrieval::{Identity,LocalHash,MODEL,REVISION},Result};
+use atto_index::{vector::{graph::{Node,Provenance,Edge,Relation,history_change_digest},EmbeddingProvider,Profile,Scope,VectorStore},vector_git,vector_facts,vector_retrieval::{Identity,LocalHash,MODEL,REVISION},Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::BTreeSet,io::Read,path::Path};
@@ -22,7 +22,7 @@ fn scope<'a>(repository:&'a str,commit:&'a str)->Result<Scope<'a>>{
     }
     Ok(Scope{repository,commit})
 }
-fn profile(dim:&str,template:&'static str)->Result<Profile<'static>>{
+fn profile<'a>(dim:&str,template:&'a str)->Result<Profile<'a>>{
     Ok(Profile{model:MODEL,revision:REVISION,template,dimensions:number(dim,4096,false)?})
 }
 fn hash(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
@@ -123,7 +123,49 @@ fn embed_facts(a:&[String])->Result<Value>{
         "graph_edges":edges.len(),"omitted_calls":omitted,"facts_receipts":receipts,"whole_repository":false,"producer_authenticated":false}))
 }
 
+fn history_embed(a:&[String],parent:&str,template:&str)->Result<Value>{
+    if !(7..=134).contains(&a.len()){return Err("usage: atto-index vector history PARENT embed DB REPO_ID REPO_DIR CHILD DIM PATH...".into());}
+    let s=scope(&a[2],&a[4])?;let p=profile(&a[5],template)?;
+    let repo=Path::new(&a[3]);
+    let changes=vector_git::changes(repo,parent,s.commit,&a[6..])?;
+    let old=vector_git::commit(repo,parent)?;
+    let commit=vector_git::commit(repo,s.commit)?;
+    let mut total=commit.message.len();
+    let cn=Node{identity:Identity{kind:"commit".into(),key:commit.commit.clone()},input_sha256:hash(&commit.message),
+        provenance:Provenance::CommitHistory{tree:commit.tree.clone(),parent:old.commit,parent_tree:old.tree}};
+    let mut nodes=vec![cn.clone()];let mut edges=Vec::new();let mut files=Vec::new();
+    for change in changes{
+        let current=change.after.ok_or("history embed requires live child files; use vector changes for absent or deleted paths")?;
+        let file=vector_git::file(repo,s.commit,&change.path)?;
+        if file.blob!=current.blob||file.mode!=current.mode{return Err("history file does not match tree comparison".into());}
+        total+=file.bytes.len();
+        if total>32*1024*1024{return Err("source input exceeds total budget".into());}
+        let n=Node{identity:Identity{kind:"file".into(),key:file.path.clone()},input_sha256:file.source_sha256.clone(),
+            provenance:Provenance::HistorySource{path:file.path.clone(),blob:file.blob.clone(),source_sha256:file.source_sha256.clone(),
+                mode:file.mode.clone(),before:change.before}};
+        if let Some(d)=history_change_digest(&s,&cn,&n)?{
+            edges.push(Edge{from:cn.identity.clone(),to:n.identity.clone(),relation:Relation::Changes,suggested:false,evidence_sha256:d});
+        }
+        nodes.push(n);files.push(file);
+    }
+    let mut inputs=vec![commit.as_input()];inputs.extend(files.iter().map(|f|f.as_input()));
+    let mut provider=LocalHash;
+    let mut store=VectorStore::open(Path::new(&a[1]))?;
+    let receipt=store.publish_inputs_with_graph(&s,&p,&inputs,&mut provider,&nodes,&edges)?;
+    Ok(json!({"scope":scope_json(&s,&p),"parent":parent,"entities":receipt.entities,"inferred":receipt.inferred,"reused":receipt.reused,
+        "graph_edges":edges.len(),"whole_repository":false,"child_blobs_rehashed":true,"parent_blob_contents_verified":false}))
+}
+
 pub fn run(a:&[String])->Result<Value>{
+    if a.first().map(String::as_str)==Some("history"){
+        let parent=a.get(1).ok_or("missing history parent")?;
+        if !matches!(parent.len(),40|64)||!parent.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+            return Err("full lowercase parent Git OID required".into());
+        }
+        let template=format!("raw-git-history-v1:{parent}");
+        let rest=&a[2..];
+        return if rest.first().map(String::as_str)==Some("embed"){history_embed(rest,parent,&template)}else{run_mode(rest,&template)};
+    }
     if a.first().map(String::as_str)==Some("changes"){
         if !(5..=132).contains(&a.len()){return Err("usage: atto-index vector changes REPO_DIR PARENT CHILD PATH...".into());}
         let result=vector_git::changes(Path::new(&a[1]),&a[2],&a[3],&a[4..])?;
@@ -136,7 +178,7 @@ pub fn run(a:&[String])->Result<Value>{
     run_mode(a,TEMPLATE)
 }
 
-fn run_mode(a:&[String],template:&'static str)->Result<Value>{
+fn run_mode(a:&[String],template:&str)->Result<Value>{
     let mode=a.first().map(String::as_str).ok_or(USAGE)?;
     if mode=="embed" {return if template==vector_facts::TEMPLATE{embed_facts(a)}else{embed(a)};}
     match mode {

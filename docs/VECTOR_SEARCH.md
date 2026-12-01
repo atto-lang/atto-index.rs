@@ -331,3 +331,19 @@ source-local CALLS edges to the corresponding facts digest. This only checks
 consistency where SourceFacts receipts are present. It is not compiler
 identity authentication, edge completeness, or a validation of arbitrary
 cross-file dependencies. A mismatched receipt rejects the publication.
+
+## Parent-specific history graph
+
+`atto-index vector history PARENT embed DB REPO_ID REPO_DIR CHILD DIM PATH...`
+indexes explicitly selected live child files and the child commit message. It
+rehashes child blobs, stores both tree identities and prior regular-entry
+metadata, and emits CHANGES edges only for added/content/mode changes. A
+canonical evidence digest binds the repository, parent/child/tree identities,
+path, prior/current entries, source SHA and change classification. Graph reads
+and writes recompute the digest and require the exact nonsuggested CHANGES
+inventory. Parent-specific templates prevent different merge parents from
+replacing one another. Queries use `vector history PARENT search|related|graph|edges`.
+Deleted or absent selections reject; use the nonpersistent `vector changes`
+query to inspect them. The parent blob bytes are not rehashed, and neither Git
+store authenticity nor source-independent proof is claimed. The provider is
+still the offline lexical baseline, not learned inference.
