@@ -446,3 +446,5 @@ an independent SQL transaction implementation and explicitly enables WAL;
 this does not establish Rust execution, Rust transaction refinement, or that
 the production open method enables WAL. Focused CI runs it on the exact
 checked-out source before native qualification.
+
+The expanded DDL test separates malformed cache inserts from conflicts by using a fresh repository key; it independently tests entry blob length and invalid snapshot dimensions. The final model passed 34 checks in each Python mode. `formal/vector_cache_key.smt2` models exact cache and snapshot key equality. Local libz3 returned three UNSAT and three SAT results, including cross-commit reuse and separation witnesses for repository and dimension omissions. This is a key-model theorem, not a proof of production Rust or SQLite internals.

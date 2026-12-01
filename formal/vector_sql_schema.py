@@ -1,5 +1,4 @@
 """Execute the vector store's actual DDL; independent SQL reference, not Rust."""
-import itertools
 import re
 import sqlite3
 import struct
@@ -100,8 +99,17 @@ def main():
         require(counts(reader) == old)
         checks += 1
         for bad in (b'', b'1234', b'123456789'):
-            scope = (A[0], '4' * 40, *A[2:])
+            scope = ('invalid-length', '4' * 40, *A[2:])
             reject(lambda: publish(writer, scope, bad))
+            require(counts(reader) == old)
+            reject(lambda: writer.execute('INSERT INTO vector_entries_v1 VALUES (?,?,?,?,?,?,?,?,?,?)', (*A, 'file', 'bad.atto', DIGEST, bad)))
+            writer.rollback()
+            require(counts(reader) == old)
+            checks += 2
+        for dim in (0, 4097):
+            invalid = (*A[:5], dim)
+            reject(lambda: writer.execute('INSERT INTO vector_snapshots_v1 VALUES (?,?,?,?,?,?)', invalid))
+            writer.rollback()
             require(counts(reader) == old)
             checks += 1
         scope = (*A[:5], 3)
@@ -115,7 +123,7 @@ def main():
         checks += 2
         reader.close()
         writer.close()
-    require(checks == 29)
+    require(checks == 34)
     print(f'{checks} actual-DDL SQL reference checks passed (SQLite {sqlite3.sqlite_version})')
 
 
