@@ -356,3 +356,9 @@ Native graph tests cover missing and mismatched change edges, incorrect parent
 profiles, immutable replay and compiler source/edge mismatch. The finite
 reference model checks 48 states (2 valid, 22 weaker-rule counterexamples).
 Native tests are pending.
+
+The independent symbolic history-binding contract in
+`formal/vector_history_binding.smt2` returned five UNSAT counterexample
+queries and one SAT mismatched-digest negative control with libz3. This
+assumes digest identity equality and proves the abstract admission predicate,
+not Rust refinement, hash collision resistance or Git authenticity.
