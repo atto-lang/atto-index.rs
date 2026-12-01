@@ -1,0 +1,51 @@
+name: Gradual Java arithmetic parity (public pinned source)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/gradual-live-public-java.yml'
+permissions:
+  contents: read
+jobs:
+  public-java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      JAVA_HEAD: '7a98f8039c8c7a418bc935c7d80f15827d2028f2'
+      JAVA_TREE: 'f4844a9d69d4b54953ce2fa70fd66d21b8d50bd3'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Fetch exact public Java compiler tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          root="$RUNNER_TEMP/atto-java"
+          git init -q "$root"
+          git -C "$root" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.java.git "$JAVA_HEAD"
+          git -C "$root" checkout --detach FETCH_HEAD
+          test "$(git -C "$root" rev-parse HEAD)" = "$JAVA_HEAD"
+          test "$(git -C "$root" rev-parse 'HEAD^{tree}')" = "$JAVA_TREE"
+          test -z "$(git -C "$root" status --porcelain)"
+          printf 'PUBLIC_COMPILER_PIN atto-source.java %s %s\n' "$JAVA_HEAD" "$JAVA_TREE"
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+      - name: Execute actual same-source Java CFG and JVM guest witnesses
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/atto-java"
+          mvn -B -ntp -Dtest=AttoIndexCfgV1Test -DfailIfNoTests=true test | tee "$RUNNER_TEMP/java-cfg.log"
+          test -s target/surefire-reports/dev.oreslang.compiler.AttoIndexCfgV1Test.txt
+          grep -F 'GRADUAL_JAVA_CFG_GUEST_PASS fixtures=4 guest_executions=4' "$RUNNER_TEMP/java-cfg.log"
+          for pin in 7a5e699f38ea0d8b0d29636d203ae9390d818063fc590c8ce3adcb4a702b8570 2a3750957741f172e60a9318691a379850b061d39d92fb5a044350625a662e8f daf102366f2bf8241498ee05ccf819c4cb6cda446996df0871321619fddd55d0 7f1d18d4959efef754424d1884e81a3483a77938a0d5a37b5ea402e49582a0d9; do
+            grep -F "source_sha256=$pin result=" "$RUNNER_TEMP/java-cfg.log"
+          done
+          echo JAVA_JVM_ONLY_NOT_NATIVE_AOT
