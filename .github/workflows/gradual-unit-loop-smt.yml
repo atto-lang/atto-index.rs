@@ -5,6 +5,8 @@ on:
       - 'formal/gradual_unit_loop_smt.mjs'
       - 'formal/scalar_cfg_checker.mjs'
       - 'tests/gradual-unit-loop-smt.test.mjs'
+      - 'tests/gradual-symbolic-loop.test.mjs'
+      - 'formal/gradual_symbolic_loop.smt2'
       - '.github/workflows/gradual-unit-loop-smt.yml'
 permissions:
   contents: read
@@ -36,6 +38,8 @@ jobs:
           z3 --version
           node tests/gradual-unit-loop-smt.test.mjs "$(command -v z3)" | tee "$RUNNER_TEMP/path-synthetic.log"
           grep -Fx 'UNIT_LOOP_SYNTHETIC models=8 queries=72 structural_mutants=6 transcript_mutants=24 MODEL_ONLY' "$RUNNER_TEMP/path-synthetic.log"
+          node tests/gradual-symbolic-loop.test.mjs "$(command -v z3)" | tee "$RUNNER_TEMP/symbolic-loop.log"
+          grep -Fx 'SYMBOLIC_LOOP_MODEL_EXECUTED queries=13 cfg_admission=4 cfg_rejections=7 precondition=unproven MODEL_ONLY' "$RUNNER_TEMP/symbolic-loop.log"
       - name: Build pinned public Rust compiler and prove unit-loop models
         run: |
           set -euo pipefail
