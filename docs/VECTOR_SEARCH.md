@@ -289,3 +289,9 @@ including 1104 without edges. The model logic was executed in a JS
 isolate; this is not Rust refinement. A separate focused native workflow
 runs all five vector integration test binaries without relying on the unrelated
 AQL reference gate; it does not replace required CI. Native tests pending.
+
+The abstract unbounded-identity SMT model `formal/vector_receipt.smt2` was
+executed locally using libz3: five UNSAT counterexample checks and one SAT
+legacy empty-edge mutant. It proves only the equality admission rule with
+uninterpreted identities, not digest collision resistance, producer authenticity
+or production Rust refinement.
