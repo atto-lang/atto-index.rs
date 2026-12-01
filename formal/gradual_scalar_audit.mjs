@@ -108,7 +108,7 @@ export function compareRustAudit(doc, selected, report, identities) {
  for(const row of got.obligations){
    need(fields(row,keys),"obligation fields");
    const model=byId.get(row.value);
-   need(model&&keys.every(k=>row[k]===model[k]),"obligation disagreement");
+   need(model&&keys.every(k=>Object.is(row[k],model[k])),"obligation disagreement");
    byId.delete(row.value);
  }
  need(byId.size===0,"missing obligation");

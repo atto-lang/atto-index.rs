@@ -65,6 +65,7 @@ for(const mutate of [
  r=>r.analysis.obligations[1]=structuredClone(r.analysis.obligations[0]),
  r=>r.analysis.obligations[1].result='model_safe',
  r=>r.analysis.obligations[0].left=99,
+ r=>r.analysis.obligations[0].left=-0, // canonical numeric identity, not JS equality
  r=>r.analysis.obligations[0].disposition='erase_check',
  r=>r.analysis.obligations[0].extra=true,
 ]){
@@ -74,7 +75,7 @@ for(const mutate of [
 const opaque={...rustReport,callable:'main',analysis:auditScalarCfg(rustFixture,'main')};
 assert.equal(compareRustAudit(rustFixture,'main',opaque,ids).coverage,'unsupported');
 assert.throws(()=>compareRustAudit(rustFixture,'main',{...opaque,analysis:{...opaque.analysis,reason:'forged'}},ids));
-console.log('15 synthetic model agreement/negative cases');
+console.log('16 synthetic model agreement/negative cases');
 
 
  // Equivalent comparison order must preserve the independent model verdict.
