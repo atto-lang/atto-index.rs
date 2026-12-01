@@ -88,12 +88,20 @@ export function classifyCallSmt(model,output){
   });
   if(rows.length<1||rows.length%2!==1||rows.at(-1).kind!=='normal_return')throw Error('query inventory');
   const obligations=[];
+  let infeasible=false;
   for(let i=0;i<rows.length-1;i+=2){
     const a=rows[i],b=rows[i+1];
     if(a.kind!=='reachable'||b.kind!=='overflow'||a.context!==b.context)throw Error('query pairing');
+    // The overflow query adds a constraint to the reachability query.
+    // Normal continuation only adds constraints in this straight-line model.
+    if((a.status==='unsat'&&b.status==='sat')||
+       (infeasible&&(a.status==='sat'||b.status==='sat')))
+      throw Error('inconsistent call transcript');
+    if(a.status==='unsat')infeasible=true;
     const result=a.status==='sat'?(b.status==='unsat'?'model_safe':b.status==='sat'?'model_counterexample_possible':'unknown'):
       a.status==='unsat'?'unreachable_normal_path':'unknown';
     obligations.push({context:a.context,result,reachability:a.status,overflow:b.status,disposition:'no_change_requested'});
   }
+  if(infeasible&&rows.at(-1).status==='sat')throw Error('inconsistent call transcript');
   return {evidence:'model_only',obligations,normal_return:rows.at(-1).status,check_elision:false};
 }

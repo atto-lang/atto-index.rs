@@ -40,6 +40,21 @@ const repeated=doc([calc('CheckedAdd'),fn('main',[],[c(0,1),c(1,2),c(2,'92233720
 const rep=solve(buildCallSmt(repeated));
 assert.deepEqual(rep.obligations.map(x=>x.result),['model_safe','model_counterexample_possible']);
 assert.notEqual(rep.obligations[0].context,rep.obligations[1].context);
+// A later straight-line query only adds constraints to its predecessor.
+const transcriptModel=buildCallSmt(repeated);
+const transcript=statuses=>transcriptModel.queries.flatMap((q,i)=>[q.label,statuses[i]]).join('\n')+'\n';
+for(const statuses of [
+ ['unsat','sat','unsat','unsat','unsat'],
+ ['unsat','unsat','sat','unsat','unsat'],
+ ['unsat','unsat','unknown','sat','unsat'],
+ ['unsat','unsat','unsat','unsat','sat'],
+])assert.throws(()=>classifyCallSmt(transcriptModel,transcript(statuses)),/inconsistent call transcript/);
+for(const statuses of [
+ ['sat','unsat','sat','sat','unsat'],
+ ['unsat','unknown','unknown','unknown','unknown'],
+ ['unknown','unknown','sat','unsat','sat'],
+])assert.equal(classifyCallSmt(transcriptModel,transcript(statuses)).check_elision,false);
+console.log('CALL_SMT_TRANSCRIPT_CONSISTENCY rejected=4 conservative_controls=3');
 const dynamic=solve(buildCallSmt(repeated,'calculate'));
 assert.equal(dynamic.obligations[0].result,'model_counterexample_possible');
 assert.equal(dynamic.normal_return,'sat');
