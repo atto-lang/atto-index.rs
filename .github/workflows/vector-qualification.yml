@@ -28,6 +28,8 @@ jobs:
           python3 -O formal/vector_declaration_history.py
           python3 formal/vector_receipt_read_model.py
           python3 -O formal/vector_receipt_read_model.py
+          python3 formal/vector_relation_model.py
+          python3 -O formal/vector_relation_model.py
       - name: Execute vector Rust and CLI regressions
         run: |
           cargo test --release --locked --lib vector

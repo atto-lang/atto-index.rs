@@ -423,3 +423,9 @@ attachment and on stored graph readback. Generic graph profiles retain the
 existing relationship vocabulary. Suggested edges remain marked as such.
 This is an admission boundary, not independent proof of edge truth or compiler
 authenticity. Native regressions are added but not yet executed.
+
+Independent finite vocabulary reference: 6,318 cases in each of normal and
+optimized Python, 4,215 vocabulary-admitted and 2,103 rejected unsupported
+asserted combinations per execution. This checks only the vocabulary rule,
+not full graph admission (self edges, digests, inventory and source checks),
+producer authenticity or Rust refinement.
