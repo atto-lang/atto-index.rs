@@ -376,3 +376,9 @@ reporting a historical change. The facts digests and producer metadata are
 returned, not independently authenticated. This does not compare function
 bodies, certify completeness, identify renames, or establish equal compiler
 flags. No persistent graph mutation. Native qualification pending.
+
+The independent finite model executed 5,832 comparisons in each of normal
+and optimized Python; 756 admissible cases and 702 equal-source contradictory
+projection cases were identified. The Rust Git regression covers projection
+changes, additions/removals, body-only changes, wrong receipts, producer drift
+and equal-source disagreement. It is committed but not yet executed.

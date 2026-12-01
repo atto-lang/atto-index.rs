@@ -97,3 +97,55 @@ fn selected_direct_parent_comparison() {
     let c=git(&root.0,&["rev-parse","HEAD"]);
     assert!(changes(&root.0,&a,&c,&paths).is_err());
 }
+
+#[test]
+fn declaration_history_binds_both_sources_and_producer_revision(){
+    use atto_index::vector_git::declaration_changes;
+    use serde_json::json;
+    let root=Scratch(std::env::temp_dir().join(format!("atto-decl-history-{}-{}",std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
+    std::fs::create_dir(&root.0).unwrap();
+    git(&root.0,&["init","-q"]);
+    git(&root.0,&["config","user.email","synthetic@example.invalid"]);
+    git(&root.0,&["config","user.name","Synthetic"]);
+    git(&root.0,&["config","commit.gpgsign","false"]);
+    git(&root.0,&["config","core.autocrlf","false"]);
+    let path="history.atto";
+    let old=b"fnc a(): int { return 1; }\nfnc b(): int { return 2; }\nfnc d(): int { return 3; }\n";
+    let new=b"fnc a(): int { return 9; }\nfnc b(): bool { return true; }\nfnc c(): int { return 3; }\n";
+    std::fs::write(root.0.join(path),old).unwrap();
+    git(&root.0,&["add","--all"]);git(&root.0,&["commit","-qm","before"]);
+    let a=git(&root.0,&["rev-parse","HEAD"]);
+    std::fs::write(root.0.join(path),new).unwrap();
+    git(&root.0,&["add","--all"]);git(&root.0,&["commit","-qm","after"]);
+    let b=git(&root.0,&["rev-parse","HEAD"]);
+    let facts=|source:&[u8],rev:&str,decls:&[(&str,&str)]|{
+        let h=json!({"kind":"unit","schema":"atto-index-facts-v1","unit":path,
+            "source_sha256":format!("{:x}",Sha256::digest(source)),"compiler":"synthetic",
+            "compiler_version":"1","compiler_git_sha":rev,"outcome":"accepted","diagnostic":null});
+        let mut raw=format!("{h}\n");
+        for (name,ret) in decls{
+            let row=json!({"kind":"function","id":format!("{name}/0"),"qname":name,"arity":0,
+                "owner":"top","ret":ret,"suspends":false,"line":1});
+            raw.push_str(&format!("{row}\n"));
+        }
+        raw
+    };
+    let rev="1".repeat(40);
+    let before=facts(old,&rev,&[("a","int"),("b","int"),("d","int")]);
+    let after=facts(new,&rev,&[("a","int"),("b","bool"),("c","int")]);
+    let result=declaration_changes(&root.0,&a,&b,path,&before,&after).unwrap();
+    let kinds:Vec<_>=result.declarations.iter().map(|x|x.kind()).collect();
+    assert_eq!(kinds,vec!["unchanged_projection","changed_projection","added","removed"]);
+    assert!(declaration_changes(&root.0,&a,&b,path,&after,&before).is_err());
+    assert!(declaration_changes(&root.0,&b,&a,path,&after,&before).is_err());
+    let drift=facts(new,&"2".repeat(40),&[("a","int")]);
+    assert!(declaration_changes(&root.0,&a,&b,path,&before,&drift).is_err());
+    let missing=facts(new,"",&[("a","int")]);
+    assert!(declaration_changes(&root.0,&a,&b,path,&before,&missing).is_err());
+    git(&root.0,&["commit","--allow-empty","-qm","same source"]);
+    let c=git(&root.0,&["rev-parse","HEAD"]);
+    let contradictory=facts(new,&rev,&[("a","bool")]);
+    assert!(declaration_changes(&root.0,&b,&c,path,&after,&contradictory).is_err());
+    assert!(declaration_changes(&root.0,&b,&c,path,&after,&after).unwrap().declarations.iter().all(|x|x.kind()=="unchanged_projection"));
+}
