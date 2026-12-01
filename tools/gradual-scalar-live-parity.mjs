@@ -55,9 +55,12 @@ const cases=[
   ['multiply','a * b','6, 7','CheckedMultiply'],
 ];
 try {
-  assert.equal(process.argv.length,4,'usage: node tools/gradual-scalar-live-parity.mjs /absolute/attoc /absolute/oreslang-jsc.mjs');
+  assert.ok([4,6].includes(process.argv.length),'usage: node tools/gradual-scalar-live-parity.mjs /absolute/attoc /absolute/oreslang-jsc.mjs [/absolute/oreslang-llvmc /absolute/clang]');
   const rust=realpathSync(process.argv[2]),js=realpathSync(process.argv[3]);
   assert.ok(statSync(rust).isFile()&&statSync(js).isFile(),'local compiler paths required');
+  const llvm=process.argv.length===6?realpathSync(process.argv[4]):null;
+  const clang=llvm?realpathSync(process.argv[5]):null;
+  if(llvm)assert.ok(statSync(llvm).isFile()&&statSync(clang).isFile(),'local LLVM compiler and linker paths required');
   const root=mkdtempSync(join(tmpdir(),'atto-live-cfg-'));
   try {
     const receipts=[];
@@ -91,8 +94,32 @@ try {
         'import {pathToFileURL} from "node:url";const m=await import(pathToFileURL(process.argv[1]).href);if(m.main()!==42n)process.exit(1);console.log("42")',esm]);
       assert.equal(wg.toString(),'42\n');assert.equal(jg.toString(),'42\n');
       assert.ok(readFileSync(src).equals(source),'source changed');
-      receipts.push({fixture:name,source_sha256:hash(source),rust:{...rustFacts,guest_sha256:hash(wasmBytes),model_agreement:comparison.status,guest_result:42},
-        js:{...jsFacts,guest_sha256:hash(esmBytes),guest_result:42}});
+      const receipt={fixture:name,source_sha256:hash(source),rust:{...rustFacts,guest_sha256:hash(wasmBytes),model_agreement:comparison.status,guest_result:42},
+        js:{...jsFacts,guest_sha256:hash(esmBytes),guest_result:42}};
+      if(llvm){
+        const llvmCfg=run(llvm,['--index-cfg-v1',src,unit]);
+        const llvmFacts=inspect(llvmCfg,source,unit,'atto-source.llvm',op);
+        const ir=run(llvm,[src]);
+        assert.ok(ir.length>0,'missing LLVM IR');
+        const ll=join(root,name+'.ll');
+        writeFileSync(ll,ir,{flag:'wx'});
+        const native=[];
+        for(const opt of ['-O0','-O2']){
+          const exe=join(root,name+opt);
+          run(clang,[opt,ll,'-o',exe]);
+          const bytes=readArtifact(exe);
+          const result=spawnSync(exe,[],{timeout:30000,maxBuffer:MAX,windowsHide:true});
+          if(result.error)throw result.error;
+          assert.equal(result.signal,null);
+          assert.equal(result.status,42);
+          assert.equal(result.stdout.length,0);
+          assert.equal(result.stderr.length,0);
+          native.push({optimization:opt,guest_sha256:hash(bytes),guest_result:42});
+        }
+        receipt.llvm={...llvmFacts,ir_sha256:hash(ir),native};
+      }
+      assert.ok(readFileSync(src).equals(source),'source changed after all backends');
+      receipts.push(receipt);
     }
     console.log(JSON.stringify({schema:'atto-gradual-local-parity-v1',status:'LOCAL_SELECTED_PROFILE_EXECUTED',
       evidence:'LOCAL_UNATTESTED',check_elision:false,fixtures:receipts}));
