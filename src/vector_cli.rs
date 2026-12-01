@@ -124,6 +124,14 @@ fn embed_facts(a:&[String])->Result<Value>{
 }
 
 pub fn run(a:&[String])->Result<Value>{
+    if a.first().map(String::as_str)==Some("changes"){
+        if !(5..=132).contains(&a.len()){return Err("usage: atto-index vector changes REPO_DIR PARENT CHILD PATH...".into());}
+        let result=vector_git::changes(Path::new(&a[1]),&a[2],&a[3],&a[4..])?;
+        let entry=|e:Option<vector_git::TreeEntry>|e.map(|x|json!({"blob":x.blob,"mode":x.mode}));
+        return Ok(json!({"parent":a[2],"child":a[3],"direct_parent":true,"whole_repository":false,
+            "blob_content_verified":false,"changes":result.into_iter().map(|x|json!({"path":x.path,"kind":x.kind.name(),
+                "before":entry(x.before),"after":entry(x.after)})).collect::<Vec<_>>()}));
+    }
     if a.first().map(String::as_str)==Some("facts"){return run_mode(&a[1..],vector_facts::TEMPLATE);}
     run_mode(a,TEMPLATE)
 }

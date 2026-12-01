@@ -12,6 +12,7 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
+  atto-index vector changes REPO_DIR PARENT CHILD PATH...
   atto-index vector embed DB REPO_ID REPO_DIR COMMIT DIM PATH...
   atto-index vector facts embed DB REPO_ID REPO_DIR COMMIT DIM PATH FACTS.jsonl [PATH FACTS.jsonl ...]
   Prefix search, related, graph, edges and receipts with vector facts to query this profile.

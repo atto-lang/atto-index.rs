@@ -97,28 +97,46 @@ pub fn file(repo: &Path, commit: &str, path: &str) -> Result<FileInput> {
     if std::str::from_utf8(&pinned).map_err(err)?.trim()!=commit {
         return Err("not an exact commit identity".into());
     }
-    let raw=read(repo,&["ls-tree","-z","--full-tree",commit,"--",path],MAX_META)?;
-    let record=std::str::from_utf8(&raw).map_err(err)?.strip_suffix('\0').ok_or("missing file tree record")?;
-    if record.contains('\0') { return Err("ambiguous tree record".into()); }
-    let (meta,actual)=record.split_once('\t').ok_or("invalid tree record")?;
-    let parts:Vec<_>=meta.split(' ').collect();
-    if actual!=path || parts.len()!=3 || !matches!(parts[0],"100644"|"100755")
-        || parts[1]!="blob" || !oid(parts[2]) || parts[2].len()!=commit.len()
-    { return Err("not an exact regular blob".into()); }
-    let blob=parts[2];
+    let entry=regular_entry(repo,commit,path)?.ok_or("missing file tree record")?;
+    let blob=entry.blob.as_str();
     let bytes=read(repo,&["cat-file","blob",blob],MAX_BLOB)?;
     if hash_object(repo,"blob",&bytes)?!=blob { return Err("blob identity mismatch".into()); }
     if bytes.starts_with(b"version https://git-lfs.github.com/spec/v1") {
         return Err("unresolved Git LFS pointer".into());
     }
     let source_sha256=format!("{:x}",Sha256::digest(&bytes));
-    Ok(FileInput { commit:commit.into(), blob:blob.into(), path:path.into(),mode:parts[0].into(),source_sha256,bytes })
+    Ok(FileInput { commit:commit.into(), blob:blob.into(), path:path.into(),mode:entry.mode,source_sha256,bytes })
+}
+
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct TreeEntry {
+    pub blob:String,
+    pub mode:String,
+}
+
+// None means the exact literal path has no tree record. A present nonregular
+// entry (directory, gitlink, symlink) is an error, never classified as absent.
+fn regular_entry(repo:&Path,commit:&str,path:&str)->Result<Option<TreeEntry>>{
+    facts::validate_unit_path(path)?;
+    if !oid(commit)||path.len()>1024{return Err("invalid pinned commit or path".into());}
+    let raw=read(repo,&["ls-tree","-z","--full-tree",commit,"--",path],MAX_META)?;
+    if raw.is_empty(){return Ok(None);}
+    let record=std::str::from_utf8(&raw).map_err(err)?.strip_suffix('\0').ok_or("invalid file tree record")?;
+    if record.contains('\0'){return Err("ambiguous tree record".into());}
+    let (meta,actual)=record.split_once('\t').ok_or("invalid tree record")?;
+    let parts:Vec<_>=meta.split(' ').collect();
+    if actual!=path||parts.len()!=3||!matches!(parts[0],"100644"|"100755")
+        ||parts[1]!="blob"||!oid(parts[2])||parts[2].len()!=commit.len(){
+        return Err("not an exact regular blob".into());
+    }
+    Ok(Some(TreeEntry{blob:parts[2].into(),mode:parts[0].into()}))
 }
 
 #[derive(Debug)]
 pub struct CommitInput {
     pub commit: String,
     pub tree: String,
+    pub parents: Vec<String>,
     pub message: Vec<u8>,
 }
 
@@ -139,7 +157,16 @@ pub fn commit(repo: &Path, id: &str) -> Result<CommitInput> {
     let first=bytes[..end].split(|b|*b==b'\n').next().ok_or("missing commit tree")?;
     let tree=std::str::from_utf8(first).map_err(err)?.strip_prefix("tree ").ok_or("missing commit tree")?;
     if !oid(tree) || tree.len()!=id.len() { return Err("invalid commit tree identity".into()); }
-    Ok(CommitInput {commit:id.into(),tree:tree.into(),message:bytes[end+2..].to_vec()})
+    let mut parents=Vec::new();
+    let mut seen=std::collections::BTreeSet::new();
+    for header in bytes[..end].split(|b|*b==b'\n').skip(1).take_while(|line|line.starts_with(b"parent ")){
+        let parent=std::str::from_utf8(&header[7..]).map_err(err)?;
+        if !oid(parent)||parent.len()!=id.len()||!seen.insert(parent)||parents.len()>=64{
+            return Err("invalid or excessive commit parent inventory".into());
+        }
+        parents.push(parent.to_owned());
+    }
+    Ok(CommitInput {commit:id.into(),tree:tree.into(),parents,message:bytes[end+2..].to_vec()})
 }
 
 /// Bind declaration projection to the extracted file path and actual bytes.
@@ -151,4 +178,52 @@ pub fn declarations_for_file(file: &FileInput, facts_text: &str) -> Result<Vec<c
         return Err("facts and pinned file provenance differ".into());
     }
     crate::vector_entities::declarations(facts_text,&file.bytes)
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ChangeKind { Absent, Unchanged, Added, Deleted, Content, Mode, ContentAndMode }
+impl ChangeKind {
+    pub fn name(self)->&'static str{
+        match self {Self::Absent=>"absent",Self::Unchanged=>"unchanged",Self::Added=>"added",Self::Deleted=>"deleted",
+            Self::Content=>"content",Self::Mode=>"mode",Self::ContentAndMode=>"content_and_mode"}
+    }
+}
+#[derive(Debug,PartialEq,Eq)]
+pub struct FileChange {
+    pub path:String,
+    pub before:Option<TreeEntry>,
+    pub after:Option<TreeEntry>,
+    pub kind:ChangeKind,
+}
+
+/// Compare explicitly selected paths across a direct parent edge, including
+/// any explicitly selected parent of a merge commit. This checks commit object
+/// hashes and trusted Git tree membership, not blob content or rename identity.
+/// It neither enumerates the full diff nor infers changed symbol bodies.
+pub fn changes(repo:&Path,parent:&str,child:&str,paths:&[String])->Result<Vec<FileChange>>{
+    if paths.is_empty()||paths.len()>128||parent==child||parent.len()!=child.len(){
+        return Err("invalid parent comparison or path inventory".into());
+    }
+    let mut ordered=std::collections::BTreeSet::new();
+    for path in paths{
+        facts::validate_unit_path(path)?;
+        if path.len()>1024||!ordered.insert(path){return Err("invalid or duplicate comparison path".into());}
+    }
+    let before=commit(repo,parent)?;
+    let after=commit(repo,child)?;
+    if !after.parents.contains(&before.commit){return Err("not a direct parent of child".into());}
+    let mut out=Vec::with_capacity(paths.len());
+    for path in ordered{
+        let a=regular_entry(repo,parent,path)?;
+        let b=regular_entry(repo,child,path)?;
+        let kind=match (&a,&b){
+            (None,None)=>ChangeKind::Absent,(None,Some(_))=>ChangeKind::Added,(Some(_),None)=>ChangeKind::Deleted,
+            (Some(x),Some(y))=>match (x.blob!=y.blob,x.mode!=y.mode){
+                (false,false)=>ChangeKind::Unchanged,(true,false)=>ChangeKind::Content,
+                (false,true)=>ChangeKind::Mode,(true,true)=>ChangeKind::ContentAndMode,
+            },
+        };
+        out.push(FileChange{path:path.clone(),before:a,after:b,kind});
+    }
+    Ok(out)
 }

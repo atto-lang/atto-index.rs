@@ -295,3 +295,15 @@ executed locally using libz3: five UNSAT counterexample checks and one SAT
 legacy empty-edge mutant. It proves only the equality admission rule with
 uninterpreted identities, not digest collision resistance, producer authenticity
 or production Rust refinement.
+
+## Exact direct-parent history comparison
+
+`atto-index vector changes REPO_DIR PARENT CHILD PATH...` compares at most 128
+explicit literal paths across a direct parent edge, including a chosen merge
+parent. Both commit objects are rehashed and the parent is checked against the
+child's raw commit headers. The trusted Git tree lookup distinguishes absent,
+unchanged, added, deleted, content, mode and combined content/mode changes.
+Nonregular entries fail closed; duplicate paths and symbolic refs reject.
+This is tree metadata only: blob contents, LFS resolution, complete diff,
+rename identity and changed symbol bodies are not verified. No persistent graph
+edges are inferred from this command. No database or working tree is modified.
