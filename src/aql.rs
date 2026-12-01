@@ -101,6 +101,39 @@ mod tests {
         assert!(parse(Service::Coverage, &"x".repeat(MAX_QUERY + 1)).is_err());
         assert!(query_text(&serde_json::json!({"query":"call list_coverage_maps","extra":1})).is_err());
     }
+
+    #[test]
+    fn utf8_text_budget_matches_contract() {
+        for (s, admitted) in [
+            ("x".repeat(512), true), ("x".repeat(513), false),
+            ("é".repeat(256), true), ("é".repeat(257), false),
+            ("😀".repeat(128), true), ("😀".repeat(129), false),
+        ] {
+            let quoted = serde_json::to_string(&s).unwrap();
+            let q = format!("call atto_index_resolve\ntarget = {quoted}");
+            assert_eq!(parse(Service::Index, &q).is_ok(), admitted, "{} bytes", s.len());
+            let q = format!("call list_coverage_maps\nafter = {quoted}");
+            assert_eq!(parse(Service::Coverage, &q).is_ok(), admitted, "{} bytes", s.len());
+        }
+    }
+
+    #[test]
+    fn extended_index_queries_are_service_scoped_and_require_target() {
+        for (name, key) in [
+            ("atto_index_paths", "to"), ("atto_index_related", "target"),
+            ("atto_index_slice", "at"), ("atto_index_observed_slice", "at"),
+            ("atto_index_effects", "target"), ("atto_index_explain_non_execution", "at"),
+        ] {
+            let q = format!("call {name}\n{key} = \"main\"");
+            assert!(parse(Service::Index, &q).is_ok(), "{name}");
+            assert!(parse(Service::Coverage, &q).is_err(), "{name}");
+            assert!(parse(Service::Index, &format!("call {name}")).is_err(), "{name}");
+            assert!(parse(Service::Index, &format!("{q}\nunknown = 1")).is_err(), "{name}");
+        }
+        assert!(parse(Service::Index, "call atto_index_paths\nto = \"main\"\nmax_depth = 9").is_err());
+        assert!(parse(Service::Index, "call atto_index_paths\nto = \"main\"\nmax_paths = 101").is_err());
+    }
+
     #[test]
     fn finite_budget_boundary() {
         for n in 0..=150 {
