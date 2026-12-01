@@ -1,0 +1,31 @@
+name: SSA slice closure SMT
+on:
+  pull_request:
+    paths:
+      - 'formal/ssa_slice_closure.smt2'
+      - 'tools/ssa-value-slice-v1.mjs'
+      - '.github/workflows/ssa-slice-closure-smt.yml'
+permissions:
+  contents: read
+jobs:
+  closure-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Check exact-head local slice closure laws
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/ssa_slice_closure.smt2 > "$RUNNER_TEMP/slice-closure-results"
+          printf '%s\n' sat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/slice-closure-results"
+          cat "$RUNNER_TEMP/slice-closure-results"
+          echo SLICE_LOCAL_LAWS_ONLY_5_PROOFS_4_SAT_CONTROLS
