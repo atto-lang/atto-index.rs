@@ -38,6 +38,7 @@ fn s(props: &[(&str, &str, &str)], required: &[&str]) -> Value {
 pub fn tools() -> Value {
     const T: &str = "Target: a function qname (`process`), `fn#binding` (`process#payable`), a binding name, `Owner.field`, a `file.atto:LINE` location, or a qualified key from an earlier answer.";
     json!([
+        {"name":"atto_index_agent_evidence","description":"Correlate pinned agent rule receipts and coverage assertions against an existing declared static snapshot; never certifies compliance","inputSchema":{"type":"object","properties":{"entries":{"type":"array"},"expected":{"type":"object"},"rule_receipts":{"type":"array"},"test_evidence":{"type":["object","null"]}},"required":["entries","expected","rule_receipts","test_evidence"],"additionalProperties":false}},
         {"name":"atto_index_agent_profile","description":"Read-only strict Atto Agent Profile v1 catalog; no compliance or test claim","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
         {"name":"atto_index_agent_validate","description":"Validate extracted [agent] entries as a duplicate-preserving array of [key, boolean] pairs; no workspace qualification","inputSchema":{"type":"object","properties":{"entries":{"type":"array","minItems":10,"maxItems":10,"items":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[{"type":"string"},{"type":"boolean"}],"items":false}}},"required":["entries"],"additionalProperties":false}},
         {"name":"execute_aql","description":"Execute bounded typed AQL v0; no SQL","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":8192}},"required":["query"],"additionalProperties":false}},
@@ -101,6 +102,9 @@ pub fn call_tool(
 ) -> Result<Value> {
     if let Some(result) = crate::agent_profile::discovery_tool(name, a) {
         return result;
+    }
+    if name == "atto_index_agent_evidence" {
+        return crate::agent_evidence::assess(store, a);
     }
     if name == "execute_aql" {
         let q=crate::aql::parse(crate::aql::Service::Index,crate::aql::query_text(a)?)?;
@@ -344,7 +348,8 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     if !args.is_object() {
                         return Err("MCP arguments must be an object".into());
                     }
-                    if opts.auto_refresh {
+                    // Evidence is pinned to an existing snapshot; never refresh it implicitly.
+                    if opts.auto_refresh && name != "atto_index_agent_evidence" {
                         if let Some(root) = &opts.root {
                             let mut w = Store::open(&opts.db)?;
                             crate::update::update(

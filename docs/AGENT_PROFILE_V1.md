@@ -16,6 +16,10 @@ The exact catalog bytes must hash to SHA-256 `28eaedc6812426e603c4d56d79725db760
 
 MCP rejects duplicate JSON object keys at every depth (including escaped-equivalent keys) before dispatch, preserving the existing bounded transport and parser nesting limit. Unknown tools and non-object arguments are rejected before automatic refresh. The host uses the existing locked serde version as a direct dependency; no guest dependency or permissions change. A regression test sends raw duplicate-key messages and verifies the server remains live without creating a workspace.
 
+### Evidence correlation
+
+See [AGENT_EVIDENCE_V1.md](AGENT_EVIDENCE_V1.md) for the read-only declared snapshot, rule receipt and coverage assertion correlation API. It does not authenticate producers or qualify compliance.
+
 ### Follow-up integration (not implemented here)
 
 - Strict TOML manifest admission and compiler/formatter capability negotiation; explicit unknown for unsupported rules/backends.
