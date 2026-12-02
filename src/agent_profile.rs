@@ -1,13 +1,28 @@
 //! Versioned, read-only discovery catalog; not a compliance evaluator.
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+const CATALOG: &str = include_str!("../schema/agent-profile-v1.json");
+const CATALOG_SHA256: &str = "28eaedc6812426e603c4d56d79725db76003a91550cb25a8349a4951b36ea3ef";
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn checked_catalog(bytes: &str) -> crate::Result<Value> {
+    if digest(bytes.as_bytes()) != CATALOG_SHA256 {
+        return Err("embedded agent profile digest mismatch".into());
+    }
+    crate::strict_json::parse(bytes).map_err(crate::err)
+}
 
 pub fn catalog() -> crate::Result<Value> {
-    let contract: Value =
-        serde_json::from_str(include_str!("../schema/agent-profile-v1.json")).map_err(crate::err)?;
+    let contract = checked_catalog(CATALOG)?;
     Ok(json!({
         "contract": contract,
         "spec_commit": "03e516b78ffd37be957604fb74b1821e914e243e",
         "spec_blob": "dec788e64dc9d439a981fe08597daa3a71cddb6f",
+        "catalog_sha256": CATALOG_SHA256,
         "compliance": "NOT_VERIFIED",
         "scope": "catalog_only",
         "note": "Requested defaults and discovery routes are not compiler or test evidence."
@@ -51,6 +66,12 @@ pub fn validate(entries: &Value) -> crate::Result<Value> {
         .filter(|(_, enabled)| enabled.as_bool() == Some(false))
         .map(|(key, _)| key.clone())
         .collect();
+    // Canonical digest independent of entry order or JSON object ordering.
+    let sorted: std::collections::BTreeMap<_, _> = settings.iter().collect();
+    let canonical: Vec<_> = sorted.into_iter().collect();
+    let encoded = serde_json::to_vec(&("atto-agent-settings-v1", CATALOG_SHA256, canonical))
+        .map_err(crate::err)?;
+    report["settings_sha256"] = json!(digest(&encoded));
     report["scope"] = json!("configuration_only");
     report["configuration"] = json!(if disabled.is_empty() {
         "STRICT"
@@ -68,7 +89,7 @@ pub fn validate_json(input: &str) -> crate::Result<Value> {
     if input.len() > 8192 {
         return Err("agent configuration exceeds 8 KiB".into());
     }
-    let entries = serde_json::from_str(input).map_err(crate::err)?;
+    let entries = crate::strict_json::parse(input).map_err(crate::err)?;
     validate(&entries)
 }
 
@@ -110,6 +131,7 @@ mod tests {
     #[test]
     fn every_boolean_configuration_is_classified_without_qualification() {
         let keys = entries();
+        let mut digests = std::collections::HashSet::new();
         for mask in 0u16..(1u16 << keys.len()) {
             let mut configured = keys.clone();
             for (i, entry) in configured.iter_mut().enumerate() {
@@ -120,6 +142,7 @@ mod tests {
             assert_eq!(report["disabled"].as_array().unwrap().len(), mask.count_ones() as usize);
             assert_eq!(report["compliance"], "NOT_VERIFIED");
             assert_eq!(report["scope"], "configuration_only");
+            assert!(digests.insert(report["settings_sha256"].as_str().unwrap().to_owned()));
         }
     }
 
@@ -151,6 +174,15 @@ mod tests {
         let mut reversed = all.clone();
         reversed.reverse();
         assert_eq!(validate(&json!(all)).unwrap(), validate(&json!(reversed)).unwrap());
+    }
+
+    #[test]
+    fn catalog_integrity_rejects_even_whitespace_drift() {
+        assert!(checked_catalog(CATALOG).is_ok());
+        assert!(checked_catalog(&format!("{CATALOG} ")).is_err());
+        assert!(checked_catalog(&CATALOG.replace("true", "false")).is_err());
+        assert!(checked_catalog("").is_err());
+        assert_eq!(catalog().unwrap()["catalog_sha256"], CATALOG_SHA256);
     }
 
     #[test]

@@ -283,7 +283,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let req: Value = match serde_json::from_str(line) {
+        let req: Value = match crate::strict_json::parse(line) {
             Ok(v) => v,
             Err(e) => {
                 reply(
@@ -335,6 +335,14 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     }
                     if name == "atto_index_pr" {
                         return pr_call(&opts, &args);
+                    }
+                    if !tools().as_array().is_some_and(|list| {
+                        list.iter().any(|tool| tool["name"].as_str() == Some(name.as_str()))
+                    }) {
+                        return Err("unknown MCP tool".into());
+                    }
+                    if !args.is_object() {
+                        return Err("MCP arguments must be an object".into());
                     }
                     if opts.auto_refresh {
                         if let Some(root) = &opts.root {

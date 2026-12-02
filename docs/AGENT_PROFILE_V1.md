@@ -10,6 +10,12 @@ The catalog includes all ten true switches, their enforcing authorities, require
 
 Tests cover all 1,024 boolean assignments, malformed entries, CLI/MCP equality and discovery without a database or compiler even with auto-refresh enabled.
 
+### Integrity and transport hardening
+
+The exact catalog bytes must hash to SHA-256 `28eaedc6812426e603c4d56d79725db76003a91550cb25a8349a4951b36ea3ef` before any discovery or configuration response. The reported `catalog_sha256` identifies those bytes; this detects accidental drift, not a malicious build or independent signing. The settings digest is SHA-256 over compact JSON of the array `["atto-agent-settings-v1", catalog_sha256, sorted_pairs]`, where pairs are ordered by ASCII key. It binds extracted switch values and catalog revision, not the original TOML bytes, source tree or compiler execution. A matching digest alone never qualifies compliance.
+
+MCP rejects duplicate JSON object keys at every depth (including escaped-equivalent keys) before dispatch, preserving the existing bounded transport and parser nesting limit. Unknown tools and non-object arguments are rejected before automatic refresh. The host uses the existing locked serde version as a direct dependency; no guest dependency or permissions change. A regression test sends raw duplicate-key messages and verifies the server remains live without creating a workspace.
+
 ### Follow-up integration (not implemented here)
 
 - Strict TOML manifest admission and compiler/formatter capability negotiation; explicit unknown for unsupported rules/backends.

@@ -158,6 +158,22 @@ fn agent_discovery_needs_no_database_even_with_refresh_enabled() {
     assert_eq!(c.rpc(request(&entries[..9]))["result"]["isError"], true);
     let bad = c.rpc(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"atto_index_agent_validate","arguments":{"entries":entries,"path":"ignored"}}}));
     assert_eq!(bad["result"]["isError"], true);
+    // Raw wire messages are essential: constructing a Value collapses duplicate keys.
+    for raw in [
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"atto_index_agent_profile","name":"atto_index_status","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"atto_index_agent_validate","arguments":{"entries":[],"\u0065ntries":[]}}}"#,
+    ] {
+        writeln!(c.stdin, "{raw}").unwrap();
+        let mut line = String::new();
+        c.out.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["error"]["code"], -32700);
+        assert_eq!(reply["id"], Value::Null);
+    }
+    let unknown = c.rpc(json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"unknown","arguments":{}}}));
+    assert_eq!(unknown["result"]["isError"], true);
+    let ping = c.rpc(json!({"jsonrpc":"2.0","id":7,"method":"ping"}));
+    assert_eq!(ping["result"], json!({}));
     drop(c);
     assert!(child.wait().unwrap().success());
     assert!(!root.exists(), "discovery must not open/create DB or refresh source");
