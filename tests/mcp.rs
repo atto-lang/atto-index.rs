@@ -63,6 +63,25 @@ fn a5_mcp_stdio_roundtrip() {
         .collect();
     assert!(names.contains(&"atto_index_paths") && names.contains(&"atto_index_related"));
     assert!(names.contains(&"atto_query"));
+    assert!(names.contains(&"atto_index_agent_profile"));
+    let profile = c.rpc(json!({"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"atto_index_agent_profile","arguments":{}}}));
+    assert_eq!(profile["result"]["isError"], false);
+    let output = Command::new(env!("CARGO_BIN_EXE_atto-index"))
+        .arg("agent-profile")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let cli: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(profile["result"]["structuredContent"], cli);
+    assert_eq!(cli["compliance"], "NOT_VERIFIED");
+    let rejected = c.rpc(json!({"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"atto_index_agent_profile","arguments":{"path":"ignored"}}}));
+    assert_eq!(rejected["result"]["isError"], true);
+    assert!(!Command::new(env!("CARGO_BIN_EXE_atto-index"))
+        .args(["agent-profile", "unexpected"])
+        .output()
+        .unwrap()
+        .status
+        .success());
     let aql=c.rpc(json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"atto_query","arguments":{"query":"FROM index.manifest"}}}));
     assert_eq!(aql["result"]["isError"],false);
     let denied=c.rpc(json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"atto_query","arguments":{"query":"DROP TABLE units"}}}));

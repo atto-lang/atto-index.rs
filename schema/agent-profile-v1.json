@@ -1,0 +1,106 @@
+{
+  "schema": "atto-agent-profile-v1",
+  "status": "TARGET",
+  "agent": {
+    "canonical_imports": true,
+    "canonical_names": true,
+    "explicit_public_types": true,
+    "exhaustive_matches": true,
+    "checked_arithmetic": true,
+    "strict_ownership": true,
+    "explicit_effects": true,
+    "structured_diagnostics": true,
+    "require_test_evidence": true,
+    "semantic_editing": true
+  },
+  "rules": [
+    {
+      "key": "canonical_imports",
+      "authority": "formatter/linter",
+      "requirement": "Canonical package-resolved aliases; collision-safe renames only; no guessed import path.",
+      "index_tools": [
+        "atto_index_resolve",
+        "atto_index_describe"
+      ]
+    },
+    {
+      "key": "canonical_names",
+      "authority": "formatter/linter",
+      "requirement": "snake_case callable names and vocabulary registry; domain names remain meaningful; named public parameters are source API.",
+      "index_tools": [
+        "atto_index_describe",
+        "atto_index_references"
+      ]
+    },
+    {
+      "key": "explicit_public_types",
+      "authority": "compiler",
+      "requirement": "Concrete public signature types; no public inference placeholder under strict profile; constructor/lambda rules unchanged.",
+      "index_tools": [
+        "atto_index_describe"
+      ]
+    },
+    {
+      "key": "exhaustive_matches",
+      "authority": "compiler",
+      "requirement": "Compiler proves required coverage of admitted pattern domains; no synthetic catch-all or silent fallback.",
+      "index_tools": [
+        "atto_index_conditions",
+        "atto_index_describe"
+      ]
+    },
+    {
+      "key": "checked_arithmetic",
+      "authority": "compiler",
+      "requirement": "Admitted checked arithmetic semantics; no implicit wrapping or unchecked lowering.",
+      "index_tools": [
+        "atto_index_slice"
+      ]
+    },
+    {
+      "key": "strict_ownership",
+      "authority": "compiler",
+      "requirement": "Check moves, loans, sharing and suspension against canonical ownership rules; no profile escape.",
+      "index_tools": [
+        "atto_index_related",
+        "atto_index_slice"
+      ]
+    },
+    {
+      "key": "explicit_effects",
+      "authority": "compiler",
+      "requirement": "Public effect contract explicit; checked effects cannot exceed declaration; unknown does not mean pure.",
+      "index_tools": [
+        "atto_index_effects"
+      ]
+    },
+    {
+      "key": "structured_diagnostics",
+      "authority": "compiler",
+      "requirement": "Versioned diagnostic code, severity, source span when known, expected/actual and applicability for fixes; no fabricated position.",
+      "index_tools": []
+    },
+    {
+      "key": "require_test_evidence",
+      "authority": "qualification",
+      "requirement": "Material tests executed on exact candidate, target and compiler; passing assertions distinguished from coverage and skipped runs.",
+      "index_tools": [
+        "atto_index_coverage_manifest",
+        "atto_index_coverage_maps",
+        "atto_index_coverage_gaps",
+        "atto_index_impact"
+      ]
+    },
+    {
+      "key": "semantic_editing",
+      "authority": "editor/compiler",
+      "requirement": "Resolved symbol identity, expected source hashes, checked atomic edits and recheck; read-only index is not an edit executor.",
+      "index_tools": [
+        "atto_index_resolve",
+        "atto_index_references",
+        "atto_index_impact",
+        "atto_index_context"
+      ]
+    }
+  ]
+}

@@ -34,3 +34,7 @@ The CLI forms are `atto-index <tool> ...` or `atto index <tool> ...`. The MCP to
 A conservative possibility is never reported as proven.
 
 One CLI/MCP tool response uses a single SQLite read transaction. Runtime attachments have their own database snapshots; no atomic cross-database commit is claimed. Direct and return flow labels describe static paths, not simultaneous value equality. A derived relation is not proof of inequality. All path feasibility remains structural until a sound value-versioned proof is available.
+
+## Agent profile discovery (v1 target)
+
+`atto-index agent-profile` and the typed zero-argument MCP tool `atto_index_agent_profile` return the same catalog and pinned upstream provenance. See [AGENT_PROFILE_V1.md](AGENT_PROFILE_V1.md). Neither evaluates workspace compliance; both report `NOT_VERIFIED`. The catalog is local and does not open project files. An explicitly configured server auto-refresh retains its existing compiler/index side effects.
