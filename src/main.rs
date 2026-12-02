@@ -12,6 +12,7 @@ atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
   atto-index agent-profile       Print the strict v1 catalog (not compliance).
+  atto-index agent-validate ENTRIES_JSON   Validate extracted [agent] pairs.
   atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
@@ -144,6 +145,12 @@ fn run() -> Result<Value, String> {
             return Err("usage: atto-index agent-profile".into());
         }
         return atto_index::agent_profile::catalog();
+    }
+    if raw.first().map(String::as_str) == Some("agent-validate") {
+        if raw.len() != 2 {
+            return Err("usage: atto-index agent-validate ENTRIES_JSON".into());
+        }
+        return atto_index::agent_profile::validate_json(&raw[1]);
     }
     // Strict local PR evidence commands: no arbitrary flags, Git fetch or execution.
     if local_pr_mode(&raw) {

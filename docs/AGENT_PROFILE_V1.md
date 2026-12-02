@@ -2,7 +2,13 @@
 
 The normative owner is [atto-spec#456](https://github.com/atto-lang/atto-spec/pull/456). The local [registry](../schema/agent-profile-v1.json) is the exact content of [the proposed spec contract at 03e516b78ffd37be957604fb74b1821e914e243e](https://github.com/atto-lang/atto-spec/blob/03e516b78ffd37be957604fb74b1821e914e243e/contracts/agent-profile-v1.json), Git blob `dec788e64dc9d439a981fe08597daa3a71cddb6f`. Update the pinned commit/blob together with the vendored bytes after upstream changes; do not silently fetch or follow mutable branch contents.
 
-The catalog includes all ten true switches, their enforcing authorities, required behavior, and existing typed AttoIndex discovery tools. The tool list provides guidance, not proof. The command and MCP endpoint have no arguments, do not mutate source or read arbitrary paths, and return identical JSON with `compliance: NOT_VERIFIED`. A standalone CLI query needs no SQLite database. MCP retains its existing operator opt-in refresh policy. No new runtime or guest dependency is introduced.
+The catalog includes all ten true switches, their enforcing authorities, required behavior, and existing typed AttoIndex discovery tools. The tool list provides guidance, not proof. The command and MCP endpoint have no arguments, do not mutate source or read arbitrary paths, and return identical JSON with `compliance: NOT_VERIFIED`. A standalone CLI query needs no SQLite database. Both discovery tools bypass SQLite and auto-refresh, even on an auto-refresh-enabled server. Other semantic queries retain their existing operator opt-in refresh policy. No new runtime or guest dependency is introduced.
+
+### Strict configuration adapter
+
+`atto-index agent-validate ENTRIES_JSON` and `atto_index_agent_validate` (argument `entries`) accept an ordered JSON array of exactly ten `[key, boolean]` pairs representing the extracted TOML table. This representation intentionally preserves duplicate keys rather than silently using last-wins JSON object semantics. Reject unknown, duplicate, missing or non-boolean settings, malformed pairs, extra arguments and CLI input over 8 KiB. Return STRICT only when every setting is true, otherwise CUSTOM; both remain NOT_VERIFIED. This is not a TOML parser or workspace admission gate. A manifest adapter must parse full TOML using a conforming parser, preserve/reject duplicate assignments before handing settings to this adapter, and bind the exact source/config to compiler receipts. No core safety can be disabled.
+
+Tests cover all 1,024 boolean assignments, malformed entries, CLI/MCP equality and discovery without a database or compiler even with auto-refresh enabled.
 
 ### Follow-up integration (not implemented here)
 

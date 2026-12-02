@@ -108,3 +108,57 @@ fn a5_mcp_stdio_roundtrip() {
     child.wait().unwrap();
     let _ = std::fs::remove_file(&db);
 }
+
+
+#[test]
+fn agent_discovery_needs_no_database_even_with_refresh_enabled() {
+    let root = std::env::temp_dir().join(format!("atto-agent-profile-missing-{}", std::process::id()));
+    assert!(!root.exists(), "test root must not exist");
+    let db = root.join("missing.sqlite");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atto-index"))
+        .args(["serve", "--mcp", "--auto-refresh", "--root"])
+        .arg(&root)
+        .arg("--db")
+        .arg(&db)
+        .arg("--attoc")
+        .arg(root.join("missing-compiler"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut c = Client {
+        stdin: child.stdin.take().unwrap(),
+        out: BufReader::new(child.stdout.take().unwrap()),
+    };
+    let profile = c.rpc(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"atto_index_agent_profile","arguments":{}}}));
+    assert_eq!(profile["result"]["isError"], false);
+    let defaults = profile["result"]["structuredContent"]["contract"]["agent"].as_object().unwrap();
+    let entries: Vec<Value> = defaults.iter().map(|(k,v)| json!([k,v])).collect();
+    let request = |entries: &[Value]| json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"atto_index_agent_validate","arguments":{"entries":entries}}});
+    let report = c.rpc(request(&entries));
+    assert_eq!(report["result"]["isError"], false);
+    assert_eq!(report["result"]["structuredContent"]["configuration"], "STRICT");
+    assert_eq!(report["result"]["structuredContent"]["compliance"], "NOT_VERIFIED");
+    let cli = Command::new(env!("CARGO_BIN_EXE_atto-index"))
+        .arg("agent-validate")
+        .arg(serde_json::to_string(&entries).unwrap())
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(report["result"]["structuredContent"], cli);
+    let mut custom = entries.clone();
+    custom[0][1] = json!(false);
+    let report = c.rpc(request(&custom));
+    assert_eq!(report["result"]["structuredContent"]["configuration"], "CUSTOM");
+    assert_eq!(report["result"]["structuredContent"]["compliance"], "NOT_VERIFIED");
+    let mut duplicate = entries.clone();
+    duplicate[0] = entries[1].clone();
+    assert_eq!(c.rpc(request(&duplicate))["result"]["isError"], true);
+    assert_eq!(c.rpc(request(&entries[..9]))["result"]["isError"], true);
+    let bad = c.rpc(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"atto_index_agent_validate","arguments":{"entries":entries,"path":"ignored"}}}));
+    assert_eq!(bad["result"]["isError"], true);
+    drop(c);
+    assert!(child.wait().unwrap().success());
+    assert!(!root.exists(), "discovery must not open/create DB or refresh source");
+}

@@ -14,9 +14,144 @@ pub fn catalog() -> crate::Result<Value> {
     }))
 }
 
+/// Validate an already-extracted [agent] table as an ordered list of pairs.
+/// A list retains duplicate keys; a JSON object would silently collapse them.
+/// This does not parse TOML or attest that a workspace used these settings.
+pub fn validate(entries: &Value) -> crate::Result<Value> {
+    let mut report = catalog()?;
+    let defaults = report["contract"]["agent"]
+        .as_object()
+        .ok_or("invalid embedded agent profile")?;
+    let pairs = entries.as_array().ok_or("expected array of [key, boolean] pairs")?;
+    if pairs.len() > defaults.len() {
+        return Err("too many agent profile entries".into());
+    }
+    let mut settings = serde_json::Map::new();
+    for entry in pairs {
+        let pair = entry.as_array().ok_or("expected [key, boolean] pair")?;
+        if pair.len() != 2 {
+            return Err("expected exactly two elements per entry".into());
+        }
+        let key = pair[0].as_str().ok_or("agent key must be a string")?;
+        if !defaults.contains_key(key) {
+            return Err("unknown agent profile key".into());
+        }
+        let enabled = pair[1].as_bool().ok_or("agent switch must be boolean")?;
+        if settings.insert(key.to_owned(), json!(enabled)).is_some() {
+            return Err(format!("duplicate agent profile key: {key}"));
+        }
+    }
+    for key in defaults.keys() {
+        if !settings.contains_key(key) {
+            return Err(format!("missing agent profile key: {key}"));
+        }
+    }
+    let disabled: Vec<String> = settings
+        .iter()
+        .filter(|(_, enabled)| enabled.as_bool() == Some(false))
+        .map(|(key, _)| key.clone())
+        .collect();
+    report["scope"] = json!("configuration_only");
+    report["configuration"] = json!(if disabled.is_empty() {
+        "STRICT"
+    } else {
+        "CUSTOM"
+    });
+    report["settings"] = json!(settings);
+    report["disabled"] = json!(disabled);
+    report["note"] = json!("Configuration shape only; no compiler, workspace, or test evidence. False never waives core language safety.");
+    Ok(report)
+}
+
+/// Bounded CLI transport for the pair list.
+pub fn validate_json(input: &str) -> crate::Result<Value> {
+    if input.len() > 8192 {
+        return Err("agent configuration exceeds 8 KiB".into());
+    }
+    let entries = serde_json::from_str(input).map_err(crate::err)?;
+    validate(&entries)
+}
+
+/// Shared database-free tool dispatcher. No compiler refresh or source access.
+pub fn discovery_tool(name: &str, args: &Value) -> Option<crate::Result<Value>> {
+    match name {
+        "atto_index_agent_profile" => Some(if args.as_object().map(|o| o.len()) == Some(0) {
+            catalog()
+        } else {
+            Err("agent profile catalog takes no arguments".into())
+        }),
+        "atto_index_agent_validate" => Some(
+            if args.as_object().map(|o| o.len()) == Some(1) {
+                match args.get("entries") {
+                    Some(entries) => validate(entries),
+                    None => Err("expected entries".into()),
+                }
+            } else {
+                Err("expected only entries".into())
+            },
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entries() -> Vec<Value> {
+        catalog().unwrap()["contract"]["agent"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|key| json!([key, true]))
+            .collect()
+    }
+
+    #[test]
+    fn every_boolean_configuration_is_classified_without_qualification() {
+        let keys = entries();
+        for mask in 0u16..(1u16 << keys.len()) {
+            let mut configured = keys.clone();
+            for (i, entry) in configured.iter_mut().enumerate() {
+                entry[1] = json!(mask & (1u16 << i) == 0);
+            }
+            let report = validate(&json!(configured)).unwrap();
+            assert_eq!(report["configuration"], if mask == 0 { "STRICT" } else { "CUSTOM" });
+            assert_eq!(report["disabled"].as_array().unwrap().len(), mask.count_ones() as usize);
+            assert_eq!(report["compliance"], "NOT_VERIFIED");
+            assert_eq!(report["scope"], "configuration_only");
+        }
+    }
+
+    #[test]
+    fn reject_malformed_duplicate_unknown_and_missing_entries() {
+        let all = entries();
+        assert!(validate(&json!({"canonical_imports": true})).is_err());
+        assert!(validate(&json!(all[..9])).is_err());
+        for i in 0..all.len() {
+            let mut wrong = all.clone();
+            wrong[i][0] = json!("unknown");
+            assert!(validate(&json!(wrong)).is_err());
+            let mut duplicate = all.clone();
+            duplicate[i] = all[(i + 1) % all.len()].clone();
+            assert!(validate(&json!(duplicate)).is_err());
+            for value in [json!(1), json!("true"), Value::Null, json!([]), json!({})] {
+                let mut wrong = all.clone();
+                wrong[i][1] = value;
+                assert!(validate(&json!(wrong)).is_err());
+            }
+        }
+        let mut extra = all.clone();
+        extra.push(all[0].clone());
+        assert!(validate(&json!(extra)).is_err());
+        for input in ["[[]]", "[[true,true]]", "[[\"x\",true,false]]", "null", "{", "[null]"] {
+            assert!(validate_json(input).is_err());
+        }
+        assert!(validate_json(&" ".repeat(8193)).is_err());
+        let mut reversed = all.clone();
+        reversed.reverse();
+        assert_eq!(validate(&json!(all)).unwrap(), validate(&json!(reversed)).unwrap());
+    }
 
     #[test]
     fn exact_strict_defaults_and_discovery_routes() {
