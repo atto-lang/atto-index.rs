@@ -1,0 +1,16 @@
+larger-quotient-impossible
+unsat
+smaller-quotient-impossible
+unsat
+different-remainder-impossible
+unsat
+zero-quotient-iff-dividend-below-divisor
+unsat
+exact-multiple-remainder-zero
+unsat
+nonzero-remainder-witness
+sat
+mutant-unbounded-remainder
+sat
+mutant-negative-remainder
+sat
