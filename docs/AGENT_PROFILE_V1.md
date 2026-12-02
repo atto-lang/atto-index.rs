@@ -20,6 +20,10 @@ MCP rejects duplicate JSON object keys at every depth (including escaped-equival
 
 See [AGENT_EVIDENCE_V1.md](AGENT_EVIDENCE_V1.md) for the read-only declared snapshot, rule receipt and coverage assertion correlation API. It does not authenticate producers or qualify compliance.
 
+### Structured diagnostics
+
+See [AGENT_DIAGNOSTICS_V1.md](AGENT_DIAGNOSTICS_V1.md) for the independent rejected-source inspection lane and Rust/Wasm pilot producer. No profile rule mapping or authenticated execution is claimed.
+
 ### Follow-up integration (not implemented here)
 
 - Strict TOML manifest admission and compiler/formatter capability negotiation; explicit unknown for unsupported rules/backends.

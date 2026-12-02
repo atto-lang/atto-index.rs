@@ -10,6 +10,7 @@
 //! incrementality) and `docs/QUERIES.md` (CLI / MCP tool surface).
 
 pub mod agent_profile;
+pub mod agent_diagnostics;
 pub mod agent_evidence;
 mod strict_json;
 pub mod coverage;

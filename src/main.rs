@@ -13,6 +13,7 @@ atto-index: incremental, compiler-native semantic index for AttoLang
 USAGE
   atto-index agent-profile       Print the strict v1 catalog (not compliance).
   atto-index agent-validate ENTRIES_JSON   Validate extracted [agent] pairs.
+  atto-index agent-diagnostics REQUEST_JSON   Inspect declared compiler diagnostics.
   atto-index agent-evidence STATIC_DB REQUEST_JSON [RUNTIME_DB]   Correlate declared evidence.
   atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
@@ -152,6 +153,12 @@ fn run() -> Result<Value, String> {
             return Err("usage: atto-index agent-validate ENTRIES_JSON".into());
         }
         return atto_index::agent_profile::validate_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-diagnostics") {
+        if raw.len() != 2 {
+            return Err("usage: atto-index agent-diagnostics REQUEST_JSON".into());
+        }
+        return atto_index::agent_diagnostics::inspect_json(&raw[1]);
     }
     if raw.first().map(String::as_str) == Some("agent-evidence") {
         if !matches!(raw.len(), 3 | 4) || raw.iter().skip(1).any(|v| v.is_empty() || v.starts_with('-')) {
