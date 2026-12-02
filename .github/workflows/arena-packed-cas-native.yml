@@ -1,0 +1,40 @@
+name: Native arena packed CAS reference
+on:
+  pull_request:
+    paths:
+      - 'formal/arena_packed_cas_native.cpp'
+      - '.github/workflows/arena-packed-cas-native.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cxx: g++
+            sanitizer: undefined
+          - cxx: clang++
+            sanitizer: address,undefined
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Native atomic reference stress
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.cxx }}
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          test "$(git hash-object formal/arena_packed_cas_native.cpp)" = "0859579bab2e8f0dff9802b994e871d5568ad7ee"
+          "$CXX" --version
+          "$CXX" -std=c++20 -O2 -Wall -Wextra -Werror -pthread "-fsanitize=$SANITIZER" -fno-sanitize-recover=all formal/arena_packed_cas_native.cpp -o "$RUNNER_TEMP/arena-native"
+          sha256sum "$RUNNER_TEMP/arena-native"
+          timeout 60s "$RUNNER_TEMP/arena-native" | tee "$RUNNER_TEMP/arena-native.log"
+          grep -Ex 'ARENA_NATIVE_CAS_PASS trials=2000 owner_attempts=4000 successful=[0-9]+ denied=[0-9]+ controls=11 REFERENCE_ONLY' "$RUNNER_TEMP/arena-native.log"
