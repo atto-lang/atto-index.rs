@@ -81,7 +81,7 @@ fn coverage_hit_without_eligible_assertion_is_not_evidence() {
     runtime.execute_batch(include_str!("fixtures/coverage_v1.sql")).unwrap();
     let payload = json!({"build":{"static_manifest_sha256":request["expected"]["static_manifest_sha256"]}}).to_string();
     runtime.execute("INSERT INTO cov_maps VALUES (?1,?2,'llvm','linux',?3,1)",rusqlite::params![map,payload,"b".repeat(40)]).unwrap();
-    runtime.execute("INSERT INTO cov_sites VALUES (?1,0,'src/pay.atto::main/0','function','f','src/pay.atto',1,1)",[&map]).unwrap();
+    runtime.execute("INSERT INTO cov_sites VALUES (?1,0,'src/pay.atto::main/0','function','f','src/pay.atto',32,5)",[&map]).unwrap();
     runtime.execute("INSERT INTO cov_runs VALUES ('run',?1,'test',1,1,'0','fp')",[&map]).unwrap();
     runtime.execute("INSERT INTO cov_hits VALUES ('run',?1,0,1)",[&map]).unwrap();
     store.attach_readonly("runtime",&root).unwrap();
@@ -91,6 +91,9 @@ fn coverage_hit_without_eligible_assertion_is_not_evidence() {
     let report=agent_evidence::assess(&store,&request).unwrap();
     assert_eq!(test_state(&report),"DECLARED_ALL_OBSERVED");
     assert_eq!(report["compliance"],"NOT_VERIFIED");
+    runtime.execute("UPDATE cov_sites SET line=31 WHERE map_id=?1",[&map]).unwrap();
+    assert_eq!(test_state(&agent_evidence::assess(&store,&request).unwrap()),"INCOMPLETE");
+    runtime.execute("UPDATE cov_sites SET line=32 WHERE map_id=?1",[&map]).unwrap();
     runtime.execute("UPDATE cov_runs SET lost_events='1' WHERE run_id='run'",[]).unwrap();
     assert_eq!(test_state(&agent_evidence::assess(&store,&request).unwrap()),"INCOMPLETE");
     runtime.execute("UPDATE cov_maps SET target='other' WHERE map_id=?1",[&map]).unwrap();

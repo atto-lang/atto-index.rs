@@ -22,7 +22,7 @@ fn text(value: &Value) -> Result<&str> {
     Ok(s)
 }
 
-fn hex(value: &Value, lengths: &[usize]) -> Result<&str> {
+fn hex<'a>(value: &'a Value, lengths: &[usize]) -> Result<&'a str> {
     let s = text(value)?;
     if !lengths.contains(&s.len())
         || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -186,14 +186,37 @@ fn assess_tests(store: &Store, input: &Value, expected: &Value, context: &str) -
     }
     let mut observations = Vec::new();
     let mut all = true;
+    let mut sites = store.conn.prepare(
+        "SELECT ordinal,kind,file,line,column_no,covered FROM runtime.cov_index_sites_v1 WHERE map_id=?1 AND semantic_id=?2 LIMIT 2"
+    ).map_err(err)?;
+    let mut candidates = store.conn.prepare(include_str!("coverage_site_candidates.sql")).map_err(err)?;
     let mut query = store.conn.prepare(
-        "SELECT EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a JOIN runtime.cov_index_sites_v1 s ON s.map_id=a.map_id AND s.ordinal=a.ordinal WHERE a.map_id=?1 AND a.test_id=?2 AND s.semantic_id=?3 AND a.contract_id=?4 AND s.covered=1)"
+        "SELECT EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 WHERE map_id=?1 AND test_id=?2 AND ordinal=?3 AND contract_id=?4)"
     ).map_err(err)?;
     for (test_id, semantic_id, contract_id) in inventory {
-        let observed: bool = query.query_row(params![map,test_id,semantic_id,contract_id], |r| r.get(0)).map_err(err)?;
-        all &= observed;
+        let declared = sites.query_map(params![map,semantic_id], |r| {
+            Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
+                r.get::<_,i64>(3)?,r.get::<_,i64>(4)?,r.get::<_,bool>(5)?))
+        }).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+        let state = match declared.as_slice() {
+            [(ordinal,kind,file,line,col,covered)] if *ordinal >= 0 && *line > 0 && *col > 0 => {
+                let found = candidates.query_map(params![semantic_id,file,line,col,kind], |r| {
+                    Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))
+                }).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+                if found.len() != 1 {
+                    "UNMAPPED_OR_AMBIGUOUS"
+                } else if *covered && query.query_row(params![map,test_id,ordinal,contract_id], |r| r.get::<_,bool>(0)).map_err(err)? {
+                    "DECLARED_OBSERVED"
+                } else {
+                    "MISSING_OR_INELIGIBLE"
+                }
+            }
+            [] => "MISSING_OR_INELIGIBLE",
+            _ => "UNMAPPED_OR_AMBIGUOUS",
+        };
+        all &= state == "DECLARED_OBSERVED";
         observations.push(json!({"test_id":test_id,"semantic_id":semantic_id,"contract_id":contract_id,
-            "state":if observed {"DECLARED_OBSERVED"} else {"MISSING_OR_INELIGIBLE"}}));
+            "state":state}));
     }
     Ok(json!({"state":if all {"DECLARED_ALL_OBSERVED"} else {"INCOMPLETE"},
         "map_id":map,"observations":observations,
