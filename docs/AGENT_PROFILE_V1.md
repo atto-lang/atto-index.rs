@@ -42,7 +42,7 @@ These are proposed data fields, not additions to the accepted facts-v1 schema. I
 
 Acceptance witnesses: two alternate spellings with identical resolved scalar type but distinct source spans; an inferred result; nested grouped ascription distinct from a trailing whole-body clause; duplicate/malformed clauses with no accepted fact; mismatching annotation with no artifact; nested lambda versus outer arm return owner; Future payload versus carrier; Unicode byte-span boundary and stale-source rejection. Route the pilot through existing agent diagnostics/evidence APIs only after compatible compiler producers and independent receipts are available.
 
-### Return-clause inspection pilot (library-only, not a producer)
+### Return-clause inspection pilot (read-only library, CLI and MCP)
 
 `agent_profile::inspect_return_clauses_json` accepts a bounded strict JSON request
 with `expected`, `source`, and `report`. Expected identity has exactly
@@ -69,10 +69,15 @@ not prove clause token contents, span ownership, canonical types, carrier
 relationships, completeness, actual snapshot freshness, producer authenticity,
 or successful compilation. Empty facts cannot establish coverage. A future
 producer/consumer protocol must bind real lexical destination and semantic
-fact IDs and independently check before/after snapshots. No CLI/MCP exposure,
-database ingestion, semantic edit application, or compliance PASS is enabled
-by this pilot. The library response explicitly denies authority to edit, skip
+fact IDs and independently check before/after snapshots. The CLI `atto-index agent-return-clauses REQUEST_JSON` and MCP tool
+`atto_index_agent_return_clauses` use the same inspector, before database access
+or automatic refresh. MCP retains its existing 64 KiB total message limit;
+CLI argument length is additionally constrained by the host OS. The 512 KiB
+library request cap does not increase either transport limit. No database
+ingestion, semantic edit application, or compliance PASS is enabled. The library response explicitly denies authority to edit, skip
 tests, or qualify merges.
+
+The Rust producer candidate exposes `attoc --return-clause-report SOURCE.atto UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256`, a check-only stdout JSON report. Combine that report with the unchanged source string and independently obtained expected identity for inspection. The declared compiler/config/snapshot IDs are not authenticated. The new CLI/MCP regression uses an authored producer-shaped fixture; a live cross-repository execution receipt is still required.
 
 ### Follow-up integration (not implemented here)
 
