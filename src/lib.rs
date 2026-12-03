@@ -35,3 +35,5 @@ pub mod aql;
 mod query_budget;
 
 pub mod error_flow_reference;
+
+pub mod error_site_sidecar;
