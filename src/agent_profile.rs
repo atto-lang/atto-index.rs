@@ -174,7 +174,8 @@ pub fn inspect_return_clauses(request: &Value) -> crate::Result<Value> {
         fields(fact, &["owner_id", "owner_kind", "declared_type_id", "resolved_type_id",
             "spelling", "clause_span", "body_span", "return_destination", "carrier_type_id",
             "effects", "ownership"])?;
-        if !owners.insert(id(&fact["owner_id"])?) { return Err("duplicate owner identity".into()); }
+        let owner = id(&fact["owner_id"])?;
+        if !owners.insert(owner) { return Err("duplicate owner identity".into()); }
         let kind = id(&fact["owner_kind"])?;
         let destination = match kind {
             "callable" | "lambda" => "CALLABLE_RETURN",
@@ -186,6 +187,20 @@ pub fn inspect_return_clauses(request: &Value) -> crate::Result<Value> {
         }
         let body = span(&fact["body_span"], source)?;
         let spelling = id(&fact["spelling"])?;
+        // The Rust named-root producer has a documented unit-bound key
+        // encoding. Validate its namespace, not the existence of a callable.
+        if expected["compiler"] == "atto-rs" && kind == "callable"
+            && matches!(spelling, "colon" | "named-arrow" | "named-infer-colon" | "named-infer-arrow") {
+            use std::fmt::Write as _;
+            let mut prefix = String::from("unit:");
+            for b in unit.bytes() { write!(prefix, "{b:02x}").map_err(crate::err)?; }
+            prefix.push_str("/fn/");
+            let suffix = owner.strip_prefix(prefix.as_str()).ok_or("cross-unit callable owner")?;
+            if suffix.is_empty() || suffix.len() % 2 != 0
+                || !suffix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return Err("invalid Rust callable owner key".into());
+            }
+        }
         if spelling == "inferred" {
             if kind == "callable" { return Err("named callable requires an explicit result clause".into()); }
             if !fact["clause_span"].is_null() || !fact["declared_type_id"].is_null() {
@@ -318,6 +333,7 @@ mod tests {
         let mut request = return_clause_request();
         let source = "pub fnc main() -> int { return 42; }";
         request["source"] = json!(source);
+        request["expected"]["unit"] = json!("main.atto");
         request["expected"]["source_sha256"] = json!(digest(source.as_bytes()));
         request["report"]["identity"] = request["expected"].clone();
         let fact = &mut request["report"]["facts"][0];
@@ -327,6 +343,12 @@ mod tests {
         fact["clause_span"] = json!({"start":15,"end":21});
         fact["body_span"] = json!({"start":22,"end":36});
         assert!(inspect_return_clauses(&request).is_ok());
+        let mut cross_unit = request.clone();
+        cross_unit["report"]["facts"][0]["owner_id"] = json!("unit:6f746865722e6174746f/fn/6d61696e");
+        assert!(inspect_return_clauses(&cross_unit).is_err());
+        let mut malformed = request.clone();
+        malformed["report"]["facts"][0]["owner_id"] = json!("unit:6d61696e2e6174746f/fn/xyz");
+        assert!(inspect_return_clauses(&malformed).is_err());
         request["report"]["facts"][0]["owner_kind"] = json!("lambda");
         assert!(inspect_return_clauses(&request).is_err());
     }
