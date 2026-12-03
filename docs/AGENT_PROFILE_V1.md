@@ -69,7 +69,7 @@ not prove clause token contents, span ownership, canonical types, carrier
 relationships, completeness, actual snapshot freshness, producer authenticity,
 or successful compilation. Empty facts cannot establish coverage. A future
 producer/consumer protocol must bind real lexical destination and semantic
-fact IDs and independently check before/after snapshots. The CLI `atto-index agent-return-clauses REQUEST_JSON` and MCP tool
+fact IDs and independently check before/after snapshots. The CLI `atto-index agent-return-clauses REQUEST_JSON` (or `atto-index agent-return-clauses -` with UTF-8 JSON on stdin) and MCP tool
 `atto_index_agent_return_clauses` use the same inspector, before database access
 or automatic refresh. MCP retains its existing 64 KiB total message limit;
 CLI argument length is additionally constrained by the host OS. The 512 KiB
@@ -77,7 +77,7 @@ library request cap does not increase either transport limit. No database
 ingestion, semantic edit application, or compliance PASS is enabled. The library response explicitly denies authority to edit, skip
 tests, or qualify merges.
 
-The Rust producer candidate exposes `attoc --return-clause-report SOURCE.atto UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256`, a check-only stdout JSON report. Combine that report with the unchanged source string and independently obtained expected identity for inspection. The declared compiler/config/snapshot IDs are not authenticated. The new CLI/MCP regression uses an authored producer-shaped fixture; a live cross-repository execution receipt is still required.
+The Rust producer candidate exposes `attoc --return-clause-report SOURCE.atto UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256`, a check-only stdout JSON report. Combine that report with the unchanged source string and independently obtained expected identity for inspection. For larger reports, prefer stdin: it avoids OS argument-length limits and exposing source text in process arguments. The stdin path reads at most 512 KiB plus one detection byte, rejects malformed UTF-8 and strict JSON failures, and does not open a database or refresh a workspace. The declared compiler/config/snapshot IDs are not authenticated. The new CLI/MCP regression uses an authored producer-shaped fixture; a live cross-repository execution receipt is still required.
 
 ### Live compiler-to-index bridge test
 
