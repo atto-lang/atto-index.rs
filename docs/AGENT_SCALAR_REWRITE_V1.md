@@ -5,3 +5,7 @@ Use `agent-scalar-rewrite REQUEST_JSON` or `atto_index_agent_scalar_rewrite` to 
 ## Runtime witnesses
 
 `agent-scalar-runtime` / `atto_index_agent_scalar_runtime` consume an existing `comparison_request`, separate `expected` (case_id, compiler_sha256, runtime, before/after independent outcomes, observation_sha256), and external `observation`. Recompute the comparison correlation; require exact expected runtime/version/case, source and guest hashes, canonical i64 strings or classified positive panic code, separate expected and observed equality, consistent pair equality and no authority escalation. Identical guest bytes with contradictory outcomes fail closed in the fixed no-import deterministic pilot. Output DECLARED_RUNTIME_OBSERVATION_MATCH is not runtime authentication or equivalence. Real public producer fixture execution in atto-source.rs#1010 is separate from these synthetic consumer tests. No MCP subprocess or source writes.
+
+## Resolved call footprints
+
+`agent-scalar-call-footprint` / `atto_index_agent_scalar_call_footprint`: independently expected identity/source/complete CFG/guest/receipt digests plus compiler-declared rows. Recompute syntactic reachability and transitive arithmetic/loop presence, validate unique sorted callable names and call site IDs, local return destination and scalar signatures. The pilot is unit-local, closed int/bool only. A positive declaration is not authenticated completeness, general effects, ownership or termination proof. No subprocess or write authority.

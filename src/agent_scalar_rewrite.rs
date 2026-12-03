@@ -145,3 +145,99 @@ pub fn correlate_runtime_json(input:&str)->Result<Value>{
     if input.len()>MAX_REQUEST{return Err("runtime request exceeds limit".into());}
     correlate_runtime(&crate::strict_json::parse(input).map_err(err)?)
 }
+
+
+/// Correlate compiler-declared resolved call sites and recompute their closure.
+/// Never infer absence of effects, termination or complete source semantics.
+pub fn correlate_footprint(r:&Value)->Result<Value>{
+    use std::collections::{BTreeMap,BTreeSet};
+    exact(r,&["source","expected","receipt"])?;
+    if serde_json::to_vec(r).map_err(err)?.len()>MAX_REQUEST{return Err("footprint request exceeds limit".into());}
+    let source=r["source"].as_str().ok_or("expected source")?;
+    if source.len()>65536||source.contains('\0')||source.starts_with('\u{feff}'){return Err("invalid source".into());}
+    let e=&r["expected"];let p=&r["receipt"];
+    exact(e,&["unit","compiler","compiler_version","compiler_git_sha","backend","target","source_sha256","cfg_sha256","guest_sha256","receipt_sha256"])?;
+    exact(p,&["schema","mode","unit","compiler","compiler_version","compiler_git_sha","backend","target","source_sha256","cfg_sha256","guest_sha256","callables","compliance","can_apply_fixes","can_skip_tests","merge_eligible"])?;
+    for k in IDENTITY{text(&e[*k])?;if e[*k]!=p[*k]{return Err("identity mismatch".into());}}
+    let unit=text(&e["unit"])?;
+    if unit.contains(':')||unit.contains('\\')||unit.split('/').any(|s|s.is_empty()||s=="."||s==".."){return Err("invalid unit".into());}
+    hex(&e["compiler_git_sha"],&[40,64])?;
+    for k in ["source_sha256","cfg_sha256","guest_sha256"]{
+        hex(&e[k],&[64])?;if e[k]!=p[k]{return Err("artifact mismatch".into());}
+    }
+    hex(&e["receipt_sha256"],&[64])?;
+    let receipt_sha=hash(&serde_json::to_vec(p).map_err(err)?);
+    if e["receipt_sha256"]!=receipt_sha.as_str()||e["source_sha256"]!=hash(source.as_bytes()).as_str()
+        ||p["schema"]!="atto-scalar-call-footprint-v1"||p["mode"]!="closed-browser-posix-v1"
+        ||p["compiler"]!="atto-source.rs"||p["backend"]!="wasm"||p["target"]!="wasm32-browser"||p["compliance"]!="NOT_VERIFIED"{
+        return Err("footprint profile or digest mismatch".into());
+    }
+    for k in ["can_apply_fixes","can_skip_tests","merge_eligible"]{if p[k]!=false{return Err("unsupported authority".into());}}
+    fn name(v:&Value)->Result<&str>{
+        let n=text(v)?;
+        if n.len()>128||!n.bytes().enumerate().all(|(i,c)|c.is_ascii_alphabetic()||c==b'_'||(i>0&&c.is_ascii_digit())){return Err("invalid callable name".into());}
+        Ok(n)
+    }
+    fn block(v:&Value)->Result<u64>{
+        let s=text(v)?;let n=s.strip_prefix('b').and_then(|v|v.parse::<u64>().ok()).ok_or("invalid block")?;
+        if n>=128||format!("b{n}")!=s{return Err("invalid block".into());}Ok(n)
+    }
+    fn scalar(v:&Value)->bool{matches!(v.as_str(),Some("int"|"bool"))}
+    let rows=p["callables"].as_array().ok_or("expected callable rows")?;
+    if rows.is_empty()||rows.len()>65||serde_json::to_vec(rows).map_err(err)?.len()>262144{return Err("callable budget".into());}
+    let mut by_name=BTreeMap::new();let mut previous=None;let mut total=0usize;
+    for row in rows{
+        exact(row,&["name","params","ret","calls","reachable_callables","checked_arithmetic_sites","loop_sites","transitive_checked_arithmetic","transitive_loop","self_reachable","returns"])?;
+        let n=name(&row["name"])?;
+        if previous.is_some_and(|old|old>=n){return Err("unordered callable names".into());}previous=Some(n);
+        let params=row["params"].as_array().ok_or("expected params")?;
+        if params.len()>16||params.iter().any(|v|!scalar(v))||!scalar(&row["ret"]){return Err("non-scalar signature".into());}
+        if n=="main"&&(!params.is_empty()||row["ret"]!="int"){return Err("invalid main".into());}
+        let calls=row["calls"].as_array().ok_or("expected calls")?;
+        let mut edges=BTreeSet::new();let mut values=BTreeSet::new();let mut prev=None;
+        for call in calls{
+            exact(call,&["block","value","target"])?;
+            let b=block(&call["block"])?;let v=call["value"].as_u64().filter(|v|*v<65536).ok_or("invalid SSA id")?;
+            if prev.is_some_and(|old|old>=(b,v))||!values.insert(v){return Err("duplicate or unordered call site".into());}
+            prev=Some((b,v));edges.insert(name(&call["target"])?);
+        }
+        let returns=row["returns"].as_array().ok_or("expected returns")?;
+        if returns.is_empty()||returns.len()>128{return Err("return budget".into());}
+        let mut prev=None;
+        for ret in returns{
+            exact(ret,&["block","destination"])?;
+            let b=block(&ret["block"])?;
+            if prev.is_some_and(|old|old>=b)||ret["destination"]!=n{return Err("invalid local return destination".into());}prev=Some(b);
+        }
+        let arithmetic=row["checked_arithmetic_sites"].as_u64().filter(|n|*n<=16384).ok_or("arithmetic site budget")?;
+        let loops=row["loop_sites"].as_u64().filter(|n|*n<=128).ok_or("loop site budget")?;
+        total=total.checked_add(calls.len()+returns.len()+arithmetic as usize+loops as usize).ok_or("footprint budget overflow")?;
+        if total>16384{return Err("footprint site budget".into());}
+        by_name.insert(n,(row,edges,arithmetic>0,loops>0));
+    }
+    if !by_name.contains_key("main"){return Err("missing main".into());}
+    for (n,(row,edges,arithmetic,loops)) in &by_name{
+        let mut reached=BTreeSet::new();let mut pending=edges.iter().copied().collect::<Vec<_>>();
+        let mut ar=*arithmetic;let mut lp=*loops;
+        while let Some(t)=pending.pop(){
+            if reached.insert(t){
+                let (_,next,a,l)=by_name.get(t).ok_or("unknown resolved callee")?;
+                ar|=*a;lp|=*l;pending.extend(next.iter().copied());
+            }
+        }
+        let declared=row["reachable_callables"].as_array().ok_or("expected reachable callables")?;
+        if declared.len()!=reached.len()||declared.iter().zip(reached.iter()).any(|(v,t)|v.as_str()!=Some(*t))
+            ||row["transitive_checked_arithmetic"]!=ar||row["transitive_loop"]!=lp||row["self_reachable"]!=reached.contains(n){
+            return Err("contradictory call closure or hazards".into());
+        }
+    }
+    Ok(json!({"schema":"atto-agent-scalar-call-footprint-correlation-v1","state":"DECLARED_FOOTPRINT_MATCH",
+        "receipt_sha256":receipt_sha,"source_sha256":p["source_sha256"],"cfg_sha256":p["cfg_sha256"],"guest_sha256":p["guest_sha256"],
+        "callables":rows,"producer_authenticated":false,"semantic_equivalence_verified":false,
+        "compliance":"NOT_VERIFIED","can_apply_fixes":false,"can_skip_tests":false,"merge_eligible":false,
+        "scope":"declared closed scalar call graph and syntactic hazard closure only; no purity, termination or ownership proof"}))
+}
+pub fn correlate_footprint_json(input:&str)->Result<Value>{
+    if input.len()>MAX_REQUEST{return Err("footprint request exceeds limit".into());}
+    correlate_footprint(&crate::strict_json::parse(input).map_err(err)?)
+}
