@@ -43,6 +43,61 @@ fn env_required(key: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| panic!("missing required {key}; no fixture fallback"))
 }
 
+fn inspect_stdin(index: &str, cwd: &Path, bytes: &[u8]) -> std::process::Output {
+    let mut child = Command::new(index).args(["agent-return-clauses", "-"])
+        .current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(bytes).unwrap();
+    }
+    child.wait_with_output().unwrap()
+}
+
+// Always runs without a compiler, database or source checkout. This tests
+// transport only; the ignored test below is the live compiler bridge.
+#[test]
+fn bounded_stdin_matches_argument_inspection_and_rejects_bad_transport() {
+    let fixture = Fixture::new();
+    let index = env!("CARGO_BIN_EXE_atto-index");
+    let source = "pub fnc main() -> int { return 42; }";
+    let identity = json!({
+        "unit":"main.atto","source_sha256":sha(source.as_bytes()),"compiler":"atto-rs",
+        "compiler_git_sha":"a".repeat(40),"config_sha256":"b".repeat(64),"snapshot_sha256":"c".repeat(64)
+    });
+    let request = json!({
+        "expected":identity.clone(),"source":source,"report":{
+            "schema":"atto-return-clause-facts-pilot-v1","identity":identity,
+            "outcome":"accepted","facts":[{
+                "owner_id":"unit:6d61696e2e6174746f/fn/6d61696e","owner_kind":"callable",
+                "declared_type_id":"type:int","resolved_type_id":"type:int","spelling":"named-arrow",
+                "clause_span":{"start":15,"end":21},"body_span":{"start":22,"end":36},
+                "return_destination":"CALLABLE_RETURN","carrier_type_id":null,
+                "effects":"UNKNOWN","ownership":"UNKNOWN"
+            }]
+        }
+    }).to_string();
+    let expected = inspect_return_clauses_json(&request).unwrap();
+    let arg = Command::new(index).arg("agent-return-clauses").arg(&request)
+        .current_dir(&fixture.0).output().unwrap();
+    assert!(arg.status.success());
+    // A legal request padded beyond typical single-argv limits.
+    let padded = format!("{}{}", request, " ".repeat(256 * 1024));
+    for input in [request.as_bytes(), padded.as_bytes()] {
+        let out = inspect_stdin(index, &fixture.0, input);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(), expected);
+        assert_eq!(out.stdout, arg.stdout);
+    }
+    let oversized = vec![b' '; 512 * 1024 + 1];
+    for input in [&b"{"[..], &b"\xff"[..], &b"{\"expected\":{},\"expected\":{}}"[..], oversized.as_slice()] {
+        let out = inspect_stdin(index, &fixture.0, input);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty(), "invalid input produced success output");
+    }
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0, "unexpected workspace write");
+}
+
 #[test]
 #[ignore = "requires independently provisioned native attoc and expected binary/source identities"]
 fn actual_compiler_return_report_roundtrips_through_index_cli_and_mcp() {
@@ -102,6 +157,9 @@ fn actual_compiler_return_report_roundtrips_through_index_cli_and_mcp() {
         .current_dir(&fixture.0).output().unwrap();
     assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stderr));
     assert_eq!(serde_json::from_slice::<Value>(&cli.stdout).unwrap(), checked);
+    let stdin_cli = inspect_stdin(index, &fixture.0, request.as_bytes());
+    assert!(stdin_cli.status.success(), "{}", String::from_utf8_lossy(&stdin_cli.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&stdin_cli.stdout).unwrap(), checked);
     assert_eq!(checked["fact_count"], 2);
     assert_eq!(checked["compliance"], "NOT_VERIFIED");
     for key in ["producer_authenticated", "can_apply_edits", "can_skip_tests", "merge_eligible"] {
