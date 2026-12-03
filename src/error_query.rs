@@ -6,11 +6,45 @@ use serde_json::{json, Value};
 const MAX_RESPONSE: usize = 256 * 1024;
 pub const TOOL: &str = "atto_index_error_flow";
 
+const OPS: [&str; 11] = ["snapshot","sites","origins","call_origins","selected_call",
+    "callers","origin_calls","destinations","sources","handlers","witness"];
+const BASE_FIELDS: [&str; 3] = ["op","unit","profile"];
+
+fn fields_for(op:&str)->Result<&'static [&'static str]>{
+    match op{
+        "snapshot"=>Ok(&[]),
+        "sites"=>Ok(&["generation","graph_sha256","offset","limit"]),
+        "origins"|"call_origins"|"selected_call"|"callers"|"origin_calls"|"destinations"|"sources"=>
+            Ok(&["generation","graph_sha256","site","offset","limit"]),
+        "handlers"=>Ok(&["generation","graph_sha256","site","depth","paths"]),
+        "witness"=>Ok(&["generation","graph_sha256","site","origin"]),
+        _=>Err("unknown error flow operation".into()),
+    }
+}
+fn required_for(op:&str)->Vec<&'static str>{
+    let mut keys=BASE_FIELDS.to_vec();
+    if op!="snapshot"{keys.extend(["generation","graph_sha256"]);}
+    if !matches!(op,"snapshot"|"sites"){keys.push("site");}
+    if op=="witness"{keys.push("origin");}
+    keys
+}
+fn schema_branches()->Vec<Value>{
+    OPS.iter().map(|op|{
+        let mut properties=serde_json::Map::new();
+        for field in BASE_FIELDS.iter().chain(fields_for(op).expect("registered operation").iter()){
+            properties.insert((*field).to_owned(),json!({}));
+        }
+        properties.insert("op".into(),json!({"const":op}));
+        json!({"type":"object","properties":properties,"additionalProperties":false,
+            "required":required_for(op)})
+    }).collect()
+}
+
 pub fn tool() -> Value {
     json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); witness requires call site and origin. Candidates are not actual execution, coverage or recovery proofs.",
       "inputSchema":{"type":"object","additionalProperties":false,
         "properties":{
-          "op":{"type":"string","enum":["snapshot","sites","origins","call_origins","selected_call","callers","origin_calls","destinations","sources","handlers","witness"]},
+          "op":{"type":"string","enum":OPS},
           "unit":{"type":"string","maxLength":512},"profile":{"type":"string","enum":["STRICT","COMPATIBILITY"]},
           "generation":{"type":"integer","minimum":0},"graph_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
           "site":site_schema(),"origin":site_schema(),
@@ -19,11 +53,7 @@ pub fn tool() -> Value {
           "depth":{"type":"integer","minimum":1,"maximum":8},
           "paths":{"type":"integer","minimum":1,"maximum":4}},
         "required":["op","unit","profile"],
-        "allOf":[
-          {"if":{"properties":{"op":{"enum":["sites","origins","call_origins","selected_call","callers","origin_calls","destinations","sources","handlers","witness"]}}},"then":{"required":["generation","graph_sha256"]}},
-          {"if":{"properties":{"op":{"enum":["origins","call_origins","selected_call","callers","origin_calls","destinations","sources","handlers","witness"]}}},"then":{"required":["site"]}},
-          {"if":{"properties":{"op":{"const":"witness"}}},"then":{"required":["origin"]}}
-        ]}})
+        "oneOf":schema_branches()}})
 }
 fn site_schema() -> Value {
     json!({"type":"object","additionalProperties":false,
@@ -87,17 +117,12 @@ fn page<T>(items:Vec<T>,offset:usize,limit:usize,encode:impl Fn(&T)->Value)->Res
 pub fn query(store:&Store,a:&Value)->Result<Value>{
     let obj=a.as_object().ok_or("error flow arguments must be object")?;
     let op=text(a,"op")?;
-    let extras:&[&str]=match op{
-        "snapshot"=>&[],
-        "sites"=>&["generation","graph_sha256","offset","limit"],
-        "origins"|"call_origins"|"selected_call"|"callers"|"origin_calls"|"destinations"|"sources"=>
-            &["generation","graph_sha256","site","offset","limit"],
-        "handlers"=>&["generation","graph_sha256","site","depth","paths"],
-        "witness"=>&["generation","graph_sha256","site","origin"],
-        _=>return Err("unknown error flow operation".into()),
-    };
-    if obj.keys().any(|k| !["op","unit","profile"].contains(&k.as_str()) && !extras.contains(&k.as_str())){
+    let extras=fields_for(op)?;
+    if obj.keys().any(|k| !BASE_FIELDS.contains(&k.as_str()) && !extras.contains(&k.as_str())){
         return Err("unexpected error flow argument".into());
+    }
+    if required_for(op).iter().any(|k| !obj.contains_key(*k)){
+        return Err("missing required error flow argument".into());
     }
     let unit=text(a,"unit")?;
     if unit.len()>512 {return Err("unit path budget".into());}
@@ -239,6 +264,51 @@ mod tests{
         error_inventory_store::publish(&mut s,UNIT,Profile::Compatibility,generation,Some(&p.graph_sha256),sites,changed.as_bytes()).unwrap();
         assert!(query(&s,&base).is_err());
         assert!(crate::mcp::tools().as_array().unwrap().iter().any(|t|t["name"]==TOOL));
+    }
+
+
+    #[test]
+    fn schema_branches_match_closed_operation_fields(){
+        let branches=schema_branches();
+        assert_eq!(branches.len(),OPS.len());
+        for (op,b) in OPS.iter().zip(branches.iter()){
+            assert_eq!(b["properties"]["op"]["const"],*op);
+            assert_eq!(b["additionalProperties"],false);
+            let props=b["properties"].as_object().unwrap();
+            assert_eq!(props.len(),BASE_FIELDS.len()+fields_for(op).unwrap().len());
+            for field in BASE_FIELDS.iter().chain(fields_for(op).unwrap().iter()){
+                assert!(props.contains_key(*field),"{op}/{field}");
+            }
+            assert_eq!(b["required"],json!(required_for(op)));
+        }
+    }
+
+    #[test]
+    fn lexical_catch_forward_reverse_and_handler_candidates_are_partial(){
+        let mut s=setup();
+        let path="src/probe.atto";
+        let unit=Unit{path:path.into(),sha256:crate::update::hex_sha256(SOURCE.as_bytes()),
+            compiler:"test".into(),compiler_version:"1".into(),compiler_git_sha:None,outcome:"accepted".into(),
+            diagnostic:None,lines:1,records:vec![]};
+        replace_unit(&mut s,&unit,Some(SOURCE),8,0).unwrap();
+        let generation=s.generation().unwrap();
+        let sites=include_bytes!("../tests/fixtures/error-sites-v1.tsv");
+        let calls=format!("atto-error-calls-v1\t{}\tPARTIAL\nZ\t0\n",crate::update::hex_sha256(sites));
+        let p=error_inventory_store::publish(&mut s,path,Profile::Compatibility,generation,None,sites,calls.as_bytes()).unwrap();
+        let mut a=json!({"op":"sites","unit":path,"profile":"COMPATIBILITY",
+            "generation":generation,"graph_sha256":p.graph_sha256});
+        let all=query(&s,&a).unwrap()["data"]["items"].as_array().unwrap().clone();
+        a["op"]=json!("destinations");a["site"]=all[3]["key"].clone();
+        let r=query(&s,&a).unwrap();
+        assert_eq!(r["data"]["items"][0],all[4]["key"]);
+        assert_eq!(r["unknown_remainder"],true);
+        a["op"]=json!("sources");a["site"]=all[4]["key"].clone();
+        assert_eq!(query(&s,&a).unwrap()["data"]["items"][0],all[3]["key"]);
+        a["op"]=json!("handlers");a["site"]=all[3]["key"].clone();
+        let r=query(&s,&a).unwrap();
+        assert_eq!(r["data"]["paths"][0]["handlers"][0]["nominal_match"],"UNKNOWN");
+        assert_eq!(r["data"]["paths"][0]["end"],"NO_KNOWN_CALLER");
+        assert_eq!(r["proof_available"],false);
     }
 
 }
