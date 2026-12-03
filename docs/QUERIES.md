@@ -42,3 +42,5 @@ One CLI/MCP tool response uses a single SQLite read transaction. Runtime attachm
 Agent evidence: `atto-index agent-evidence STATIC_DB REQUEST_JSON [RUNTIME_DB]` and `atto_index_agent_evidence` correlate declared receipt identity against an existing snapshot without auto-refresh. See [AGENT_EVIDENCE_V1.md](AGENT_EVIDENCE_V1.md). No compliance or merge authorization.
 
 `atto-index agent-diagnostics REQUEST_JSON` / `atto_index_agent_diagnostics` inspect source-bound declared diagnostics without an index or compiler invocation. See [AGENT_DIAGNOSTICS_V1.md](AGENT_DIAGNOSTICS_V1.md).
+
+`atto-index agent-edit-preview REQUEST_JSON` / `atto_index_agent_edit_preview` previews byte-bound caller-proposed diagnostic repairs in memory. See [AGENT_EDIT_PREVIEW_V1.md](AGENT_EDIT_PREVIEW_V1.md). No semantic or apply authority.
