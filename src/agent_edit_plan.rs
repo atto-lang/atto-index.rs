@@ -105,3 +105,73 @@ pub fn preview_json(input: &str) -> Result<Value> {
     if input.len() > MAX_REQUEST { return Err("edit request exceeds 512 KiB".into()); }
     preview(&crate::strict_json::parse(input).map_err(err)?)
 }
+
+
+/// Correlate a declared two-compile receipt with the exact recomputed proposal.
+/// The producer is not authenticated and this function never invokes a compiler.
+pub fn recheck(request: &Value) -> Result<Value> {
+    fields(request, &["preview_request", "expected_plan_sha256", "receipt"])?;
+    if serde_json::to_vec(request).map_err(err)?.len() > MAX_REQUEST {
+        return Err("recheck request exceeds 512 KiB".into());
+    }
+    let proposal = &request["preview_request"];
+    let plan = preview(proposal)?;
+    let original = &proposal["diagnostic"];
+    let receipt = &request["receipt"];
+    fields(receipt, &["schema","mode","plan_sha256","before","after","profile_compliance"])?;
+    if receipt["schema"] != "atto-compiler-repair-recheck-v1"
+        || receipt["mode"] != "closed-browser-posix-v1"
+        || receipt["profile_compliance"] != "NOT_VERIFIED"
+        || request["expected_plan_sha256"] != plan["plan_sha256"]
+        || receipt["plan_sha256"] != plan["plan_sha256"]
+    {
+        return Err("recheck schema, mode, plan or compliance mismatch".into());
+    }
+    if original["report"]["schema"] != "atto-compiler-diagnostics-v2"
+        || receipt["before"] != original["report"]
+        || receipt["after"]["schema"] != "atto-compiler-diagnostics-v2"
+    {
+        return Err("original v2 diagnostic replay mismatch".into());
+    }
+    // Never derive expected candidate identity from the submitted after report.
+    let mut expected = original["expected"].clone();
+    expected["source_sha256"] = plan["proposed_sha256"].clone();
+    let after = crate::agent_diagnostics::inspect(&json!({
+        "expected":expected,
+        "source":plan["proposed_source"],
+        "report":receipt["after"]
+    }))?;
+    let state = if after["outcome"] == "accepted" {
+        "DECLARED_ACCEPTED"
+    } else {
+        "DECLARED_REJECTED"
+    };
+    let receipt_sha256 = hash(&serde_json::to_vec(receipt).map_err(err)?);
+    Ok(json!({
+        "schema":"atto-agent-repair-recheck-v1",
+        "state":state,
+        "plan_sha256":plan["plan_sha256"],
+        "original_sha256":plan["original_sha256"],
+        "proposed_sha256":plan["proposed_sha256"],
+        "receipt_sha256":receipt_sha256,
+        "mode":receipt["mode"],
+        "compiler_identity":after["compiler_identity"],
+        "diagnostics":after["diagnostics"],
+        "original_rejection_replayed":true,
+        "producer_authenticated":false,
+        "execution_independently_verified":false,
+        "requires_independent_test_evidence":true,
+        "requires_fresh_source_cas":true,
+        "requires_explicit_apply_authorization":true,
+        "can_apply_fixes":false,
+        "can_skip_tests":false,
+        "merge_eligible":false,
+        "compliance":"NOT_VERIFIED",
+        "scope":"declared two-compile receipt correlation only; not authenticated execution, semantic equivalence or authorization"
+    }))
+}
+
+pub fn recheck_json(input: &str) -> Result<Value> {
+    if input.len() > MAX_REQUEST { return Err("recheck request exceeds 512 KiB".into()); }
+    recheck(&crate::strict_json::parse(input).map_err(err)?)
+}

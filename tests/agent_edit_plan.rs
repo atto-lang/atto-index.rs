@@ -59,3 +59,66 @@ fn rejects_invalid_edits_and_stale_source() {
     assert!(preview(&b).is_err());
     assert!(preview_json(r#"{"diagnostic":{},"edits":[],"edits":[]}"#).is_err());
 }
+
+
+fn recheck_request() -> Value {
+    let proposal = request();
+    let p = preview(&proposal).unwrap();
+    let before = proposal["diagnostic"]["report"].clone();
+    let mut after = before.clone();
+    after["source_sha256"] = p["proposed_sha256"].clone();
+    after["outcome"] = json!("accepted");
+    after["diagnostics"] = json!([]);
+    json!({"preview_request":proposal,"expected_plan_sha256":p["plan_sha256"],
+        "receipt":{"schema":"atto-compiler-repair-recheck-v1","mode":"closed-browser-posix-v1",
+            "plan_sha256":p["plan_sha256"],"before":before,"after":after,"profile_compliance":"NOT_VERIFIED"}})
+}
+
+#[test]
+fn recheck_binds_exact_replayed_rejection_and_after_identity() {
+    use atto_index::agent_edit_plan::recheck;
+    let base = recheck_request();
+    let result = recheck(&base).unwrap();
+    assert_eq!(result["state"],"DECLARED_ACCEPTED");
+    for key in ["producer_authenticated","execution_independently_verified","can_apply_fixes","can_skip_tests","merge_eligible"] {
+        assert_eq!(result[key],false,"{key}");
+    }
+    assert_eq!(result["compliance"],"NOT_VERIFIED");
+    for key in ["unit","source_sha256","compiler","compiler_version","compiler_git_sha","backend","target","schema","profile_compliance"] {
+        let mut bad=base.clone();bad["receipt"]["after"][key]=json!("wrong");
+        assert!(recheck(&bad).is_err(),"{key}");
+    }
+    for key in ["plan_sha256","mode","schema","profile_compliance"] {
+        let mut bad=base.clone();bad["receipt"][key]=json!("wrong");
+        assert!(recheck(&bad).is_err(),"{key}");
+    }
+    let mut bad=base.clone();
+    bad["receipt"]["before"]["diagnostics"][0]["message"]=json!("different replay");
+    assert!(recheck(&bad).is_err());
+    let mut bad=base.clone();
+    bad["expected_plan_sha256"]=json!("0".repeat(64));
+    assert!(recheck(&bad).is_err());
+    let mut bad=base.clone();
+    bad["preview_request"]["edits"][0]["replacement"]=json!("other");
+    assert!(recheck(&bad).is_err());
+    let mut bad=base.clone();
+    bad["receipt"]["verified"]=json!(true);
+    assert!(recheck(&bad).is_err());
+    assert_eq!(atto_index::agent_profile::discovery_tool("atto_index_agent_edit_recheck",&base).unwrap().unwrap(),result);
+    let out=std::process::Command::new(env!("CARGO_BIN_EXE_atto-index")).arg("agent-edit-recheck").arg(base.to_string()).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(),result);
+}
+
+#[test]
+fn rejected_candidate_retains_diagnostic_and_does_not_authorize() {
+    let mut r=recheck_request();
+    let mut after=r["receipt"]["before"].clone();
+    after["source_sha256"]=r["receipt"]["after"]["source_sha256"].clone();
+    r["receipt"]["after"]=after;
+    let result=atto_index::agent_edit_plan::recheck(&r).unwrap();
+    assert_eq!(result["state"],"DECLARED_REJECTED");
+    assert_eq!(result["diagnostics"][0]["code"],"E_UNBOUND");
+    assert_eq!(result["can_apply_fixes"],false);
+    assert!(atto_index::agent_edit_plan::recheck_json(r#"{"receipt":{},"receipt":{},"preview_request":{},"expected_plan_sha256":""}"#).is_err());
+}

@@ -44,3 +44,5 @@ Agent evidence: `atto-index agent-evidence STATIC_DB REQUEST_JSON [RUNTIME_DB]` 
 `atto-index agent-diagnostics REQUEST_JSON` / `atto_index_agent_diagnostics` inspect source-bound declared diagnostics without an index or compiler invocation. See [AGENT_DIAGNOSTICS_V1.md](AGENT_DIAGNOSTICS_V1.md).
 
 `atto-index agent-edit-preview REQUEST_JSON` / `atto_index_agent_edit_preview` previews byte-bound caller-proposed diagnostic repairs in memory. See [AGENT_EDIT_PREVIEW_V1.md](AGENT_EDIT_PREVIEW_V1.md). No semantic or apply authority.
+
+`atto-index agent-edit-recheck REQUEST_JSON` / `atto_index_agent_edit_recheck` correlate a declared compiler recheck receipt with the recomputed exact proposal. No compiler execution via MCP, source writes, or compliance certification.
