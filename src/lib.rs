@@ -12,6 +12,7 @@
 pub mod agent_profile;
 pub mod agent_diagnostics;
 pub mod agent_edit_plan;
+pub mod agent_scalar_rewrite;
 pub mod agent_evidence;
 mod strict_json;
 pub mod coverage;

@@ -17,6 +17,7 @@ USAGE
   atto-index agent-edit-preview REQUEST_JSON   Preview a byte-bound repair.
   atto-index agent-edit-recheck REQUEST_JSON   Correlate declared compiler recheck.
   atto-index agent-edit-observation REQUEST_JSON   Correlate externally observed execution.
+  atto-index agent-scalar-rewrite REQUEST_JSON   Correlate declared accepted scalar rewrite comparison.
   atto-index agent-evidence STATIC_DB REQUEST_JSON [RUNTIME_DB]   Correlate declared evidence.
   atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
@@ -156,6 +157,10 @@ fn run() -> Result<Value, String> {
             return Err("usage: atto-index agent-validate ENTRIES_JSON".into());
         }
         return atto_index::agent_profile::validate_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-scalar-rewrite") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-scalar-rewrite REQUEST_JSON".into()); }
+        return atto_index::agent_scalar_rewrite::correlate_json(&raw[1]);
     }
     if raw.first().map(String::as_str) == Some("agent-edit-observation") {
         if raw.len() != 2 { return Err("usage: atto-index agent-edit-observation REQUEST_JSON".into()); }

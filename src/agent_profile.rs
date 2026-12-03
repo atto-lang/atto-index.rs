@@ -96,6 +96,7 @@ pub fn validate_json(input: &str) -> crate::Result<Value> {
 /// Shared database-free tool dispatcher. No compiler refresh or source access.
 pub fn discovery_tool(name: &str, args: &Value) -> Option<crate::Result<Value>> {
     match name {
+        "atto_index_agent_scalar_rewrite" => Some(crate::agent_scalar_rewrite::correlate(args)),
         "atto_index_agent_edit_observation" => Some(crate::agent_edit_plan::correlate_observation(args)),
         "atto_index_agent_edit_recheck" => Some(crate::agent_edit_plan::recheck(args)),
         "atto_index_agent_edit_preview" => Some(crate::agent_edit_plan::preview(args)),
