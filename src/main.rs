@@ -14,6 +14,7 @@ USAGE
   atto-index agent-profile       Print the strict v1 catalog (not compliance).
   atto-index agent-validate ENTRIES_JSON   Validate extracted [agent] pairs.
   atto-index agent-diagnostics REQUEST_JSON   Inspect declared compiler diagnostics.
+  atto-index agent-return-clauses REQUEST_JSON   Inspect declared return-clause facts.
   atto-index agent-edit-preview REQUEST_JSON   Preview a byte-bound repair.
   atto-index agent-edit-recheck REQUEST_JSON   Correlate declared compiler recheck.
   atto-index agent-edit-observation REQUEST_JSON   Correlate externally observed execution.
@@ -183,6 +184,10 @@ fn run() -> Result<Value, String> {
     if raw.first().map(String::as_str) == Some("agent-edit-preview") {
         if raw.len() != 2 { return Err("usage: atto-index agent-edit-preview REQUEST_JSON".into()); }
         return atto_index::agent_edit_plan::preview_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-return-clauses") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-return-clauses REQUEST_JSON".into()); }
+        return atto_index::agent_profile::inspect_return_clauses_json(&raw[1]);
     }
     if raw.first().map(String::as_str) == Some("agent-diagnostics") {
         if raw.len() != 2 {
