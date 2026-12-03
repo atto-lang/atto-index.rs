@@ -21,7 +21,9 @@ Resolve loads, stores, phi nodes, loops, calls, receiver dispatch and captures
 conservatively; unknown targets cannot imply nonescape.
 
 Boundary roots: return, longer-lived store, suspension, actor/task, foreign or
-opaque, unknown. Returning a struct by value may copy its scalar fields but
+opaque, unknown, deferred cleanup. Deferred retention is distinct from suspension; a
+synchronous defer may still extend storage to the cleanup region without requiring
+heap placement. Returning a struct by value may copy its scalar fields but
 still expose retained referents. Escape of a referent does not imply escape
 of a container. Suspension means an activation-lifetime concern, not
 necessarily an actor or thread escape. Actor send/foreign roots express exposure
@@ -85,7 +87,11 @@ Host reference tests: returned closure retaining a class and nested struct,
 reverse-direction negative, shared mutable capture cells and cycles, independent
 boundary reasons, partial coverage, invalid inputs/limits, exhaustive 512
 three-node directed graphs times eight root sets times six boundary types
-(24,576 cases) against a transitive-closure oracle.
+(28,672 cases across seven boundary kinds) against a transitive-closure oracle.
+Additionally 65,536 mixed return/deferred and complete/partial graph cases use
+an independent bounded path-enumeration oracle, plus root budget refusal.
+This reconciles the distinct deferred boundary and multi-mask regression from #124;
+producer node-level incompleteness must map to PartialGraph globally.
 
 Real compiler tests are still required on all profiles: direct/local versus
 returned class and struct, captureless/local/returned closure, nested and
