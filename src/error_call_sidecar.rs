@@ -47,6 +47,14 @@ pub struct PartialHandlerPaths {
     pub truncated: bool,
     pub unknown_remainder: bool,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartialWitness {
+    pub graph_sha256: String,
+    pub origin: SiteKey,
+    pub links: Option<Vec<CallLink>>,
+    pub witness_budget_exceeded: bool,
+    pub unknown_remainder: bool,
+}
 #[derive(Clone, Debug)]
 pub struct CallInventory {
     inventory: Inventory,
@@ -261,6 +269,83 @@ impl CallInventory {
         }
         Ok(result)
     }
+    /// A deterministic shortest structural witness starting with this exact
+    /// call occurrence. No path (including a depth limit) proves nothing.
+    /// The budget flag records whether a known path exceeded 64 hops.
+    pub fn witness_at_call(&self, call: &SiteKey, origin: &SiteKey, expected_graph: &str)
+        -> Result<PartialWitness, String> {
+        let destination = self.explicit_origin_decl(origin, expected_graph)?;
+        let selected = self.selected_call(call, expected_graph)?;
+        let mut result = PartialWitness { graph_sha256: self.graph_sha256.clone(),
+            origin: origin.clone(), links: None, witness_budget_exceeded: false, unknown_remainder: true };
+        let Some(first) = selected.links.first() else { return Ok(result); };
+        let start = (first.target.module, first.target.declaration);
+        let mut visited = BTreeSet::from([start]);
+        let mut queue = VecDeque::from([start]);
+        let mut predecessor: BTreeMap<Decl, CallLink> = BTreeMap::new();
+        while let Some(d) = queue.pop_front() {
+            if d == destination { break; }
+            if let Some(edges) = self.outgoing.get(&d) {
+                for edge in edges {
+                    let target = (edge.target.module, edge.target.declaration);
+                    if visited.insert(target) {
+                        predecessor.insert(target, edge.clone());
+                        queue.push_back(target);
+                    }
+                }
+            }
+        }
+        if !visited.contains(&destination) { return Ok(result); }
+        let mut tail = Vec::new();
+        let mut cursor = destination;
+        while cursor != start {
+            if tail.len() == 63 {
+                result.witness_budget_exceeded = true;
+                return Ok(result);
+            }
+            let edge = predecessor.get(&cursor).ok_or("missing path predecessor")?;
+            tail.push(edge.clone());
+            cursor = (edge.caller.module, edge.caller.declaration);
+        }
+        tail.reverse();
+        let mut links = vec![first.clone()];
+        links.extend(tail);
+        result.links = Some(links);
+        Ok(result)
+    }
+
+    fn explicit_origin_decl(&self, origin: &SiteKey, expected_graph: &str) -> Result<Decl, String> {
+        if expected_graph != self.graph_sha256 || origin.snapshot != self.inventory.snapshot() {
+            return Err("stale graph or origin snapshot".into());
+        }
+        let decl = (origin.module, origin.declaration);
+        let site = self.sites.get(&decl).and_then(|v| v.get(origin.node)).ok_or("unknown origin site")?;
+        if !matches!(site.kind, Kind::Throw | Kind::Raise | Kind::Panic) {
+            return Err("not an explicit exceptional origin".into());
+        }
+        Ok(decl)
+    }
+
+    /// Every declared call occurrence whose target may structurally reach
+    /// this origin. Not exhaustive dynamic callers or escaping effects.
+    pub fn may_calls_for_origin(&self, origin: &SiteKey, expected_graph: &str) -> Result<PartialCalls, String> {
+        let start = self.explicit_origin_decl(origin, expected_graph)?;
+        let mut visited = BTreeSet::from([start]);
+        let mut queue = VecDeque::from([start]);
+        let mut links = Vec::new();
+        while let Some(d) = queue.pop_front() {
+            if let Some(edges) = self.incoming.get(&d) {
+                for edge in edges {
+                    links.push(edge.clone());
+                    let caller = (edge.caller.module, edge.caller.declaration);
+                    if visited.insert(caller) { queue.push_back(caller); }
+                }
+            }
+        }
+        links.sort_by_key(|e| (e.caller.module, e.caller.declaration, e.caller.node));
+        Ok(PartialCalls { graph_sha256: self.graph_sha256.clone(), links, unknown_remainder: true })
+    }
+
     /// Reverse selected-declaration links only, not all dynamic callers.
     pub fn callers(&self, target: &SiteKey, expected_graph: &str) -> Result<PartialCalls, String> {
         let target = self.root(target, expected_graph)?;
@@ -409,6 +494,59 @@ F\t0\t0\t0\t61\nN\t-1\tROOT\n", Sha256::digest(source));
         assert!(routes.paths.iter().all(|p| p.calls.len() == 1 && p.end == PathEnd::NoKnownCaller));
         assert_eq!(routes.paths[0].calls[0].caller.node, 1);
         assert_eq!(routes.paths[127].calls[0].caller.node, 128);
+    }
+
+
+    #[test]
+    fn witness_preserves_first_call_and_reverse_occurrences() {
+        let g = decode(CALLS).unwrap();
+        let s = g.lexical().sites();
+        let h = g.graph_sha256();
+        let path = g.witness_at_call(&s[1].key, &s[7].key, h).unwrap();
+        assert!(path.unknown_remainder && !path.witness_budget_exceeded);
+        assert_eq!(path.origin, s[7].key);
+        assert_eq!(path.graph_sha256, h);
+        let links = path.links.unwrap();
+        assert_eq!(links.iter().map(|e| e.caller.clone()).collect::<Vec<_>>(),
+                   vec![s[1].key.clone(), s[5].key.clone(), s[2].key.clone()]);
+        assert_eq!(links.last().unwrap().boundary, Boundary::Trap);
+        let direct = g.witness_at_call(&s[2].key, &s[7].key, h).unwrap().links.unwrap();
+        assert_eq!(direct.len(), 1);
+        let absent = g.witness_at_call(&s[2].key, &s[4].key, h).unwrap();
+        assert!(absent.links.is_none() && absent.unknown_remainder);
+        let reverse = g.may_calls_for_origin(&s[7].key, h).unwrap();
+        assert_eq!(reverse.links.iter().map(|e| e.caller.clone()).collect::<Vec<_>>(),
+                   vec![s[1].key.clone(), s[2].key.clone(), s[5].key.clone()]);
+        assert!(reverse.unknown_remainder);
+        assert!(g.witness_at_call(&s[1].key, &s[7].key, "stale").is_err());
+        assert!(g.witness_at_call(&s[1].key, &s[8].key, h).is_err());
+        assert!(g.may_calls_for_origin(&s[0].key, h).is_err());
+    }
+
+    #[test]
+    fn long_witness_is_unknown_not_unreachable() {
+        let source = b"chain";
+        let source_hash = format!("{:x}", Sha256::digest(source));
+        let mut sites = format!("atto-error-sites-v1\tchain.atto\t{source_hash}\tSTRICT\tPARTIAL\n");
+        for d in 0..66 {
+            sites.push_str(&format!("F\t0\t{d}\t0\t66\nN\t-1\tROOT\nN\t0\t{}\nE\n",
+                if d == 65 { "THROW" } else { "CALL_GAP" }));
+        }
+        sites.push_str("Z\t66\t132\n");
+        let mut calls = format!("{SCHEMA}\t{:x}\tPARTIAL\n", Sha256::digest(sites.as_bytes()));
+        for d in 0..65 {
+            calls.push_str(&format!("C\t0\t{d}\t1\t0\t{}\tDIRECT\n", d+1));
+        }
+        calls.push_str("Z\t65\n");
+        let g = CallInventory::decode(sites.as_bytes(), calls.as_bytes(), source, "chain.atto", Profile::Strict).unwrap();
+        let all = g.lexical().sites();
+        let h = g.graph_sha256();
+        let over = g.witness_at_call(&all[1].key, &all[131].key, h).unwrap();
+        assert!(over.links.is_none() && over.witness_budget_exceeded && over.unknown_remainder);
+        let at_limit = g.witness_at_call(&all[3].key, &all[131].key, h).unwrap();
+        assert!(!at_limit.witness_budget_exceeded);
+        assert_eq!(at_limit.links.unwrap().len(), 64);
+        assert_eq!(g.may_calls_for_origin(&all[131].key, h).unwrap().links.len(), 65);
     }
 
 }
