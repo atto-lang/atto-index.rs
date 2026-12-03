@@ -47,4 +47,42 @@ mod tests {
         ).unwrap();
         assert_eq!(sum, 50_005_000);
     }
+
+    #[test]
+    fn removes_progress_hook_after_success() {
+        let conn = Connection::open_in_memory().unwrap();
+        let result = run(&conn, 1, Duration::ZERO, || {
+            conn.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
+        });
+        assert_eq!(result.unwrap(), 1);
+        assert_unbudgeted_query(&conn);
+    }
+
+    #[test]
+    fn removes_progress_hook_after_early_error() {
+        let conn = Connection::open_in_memory().unwrap();
+        let result: Result<(), &str> = run(&conn, 1, Duration::ZERO, || Err("early error"));
+        assert_eq!(result, Err("early error"));
+        assert_unbudgeted_query(&conn);
+    }
+
+    #[test]
+    fn removes_progress_hook_after_unwind() {
+        let conn = Connection::open_in_memory().unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _: Result<(), ()> = run(&conn, 1, Duration::ZERO, || {
+                panic!("deliberate query closure unwind");
+            });
+        }));
+        assert!(result.is_err());
+        assert_unbudgeted_query(&conn);
+    }
+
+    fn assert_unbudgeted_query(conn: &Connection) {
+        let sum: i64 = conn.query_row(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000) SELECT SUM(x) FROM n",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(sum, 50_005_000);
+    }
 }
