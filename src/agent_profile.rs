@@ -189,8 +189,9 @@ pub fn inspect_return_clauses(request: &Value) -> crate::Result<Value> {
         let spelling = id(&fact["spelling"])?;
         // The Rust named-root producer has a documented unit-bound key
         // encoding. Validate its namespace, not the existence of a callable.
-        if expected["compiler"] == "atto-rs" && kind == "callable"
-            && matches!(spelling, "colon" | "named-arrow" | "named-infer-colon" | "named-infer-arrow") {
+        let rust_named_root = expected["compiler"] == "atto-rs" && kind == "callable"
+            && matches!(spelling, "colon" | "named-arrow" | "named-infer-colon" | "named-infer-arrow");
+        if rust_named_root {
             use std::fmt::Write as _;
             let mut prefix = String::from("unit:");
             for b in unit.bytes() { write!(prefix, "{b:02x}").map_err(crate::err)?; }
@@ -223,6 +224,28 @@ pub fn inspect_return_clauses(request: &Value) -> crate::Result<Value> {
                 id(&fact["resolved_type_id"])?;
             } else { id(&fact["declared_type_id"])?; }
             let clause = span(&fact["clause_span"], source)?;
+            if rust_named_root {
+                // The known producer's narrow literal scalar profile has
+                // stronger structural invariants than the generic pilot.
+                // This is consistency checking, not token parsing or proof.
+                let resolved = match fact["resolved_type_id"].as_str() {
+                    Some("type:int") => "int",
+                    Some("type:bool") => "bool",
+                    _ => return Err("unsupported Rust root result type".into()),
+                };
+                if !named_infer && fact["declared_type_id"] != fact["resolved_type_id"] {
+                    return Err("Rust root declared and resolved type mismatch".into());
+                }
+                let marker = if matches!(spelling, "colon" | "named-infer-colon") { ":" } else { "->" };
+                let written = if named_infer { "infer" } else { resolved };
+                let clause_text = &source[clause.0..clause.1];
+                let body_text = &source[body.0..body.1];
+                if clause_text.len() < marker.len() + written.len()
+                    || !clause_text.starts_with(marker) || !clause_text.ends_with(written)
+                    || !body_text.starts_with('{') || !body_text.ends_with('}') {
+                    return Err("Rust root clause or body boundary inconsistent with report".into());
+                }
+            }
             if !clauses.insert(clause) || (if spelling == "postfix-ascription" {
                 clause.0 < body.1
             } else { clause.1 > body.0 }) {
@@ -350,6 +373,17 @@ mod tests {
         let mut malformed = request.clone();
         malformed["report"]["facts"][0]["owner_id"] = json!("unit:6d61696e2e6174746f/fn/xyz");
         assert!(inspect_return_clauses(&malformed).is_err());
+        for (field, value) in [
+            ("resolved_type_id", json!("type:bool")),
+            ("resolved_type_id", Value::Null),
+            ("declared_type_id", json!("type:bool")),
+            ("clause_span", json!({"start":16,"end":21})),
+            ("body_span", json!({"start":23,"end":36})),
+        ] {
+            let mut bad = request.clone();
+            bad["report"]["facts"][0][field] = value;
+            assert!(inspect_return_clauses(&bad).is_err(), "{field}");
+        }
         request["report"]["facts"][0]["owner_kind"] = json!("lambda");
         assert!(inspect_return_clauses(&request).is_err());
     }
