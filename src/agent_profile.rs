@@ -93,6 +93,144 @@ pub fn validate_json(input: &str) -> crate::Result<Value> {
     validate(&entries)
 }
 
+// Standalone pilot transport: validates declared facts, not the truth of
+// compiler claims. Deliberately not part of facts-v1 ingestion or edit APIs.
+pub fn inspect_return_clauses_json(input: &str) -> crate::Result<Value> {
+    if input.len() > 512 * 1024 {
+        return Err("return-clause request exceeds 512 KiB".into());
+    }
+    let request = crate::strict_json::parse(input).map_err(crate::err)?;
+    inspect_return_clauses(&request)
+}
+
+pub fn inspect_return_clauses(request: &Value) -> crate::Result<Value> {
+    fn fields(v: &Value, keys: &[&str]) -> crate::Result<()> {
+        let o = v.as_object().ok_or("expected return-clause object")?;
+        if o.len() != keys.len() || keys.iter().any(|k| !o.contains_key(*k)) {
+            return Err("unexpected or missing return-clause fields".into());
+        }
+        Ok(())
+    }
+    fn id(v: &Value) -> crate::Result<&str> {
+        let s = v.as_str().ok_or("expected identity string")?;
+        if s.is_empty() || s.len() > 512 || s.chars().any(char::is_control) {
+            return Err("invalid return-clause identity".into());
+        }
+        Ok(s)
+    }
+    fn span(v: &Value, source: &str) -> crate::Result<(usize, usize)> {
+        fields(v, &["start", "end"])?;
+        let start = v["start"].as_u64().filter(|n| *n <= source.len() as u64)
+            .ok_or("invalid span start")? as usize;
+        let end = v["end"].as_u64().filter(|n| *n <= source.len() as u64)
+            .ok_or("invalid span end")? as usize;
+        if start >= end || !source.is_char_boundary(start) || !source.is_char_boundary(end) {
+            return Err("invalid UTF-8 span boundary".into());
+        }
+        Ok((start, end))
+    }
+    fn hash(v: &Value) -> crate::Result<&str> {
+        let s = id(v)?;
+        if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || s.bytes().all(|b| b == b'0') {
+            return Err("invalid SHA-256 identity".into());
+        }
+        Ok(s)
+    }
+    fields(request, &["expected", "source", "report"])?;
+    let source = request["source"].as_str().ok_or("expected UTF-8 source")?;
+    if source.len() > 64 * 1024 || serde_json::to_vec(request).map_err(crate::err)?.len() > 512 * 1024 {
+        return Err("return-clause request exceeds budget".into());
+    }
+    let expected = &request["expected"];
+    let report = &request["report"];
+    let identity = ["unit", "source_sha256", "compiler", "compiler_git_sha", "config_sha256", "snapshot_sha256"];
+    fields(expected, &identity)?;
+    fields(report, &["schema", "identity", "outcome", "facts"])?;
+    if report["schema"] != "atto-return-clause-facts-pilot-v1"
+        || report["identity"] != *expected || report["outcome"] != "accepted" {
+        return Err("unsupported schema, outcome or declared identity mismatch".into());
+    }
+    let unit = id(&expected["unit"])?;
+    if unit.contains(':') || unit.contains('\\') || unit.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+        return Err("invalid logical source unit".into());
+    }
+    id(&expected["compiler"])?;
+    let revision = id(&expected["compiler_git_sha"])?;
+    if ![40, 64].contains(&revision.len()) || !revision.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || revision.bytes().all(|b| b == b'0') {
+        return Err("invalid compiler revision".into());
+    }
+    hash(&expected["config_sha256"])?;
+    hash(&expected["snapshot_sha256"])?;
+    if hash(&expected["source_sha256"])? != digest(source.as_bytes()) {
+        return Err("stale source digest".into());
+    }
+    let facts = report["facts"].as_array().ok_or("expected return-clause facts array")?;
+    if facts.len() > 512 { return Err("too many return-clause facts".into()); }
+    let mut owners = std::collections::BTreeSet::new();
+    let mut clauses = std::collections::BTreeSet::new();
+    for fact in facts {
+        fields(fact, &["owner_id", "owner_kind", "declared_type_id", "resolved_type_id",
+            "spelling", "clause_span", "body_span", "return_destination", "carrier_type_id",
+            "effects", "ownership"])?;
+        if !owners.insert(id(&fact["owner_id"])?) { return Err("duplicate owner identity".into()); }
+        let kind = id(&fact["owner_kind"])?;
+        let destination = match kind {
+            "callable" | "lambda" => "CALLABLE_RETURN",
+            "match_arm" | "switch_arm" | "select_arm" => "ARM_RESULT",
+            _ => return Err("unsupported return-clause owner kind".into()),
+        };
+        if fact["return_destination"] != destination {
+            return Err("inconsistent return destination kind".into());
+        }
+        let body = span(&fact["body_span"], source)?;
+        let spelling = id(&fact["spelling"])?;
+        if spelling == "inferred" {
+            if !fact["clause_span"].is_null() || !fact["declared_type_id"].is_null() {
+                return Err("inferred result must have no declared clause".into());
+            }
+        } else {
+            if !["colon", "fat-arrow", "grouped-colon", "grouped-fat", "leading-angle",
+                "leading-group", "legacy-block", "postfix-ascription", "prefix-angle", "prefix-bullet"]
+                .contains(&spelling) {
+                return Err("unsupported result spelling".into());
+            }
+            id(&fact["declared_type_id"])?;
+            let clause = span(&fact["clause_span"], source)?;
+            if !clauses.insert(clause) || (if spelling == "postfix-ascription" {
+                clause.0 < body.1
+            } else { clause.1 > body.0 }) {
+                return Err("duplicate clause or wrong body-relative span".into());
+            }
+        }
+        // Unknown is explicit null; never guess a type from syntax.
+        if !fact["resolved_type_id"].is_null() { id(&fact["resolved_type_id"])?; }
+        if kind == "select_arm" {
+            // The producer declares the outer carrier separately from its
+            // payload; this inspector cannot establish the type relationship.
+            if !fact["carrier_type_id"].is_null() { id(&fact["carrier_type_id"])?; }
+        } else if !fact["carrier_type_id"].is_null() {
+            return Err("carrier metadata outside select arm".into());
+        }
+        // Until fact-ID joins against the accepted index exist, require gaps.
+        if fact["effects"] != "UNKNOWN" || fact["ownership"] != "UNKNOWN" {
+            return Err("unbound effect or ownership claims".into());
+        }
+    }
+    Ok(json!({
+        "schema":"atto-return-clause-inspection-pilot-v1",
+        "binding":"DECLARED_SOURCE_MATCH",
+        "fact_count":facts.len(),
+        "compliance":"NOT_VERIFIED",
+        "producer_authenticated":false,
+        "can_apply_edits":false,
+        "can_skip_tests":false,
+        "merge_eligible":false,
+        "scope":"declared identity and source-span shape only"
+    }))
+}
+
 /// Shared database-free tool dispatcher. No compiler refresh or source access.
 pub fn discovery_tool(name: &str, args: &Value) -> Option<crate::Result<Value>> {
     match name {
