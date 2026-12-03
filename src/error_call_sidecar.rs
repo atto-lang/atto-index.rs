@@ -219,7 +219,7 @@ impl CallInventory {
         // Limit generated contexts as well as returned paths, so highly
         // branching graphs cannot allocate an exponential pending frontier.
         let mut generated = 1usize;
-        const MAX_CONTEXTS: usize = 4096;
+        const MAX_CONTEXTS: usize = 256;
         while let Some(state) = queue.pop_front() {
             if result.paths.len() >= max_paths {
                 result.truncated = true;
@@ -389,6 +389,26 @@ C\t0\t0\t3\t0\t1\tDIRECT\nC\t0\t0\t5\t0\t1\tDIRECT\nC\t0\t0\t6\t0\t1\tTRAP\nZ\t3
         let limited = graph.candidate_handler_paths(&sites[8].key, graph.graph_sha256(), 8, 1).unwrap();
         assert!(limited.truncated && limited.unknown_remainder);
         assert_eq!(limited.paths.len(), 1);
+    }
+
+    #[test]
+    fn wide_caller_frontier_is_bounded_and_explicitly_truncated() {
+        let source = b"fixture\n";
+        let mut wire = format!("atto-error-sites-v1\tp.atto\t{:x}\tCOMPATIBILITY\tPARTIAL\n\
+F\t0\t0\t0\t61\nN\t-1\tROOT\n", Sha256::digest(source));
+        for _ in 0..300 { wire.push_str("N\t0\tCALL_GAP\n"); }
+        wire.push_str("E\nF\t0\t1\t0\t62\nN\t-1\tROOT\nN\t0\tTHROW\nE\nZ\t2\t303\n");
+        let mut calls = format!("atto-error-calls-v1\t{:x}\tPARTIAL\n", Sha256::digest(wire.as_bytes()));
+        for i in 1..=300 { calls.push_str(&format!("C\t0\t0\t{i}\t0\t1\tDIRECT\n")); }
+        calls.push_str("Z\t300\n");
+        let graph = CallInventory::decode(wire.as_bytes(), calls.as_bytes(), source, "p.atto", Profile::Compatibility).unwrap();
+        let sites = graph.lexical().sites();
+        let routes = graph.candidate_handler_paths(&sites[302].key, graph.graph_sha256(), 16, 128).unwrap();
+        assert_eq!(routes.paths.len(), 128);
+        assert!(routes.truncated && routes.unknown_remainder);
+        assert!(routes.paths.iter().all(|p| p.calls.len() == 1 && p.end == PathEnd::NoKnownCaller));
+        assert_eq!(routes.paths[0].calls[0].caller.node, 1);
+        assert_eq!(routes.paths[127].calls[0].caller.node, 128);
     }
 
 }
