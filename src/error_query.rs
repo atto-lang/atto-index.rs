@@ -7,10 +7,10 @@ const MAX_RESPONSE: usize = 256 * 1024;
 pub const TOOL: &str = "atto_index_error_flow";
 
 pub fn tool() -> Value {
-    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then use its generation and graph_sha256. Candidates are not actual execution, coverage or recovery proofs.",
+    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); witness requires call site and origin. Candidates are not actual execution, coverage or recovery proofs.",
       "inputSchema":{"type":"object","additionalProperties":false,
         "properties":{
-          "op":{"type":"string","enum":["snapshot","sites","origins","call_origins","callers","origin_calls","destinations","sources","handlers","witness"]},
+          "op":{"type":"string","enum":["snapshot","sites","origins","call_origins","selected_call","callers","origin_calls","destinations","sources","handlers","witness"]},
           "unit":{"type":"string","maxLength":512},"profile":{"type":"string","enum":["STRICT","COMPATIBILITY"]},
           "generation":{"type":"integer","minimum":0},"graph_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
           "site":site_schema(),"origin":site_schema(),
@@ -18,7 +18,12 @@ pub fn tool() -> Value {
           "limit":{"type":"integer","minimum":1,"maximum":100},
           "depth":{"type":"integer","minimum":1,"maximum":8},
           "paths":{"type":"integer","minimum":1,"maximum":4}},
-        "required":["op","unit","profile"]}})
+        "required":["op","unit","profile"],
+        "allOf":[
+          {"if":{"properties":{"op":{"enum":["sites","origins","call_origins","selected_call","callers","origin_calls","destinations","sources","handlers","witness"]}}},"then":{"required":["generation","graph_sha256"]}},
+          {"if":{"properties":{"op":{"enum":["origins","call_origins","selected_call","callers","origin_calls","destinations","sources","handlers","witness"]}}},"then":{"required":["site"]}},
+          {"if":{"properties":{"op":{"const":"witness"}}},"then":{"required":["origin"]}}
+        ]}})
 }
 fn site_schema() -> Value {
     json!({"type":"object","additionalProperties":false,
@@ -85,7 +90,7 @@ pub fn query(store:&Store,a:&Value)->Result<Value>{
     let extras:&[&str]=match op{
         "snapshot"=>&[],
         "sites"=>&["generation","graph_sha256","offset","limit"],
-        "origins"|"call_origins"|"callers"|"origin_calls"|"destinations"|"sources"=>
+        "origins"|"call_origins"|"selected_call"|"callers"|"origin_calls"|"destinations"|"sources"=>
             &["generation","graph_sha256","site","offset","limit"],
         "handlers"=>&["generation","graph_sha256","site","depth","paths"],
         "witness"=>&["generation","graph_sha256","site","origin"],
@@ -117,6 +122,7 @@ pub fn query(store:&Store,a:&Value)->Result<Value>{
             "key":key_json(&s.key),"kind":format!("{:?}",s.kind),"function_name":s.function_name,"arity":s.arity}))?,
         "origins"=>page(g.may_origins(&key(a,"site")?,h)?.origins,offset,limit,key_json)?,
         "call_origins"=>page(g.may_origins_at_call(&key(a,"site")?,h)?.origins,offset,limit,key_json)?,
+        "selected_call"=>page(g.selected_call(&key(a,"site")?,h)?.links,offset,limit,link_json)?,
         "callers"=>page(g.callers(&key(a,"site")?,h)?.links,offset,limit,link_json)?,
         "origin_calls"=>page(g.may_calls_for_origin(&key(a,"site")?,h)?.links,offset,limit,link_json)?,
         "destinations"=>page(g.lexical().lexical_destinations(&key(a,"site")?)?.candidates,offset,limit,key_json)?,
@@ -202,4 +208,37 @@ mod tests{
         assert!(int(&json!({"limit":0}),"limit",1,100,None).is_err());
         assert!(page(vec![1],2,1,|n|json!(n)).is_err());
     }
+
+    #[test]
+    fn fixture_queries_all_operations_and_stale_replacement(){
+        let mut s=setup();
+        let generation=s.generation().unwrap();
+        let sites=include_bytes!("../tests/fixtures/error-calls-sites-v1.tsv");
+        let calls=include_bytes!("../tests/fixtures/error-calls-v1.tsv");
+        let p=error_inventory_store::publish(&mut s,UNIT,Profile::Compatibility,generation,None,sites,calls).unwrap();
+        let base=json!({"op":"sites","unit":UNIT,"profile":"COMPATIBILITY",
+            "generation":generation,"graph_sha256":p.graph_sha256});
+        let all=query(&s,&base).unwrap()["data"]["items"].as_array().unwrap().clone();
+        assert_eq!(all.len(),9);
+        for (op,idx,count) in [("origins",0,2),("call_origins",2,1),("selected_call",2,1),
+            ("callers",6,1),("origin_calls",7,3),("destinations",4,0)]{
+            let mut a=base.clone();a["op"]=json!(op);a["site"]=all[idx]["key"].clone();
+            let r=query(&s,&a).unwrap();
+            assert_eq!(r["data"]["candidate_count"],count,"{op}");
+            assert_eq!(r["complete"],false);
+            assert_eq!(r["proof_available"],false);
+            assert_eq!(r["unknown_remainder"],true);
+        }
+        let mut a=base.clone();a["op"]=json!("handlers");a["site"]=all[7]["key"].clone();
+        assert_eq!(query(&s,&a).unwrap()["data"]["paths"][0]["end"],"NON_ORDINARY");
+        a["op"]=json!("witness");a["site"]=all[1]["key"].clone();a["origin"]=all[7]["key"].clone();
+        assert_eq!(query(&s,&a).unwrap()["data"]["links"].as_array().unwrap().len(),3);
+        a["op"]=json!("sources");a.as_object_mut().unwrap().remove("origin");
+        assert!(query(&s,&a).is_err()); // fixture has no catch
+        let changed=std::str::from_utf8(calls).unwrap().replace("C\t0\t0\t2\t0\t2\tTRAP\n","").replace("Z\t3","Z\t2");
+        error_inventory_store::publish(&mut s,UNIT,Profile::Compatibility,generation,Some(&p.graph_sha256),sites,changed.as_bytes()).unwrap();
+        assert!(query(&s,&base).is_err());
+        assert!(crate::mcp::tools().as_array().unwrap().iter().any(|t|t["name"]==TOOL));
+    }
+
 }
