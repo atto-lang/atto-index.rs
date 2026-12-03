@@ -264,6 +264,81 @@ pub fn discovery_tool(name: &str, args: &Value) -> Option<crate::Result<Value>> 
 mod tests {
     use super::*;
 
+    fn return_clause_request() -> Value {
+        let source = "|| -> 42 as <int> // é";
+        let identity = json!({
+            "unit":"src/main.atto", "source_sha256":digest(source.as_bytes()),
+            "compiler":"atto-rs", "compiler_git_sha":"a".repeat(40),
+            "config_sha256":"b".repeat(64), "snapshot_sha256":"c".repeat(64)
+        });
+        json!({
+            "expected":identity.clone(), "source":source,
+            "report":{"schema":"atto-return-clause-facts-pilot-v1","identity":identity,
+                "outcome":"accepted","facts":[{
+                    "owner_id":"lambda:1", "owner_kind":"lambda",
+                    "declared_type_id":"type:int", "resolved_type_id":"type:int",
+                    "spelling":"postfix-ascription", "clause_span":{"start":9,"end":17},
+                    "body_span":{"start":6,"end":8}, "return_destination":"CALLABLE_RETURN",
+                    "carrier_type_id":null, "effects":"UNKNOWN","ownership":"UNKNOWN"
+                }]}
+        })
+    }
+
+    #[test]
+    fn return_clause_inspector_does_not_grant_semantic_authority() {
+        let request = return_clause_request();
+        let output = inspect_return_clauses(&request).unwrap();
+        assert_eq!(output["fact_count"], 1);
+        assert_eq!(output["compliance"], "NOT_VERIFIED");
+        for key in ["producer_authenticated","can_apply_edits","can_skip_tests","merge_eligible"] {
+            assert_eq!(output[key], false);
+        }
+        assert_eq!(inspect_return_clauses_json(&request.to_string()).unwrap(), output);
+        let mut inferred = request.clone();
+        let f = &mut inferred["report"]["facts"][0];
+        f["spelling"] = json!("inferred");
+        f["clause_span"] = Value::Null;
+        f["declared_type_id"] = Value::Null;
+        f["resolved_type_id"] = Value::Null;
+        assert!(inspect_return_clauses(&inferred).is_ok());
+    }
+
+    #[test]
+    fn return_clause_inspector_denies_identity_span_and_authority_mutations() {
+        let original = return_clause_request();
+        for (key, value) in [
+            ("owner_kind", json!("do_match")),
+            ("return_destination", json!("ARM_RESULT")),
+            ("carrier_type_id", json!("Future<int>")),
+            ("effects", json!(["forged"])),
+            ("ownership", json!("PASS")),
+            ("spelling", json!("unapproved")),
+            ("clause_span", json!({"start":0,"end":2})),
+            ("clause_span", json!({"start":21,"end":22})),
+            ("body_span", json!({"start":8,"end":6})),
+            ("declared_type_id", Value::Null),
+        ] {
+            let mut changed = original.clone();
+            changed["report"]["facts"][0][key] = value;
+            assert!(inspect_return_clauses(&changed).is_err(), "{key}");
+        }
+        let mut duplicate = original.clone();
+        let fact = duplicate["report"]["facts"][0].clone();
+        duplicate["report"]["facts"].as_array_mut().unwrap().push(fact);
+        assert!(inspect_return_clauses(&duplicate).is_err());
+        let mut stale = original.clone();
+        stale["source"] = json!("changed");
+        assert!(inspect_return_clauses(&stale).is_err());
+        let mut wrong = original.clone();
+        wrong["report"]["identity"]["snapshot_sha256"] = json!("d".repeat(64));
+        assert!(inspect_return_clauses(&wrong).is_err());
+        let mut rejected = original.clone();
+        rejected["report"]["outcome"] = json!("rejected");
+        assert!(inspect_return_clauses(&rejected).is_err());
+        assert!(inspect_return_clauses_json(r#"{"expected":{},"expected":{}}"#).is_err());
+        assert!(inspect_return_clauses_json(&" ".repeat(512 * 1024 + 1)).is_err());
+    }
+
     fn entries() -> Vec<Value> {
         catalog().unwrap()["contract"]["agent"]
             .as_object()
