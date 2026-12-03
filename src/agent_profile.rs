@@ -318,7 +318,7 @@ mod tests {
         fact["owner_kind"] = json!("callable");
         fact["spelling"] = json!("named-arrow");
         fact["clause_span"] = json!({"start":15,"end":21});
-        fact["body_span"] = json!({"start":22,"end":35});
+        fact["body_span"] = json!({"start":22,"end":36});
         assert!(inspect_return_clauses(&request).is_ok());
         request["report"]["facts"][0]["owner_kind"] = json!("lambda");
         assert!(inspect_return_clauses(&request).is_err());
