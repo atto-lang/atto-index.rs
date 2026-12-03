@@ -24,6 +24,24 @@ See [AGENT_EVIDENCE_V1.md](AGENT_EVIDENCE_V1.md) for the read-only declared snap
 
 See [AGENT_DIAGNOSTICS_V1.md](AGENT_DIAGNOSTICS_V1.md) for the independent rejected-source inspection lane and Rust/Wasm pilot producer. No profile rule mapping or authenticated execution is claimed.
 
+### Return-clause semantic indexing (target, not emitted yet)
+
+Coordinate [atto-spec#458](https://github.com/atto-lang/atto-spec/pull/458), [Rust compiler #895](https://github.com/atto-lang/atto-source.rs/pull/895), [Java compiler #1691](https://github.com/atto-lang/atto-source.java/pull/1691) and [conformance #845](https://github.com/atto-lang/atto-platform-conformance/pull/845). Do not infer types or callable identities by scanning tokens. A future compiler-owned fact extension should bind each return clause to the accepted source unit and compiler/config identity and expose:
+
+| Field | Required invariant |
+| --- | --- |
+| owner_id, owner_kind | Stable resolved callable, lambda or value-dispatch-arm identity; never infer from a source spelling. |
+| declared_type_id | Resolved type identity or explicit absent/infer marker. Not a guessed display string. |
+| resolved_type_id | Concrete statically checked type; explicit unknown when unsupported. |
+| spelling | Inferred, colon, fat-arrow, grouped-colon, grouped-fat, leading-angle, leading-group, legacy-block, postfix-ascription. Unrecognized/experimental forms remain unknown. |
+| clause_span, body_span | Exact half-open UTF-8 byte spans into the digest-pinned source; boundary-aligned and within the correct file. An inferred annotation has no clause span. |
+| return_destination | Resolved lexical callable or ARM_RESULT owner; a select payload is not its Future carrier. |
+| effects, ownership | Existing checked fact IDs or explicit coverage gaps; annotation never manufactures capabilities. |
+
+These are proposed data fields, not additions to the accepted facts-v1 schema. Introduce a versioned extension with producer negotiation and reject unknown, duplicated or cross-unit fact IDs. Equal resolved types do not establish equivalent evaluation, capture, cleanup or effects. Preserve the original annotation token range for editor tooling; do not normalize away the source spelling. A rewrite requires source snapshot CAS, exact owner and span binding, a compiler recheck of before/after semantic facts, unchanged effects/ownership/return destination, and independently executed positive and negative evidence. Unsupported facts and proposals must not grant semantic edit authority or profile PASS. A dry-run must have no workspace writes; no new mutation API is authorized here.
+
+Acceptance witnesses: two alternate spellings with identical resolved scalar type but distinct source spans; an inferred result; nested grouped ascription distinct from a trailing whole-body clause; duplicate/malformed clauses with no accepted fact; mismatching annotation with no artifact; nested lambda versus outer arm return owner; Future payload versus carrier; Unicode byte-span boundary and stale-source rejection. Route the pilot through existing agent diagnostics/evidence APIs only after compatible compiler producers and independent receipts are available.
+
 ### Follow-up integration (not implemented here)
 
 - Strict TOML manifest admission and compiler/formatter capability negotiation; explicit unknown for unsupported rules/backends.
