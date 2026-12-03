@@ -265,6 +265,7 @@ pub fn discovery_tool(name: &str, args: &Value) -> Option<crate::Result<Value>> 
         "atto_index_agent_edit_observation" => Some(crate::agent_edit_plan::correlate_observation(args)),
         "atto_index_agent_edit_recheck" => Some(crate::agent_edit_plan::recheck(args)),
         "atto_index_agent_edit_preview" => Some(crate::agent_edit_plan::preview(args)),
+        "atto_index_agent_return_clauses" => Some(inspect_return_clauses(args)),
         "atto_index_agent_diagnostics" => Some(crate::agent_diagnostics::inspect(args)),
         "atto_index_agent_profile" => Some(if args.as_object().map(|o| o.len()) == Some(0) {
             catalog()
