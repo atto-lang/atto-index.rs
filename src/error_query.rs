@@ -1,0 +1,205 @@
+//! Read-only bounded JSON facade shared by CLI and MCP; all results are partial.
+use crate::{Result, store::Store, error_inventory_store, error_site_sidecar::{Profile, SiteKey},
+    error_call_sidecar::{Boundary, CallLink, HandlerCandidate, PathEnd}};
+use serde_json::{json, Value};
+
+const MAX_RESPONSE: usize = 256 * 1024;
+pub const TOOL: &str = "atto_index_error_flow";
+
+pub fn tool() -> Value {
+    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then use its generation and graph_sha256. Candidates are not actual execution, coverage or recovery proofs.",
+      "inputSchema":{"type":"object","additionalProperties":false,
+        "properties":{
+          "op":{"type":"string","enum":["snapshot","sites","origins","call_origins","callers","origin_calls","destinations","sources","handlers","witness"]},
+          "unit":{"type":"string","maxLength":512},"profile":{"type":"string","enum":["STRICT","COMPATIBILITY"]},
+          "generation":{"type":"integer","minimum":0},"graph_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "site":site_schema(),"origin":site_schema(),
+          "offset":{"type":"integer","minimum":0,"maximum":4096},
+          "limit":{"type":"integer","minimum":1,"maximum":100},
+          "depth":{"type":"integer","minimum":1,"maximum":8},
+          "paths":{"type":"integer","minimum":1,"maximum":4}},
+        "required":["op","unit","profile"]}})
+}
+fn site_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,
+        "required":["snapshot","module","declaration","node"],
+        "properties":{"snapshot":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "module":{"type":"integer","minimum":0,"maximum":4095},
+        "declaration":{"type":"integer","minimum":0,"maximum":4095},
+        "node":{"type":"integer","minimum":0,"maximum":4095}}})
+}
+pub fn profile(s: &str) -> Result<Profile> {
+    match s { "STRICT"=>Ok(Profile::Strict),"COMPATIBILITY"=>Ok(Profile::Compatibility),
+        _=>Err("invalid error inventory profile".into()) }
+}
+pub fn digest(s:&str)->Result<&str>{
+    if s.len()!=64 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err("invalid snapshot digest".into());
+    }
+    Ok(s)
+}
+fn text<'a>(a:&'a Value,k:&str)->Result<&'a str>{
+    a.get(k).and_then(Value::as_str).ok_or_else(|| format!("missing or invalid {k}"))
+}
+fn int(a:&Value,k:&str,min:u64,max:u64,default:Option<u64>)->Result<u64>{
+    match a.get(k) {
+        Some(v)=>v.as_u64().filter(|n| (min..=max).contains(n)),
+        None=>default,
+    }.ok_or_else(||format!("missing or invalid {k}"))
+}
+fn key(a:&Value,k:&str)->Result<SiteKey>{
+    let v=a.get(k).ok_or_else(||format!("missing {k}"))?;
+    let o=v.as_object().ok_or("site key must be object")?;
+    if o.len()!=4 || o.keys().any(|k| !["snapshot","module","declaration","node"].contains(&k.as_str())){
+        return Err("invalid site key fields".into());
+    }
+    Ok(SiteKey{snapshot:digest(text(v,"snapshot")?)?.to_owned(),
+        module:int(v,"module",0,4095,None)? as usize,
+        declaration:int(v,"declaration",0,4095,None)? as usize,
+        node:int(v,"node",0,4095,None)? as usize})
+}
+fn key_json(k:&SiteKey)->Value{
+    json!({"snapshot":k.snapshot,"module":k.module,"declaration":k.declaration,"node":k.node})
+}
+fn link_json(l:&CallLink)->Value{
+    json!({"caller":key_json(&l.caller),"target":key_json(&l.target),
+        "boundary":match l.boundary{Boundary::Direct=>"DIRECT",Boundary::Trap=>"TRAP"}})
+}
+fn end_label(e:PathEnd)->&'static str{
+    match e{PathEnd::NoKnownCaller=>"NO_KNOWN_CALLER",PathEnd::TrapBoundary=>"TRAP_CANDIDATE",
+        PathEnd::RecursiveContext=>"RECURSIVE_CONTEXT",PathEnd::DepthLimit=>"DEPTH_LIMIT",PathEnd::NonOrdinary=>"NON_ORDINARY"}
+}
+fn page<T>(items:Vec<T>,offset:usize,limit:usize,encode:impl Fn(&T)->Value)->Result<Value>{
+    let total=items.len();
+    if offset>total{return Err("offset outside candidate list".into());}
+    let values:Vec<Value>=items.iter().skip(offset).take(limit).map(encode).collect();
+    let next=offset+values.len();
+    Ok(json!({"items":values,"candidate_count":total,
+        "next_offset":if next<total{Some(next)}else{None}}))
+}
+/// This function owns its own database read transaction via current().
+/// Callers must not wrap it in Store::read_snapshot a second time.
+pub fn query(store:&Store,a:&Value)->Result<Value>{
+    let obj=a.as_object().ok_or("error flow arguments must be object")?;
+    let op=text(a,"op")?;
+    let extras:&[&str]=match op{
+        "snapshot"=>&[],
+        "sites"=>&["generation","graph_sha256","offset","limit"],
+        "origins"|"call_origins"|"callers"|"origin_calls"|"destinations"|"sources"=>
+            &["generation","graph_sha256","site","offset","limit"],
+        "handlers"=>&["generation","graph_sha256","site","depth","paths"],
+        "witness"=>&["generation","graph_sha256","site","origin"],
+        _=>return Err("unknown error flow operation".into()),
+    };
+    if obj.keys().any(|k| !["op","unit","profile"].contains(&k.as_str()) && !extras.contains(&k.as_str())){
+        return Err("unexpected error flow argument".into());
+    }
+    let unit=text(a,"unit")?;
+    if unit.len()>512 {return Err("unit path budget".into());}
+    crate::facts::validate_unit_path(unit)?;
+    let p=profile(text(a,"profile")?)?;
+    let generation=if op=="snapshot"{store.generation()?}
+        else{int(a,"generation",0,i64::MAX as u64,None)? as i64};
+    let expected=if op=="snapshot"{None}else{Some(digest(text(a,"graph_sha256")?)?)};
+    let Some(stored)=error_inventory_store::current(store,unit,p,generation)? else{
+        if op!="snapshot"{return Err("error inventory absent; publish and discover snapshot".into());}
+        return Ok(json!({"status":"MISSING","unit":unit,"generation":generation,
+            "profile":text(a,"profile")?,"complete":false,"proof_available":false,"unknown_remainder":true}));
+    };
+    let g=&stored.graph;
+    let h=g.graph_sha256();
+    if expected.is_some_and(|e|e!=h){return Err("stale error graph; discover snapshot again".into());}
+    let offset=int(a,"offset",0,4096,Some(0))? as usize;
+    let limit=int(a,"limit",1,100,Some(30))? as usize;
+    let data=match op{
+        "snapshot"=>json!({"site_count":g.lexical().sites().len()}),
+        "sites"=>page(g.lexical().sites(),offset,limit,|s|json!({
+            "key":key_json(&s.key),"kind":format!("{:?}",s.kind),"function_name":s.function_name,"arity":s.arity}))?,
+        "origins"=>page(g.may_origins(&key(a,"site")?,h)?.origins,offset,limit,key_json)?,
+        "call_origins"=>page(g.may_origins_at_call(&key(a,"site")?,h)?.origins,offset,limit,key_json)?,
+        "callers"=>page(g.callers(&key(a,"site")?,h)?.links,offset,limit,link_json)?,
+        "origin_calls"=>page(g.may_calls_for_origin(&key(a,"site")?,h)?.links,offset,limit,link_json)?,
+        "destinations"=>page(g.lexical().lexical_destinations(&key(a,"site")?)?.candidates,offset,limit,key_json)?,
+        "sources"=>page(g.lexical().lexical_sources(&key(a,"site")?)?.candidates,offset,limit,key_json)?,
+        "handlers"=>{
+            let r=g.candidate_handler_paths(&key(a,"site")?,h,
+                int(a,"depth",1,8,Some(4))? as usize,int(a,"paths",1,4,Some(2))? as usize)?;
+            let paths:Vec<_>=r.paths.iter().map(|p|json!({
+                "calls":p.calls.iter().map(link_json).collect::<Vec<_>>(),
+                "handlers":p.handlers.iter().map(|h|match h{
+                    HandlerCandidate::Catch(k)=>json!({"kind":"CATCH","site":key_json(k),"nominal_match":"UNKNOWN"}),
+                    HandlerCandidate::Trap(k)=>json!({"kind":"TRAP","site":key_json(k),"nominal_match":"NOT_APPLICABLE"})
+                }).collect::<Vec<_>>(),"end":end_label(p.end)
+            })).collect();
+            json!({"paths":paths,"truncated":r.truncated,"conditional_on_prior_catches_declining":true})
+        }
+        "witness"=>{
+            let w=g.witness_at_call(&key(a,"site")?,&key(a,"origin")?,h)?;
+            json!({"origin":key_json(&w.origin),"links":w.links.as_ref().map(|l|l.iter().map(link_json).collect::<Vec<_>>()),
+                "witness_budget_exceeded":w.witness_budget_exceeded})
+        }
+        _=>return Err("unknown error flow operation".into()),
+    };
+    let result=json!({"status":"PARTIAL","unit":unit,"profile":text(a,"profile")?,
+        "generation":generation,"graph_sha256":h,"site_snapshot":g.lexical().snapshot(),
+        "complete":false,"proof_available":false,"unknown_remainder":true,"data":data});
+    if result.to_string().len()>MAX_RESPONSE{return Err("error flow response exceeds budget; reduce limit/depth/paths".into());}
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::{facts::Unit,ingest::replace_unit};
+    const UNIT:&str="src/calls.atto";
+    const SOURCE:&str="fixture\n";
+    fn setup()->Store{
+        let mut s=Store::open_memory().unwrap();
+        let unit=Unit{path:UNIT.into(),sha256:crate::update::hex_sha256(SOURCE.as_bytes()),
+            compiler:"test".into(),compiler_version:"1".into(),compiler_git_sha:None,outcome:"accepted".into(),
+            diagnostic:None,lines:1,records:vec![]};
+        replace_unit(&mut s,&unit,Some(SOURCE),8,0).unwrap();
+        s
+    }
+    #[test]
+    fn discovery_pagination_and_graph_pins(){
+        let mut s=setup();
+        let mut a=json!({"op":"snapshot","unit":UNIT,"profile":"COMPATIBILITY"});
+        assert_eq!(query(&s,&a).unwrap()["status"],"MISSING");
+        let generation=s.generation().unwrap();
+        let p=error_inventory_store::publish(&mut s,UNIT,Profile::Compatibility,generation,None,
+            include_bytes!("../tests/fixtures/error-calls-sites-v1.tsv"),
+            include_bytes!("../tests/fixtures/error-calls-v1.tsv")).unwrap();
+        let snap=query(&s,&a).unwrap();
+        assert_eq!(snap["graph_sha256"],p.graph_sha256);
+        assert_eq!(snap["proof_available"],false);
+        a["op"]=json!("sites");a["generation"]=json!(generation);
+        a["graph_sha256"]=json!(p.graph_sha256);a["limit"]=json!(2);
+        let r=query(&s,&a).unwrap();
+        assert_eq!(r["data"]["items"].as_array().unwrap().len(),2);
+        assert_eq!(r["data"]["next_offset"],2);
+        let root=r["data"]["items"][0]["key"].clone();
+        a["op"]=json!("origins");a["site"]=root;
+        let r=crate::mcp::call_tool(&s,None,TOOL,&a).unwrap();
+        assert_eq!(r["data"]["candidate_count"],2);
+        assert_eq!(r["unknown_remainder"],true);
+        a["graph_sha256"]=json!("0".repeat(64));
+        assert!(query(&s,&a).is_err());
+    }
+    #[test]
+    fn reject_untyped_and_unexpected_requests(){
+        let s=setup();
+        for a in [json!({"op":"snapshot","unit":UNIT,"profile":"COMPATIBILITY","sql":"SELECT 1"}),
+            json!({"op":"snapshot","unit":UNIT,"profile":"STRICT","generation":0}),
+            json!({"op":"publish","unit":UNIT,"profile":"STRICT"}),
+            json!({"op":"snapshot","unit":"../a","profile":"STRICT"}),
+            json!({"op":"sites","unit":UNIT,"profile":"STRICT","generation":1}),
+            json!({"op":"sites","unit":UNIT,"profile":"STRICT","generation":-1,"graph_sha256":"0".repeat(64)})]{
+            assert!(query(&s,&a).is_err(),"{a}");
+        }
+        assert!(key(&json!({"site":{"snapshot":"0".repeat(64),"module":0,"declaration":0,"node":4096}}),"site").is_err());
+        assert!(int(&json!({"limit":1.5}),"limit",1,100,None).is_err());
+        assert!(int(&json!({"limit":0}),"limit",1,100,None).is_err());
+        assert!(page(vec![1],2,1,|n|json!(n)).is_err());
+    }
+}
