@@ -127,6 +127,25 @@ The conservative first invalidation policy invalidates all attachments whenever 
 
 Local verification: actual SQL schema blob 67c56c01c0aaabdb324433fc4aedf813ff24e858 matched the fetched Git blob. 40 independent Python/SQLite controls passed (actual DDL, idempotent replacement, stale writer/generation/config/fact receipt, malformed attachment, graph digest, WAL reader isolation, rollback, cascade, BLOB and size constraints). This executes SQLite with a SQL reference harness, NOT Rust implementation/decoder. Four Rust integration tests authored for publication/readback, invalidation, corrupt receipts/wires, and read-only WAL snapshot/CAS; NOT_EXECUTED locally (Rust toolchain unavailable). No compiled guest or backend parity claim.
 
+## Typed local CLI and MCP facade
+
+The persisted inventory is now accessible through read-only MCP tool `atto_index_error_flow` and an operator-local CLI. This is a partial pilot, not verified source execution or a proof interface. The same Rust JSON facade validates both paths. Its eleven operation-specific closed input schemas are generated from the same allowed-field table used by the dispatcher; wrong operations, irrelevant fields, invalid or stale keys and missing pins reject. The MCP tool owns its read transaction; do not nest a second snapshot around it. Ordinary MCP server auto-refresh settings still apply.
+
+Operator-only commands (existing DB, bounded local files, no Git/compiler invocation by this lane):
+```sh
+atto-index error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv
+atto-index error-flow query DB REQUEST.json
+```
+Publication requires the exact committed facts generation and prior graph digest, or lowercase literal none if no current attachment. Use the existing index status to determine fact generation. Accepted stored source and fact receipt required. Publication is not exposed as MCP, AQL or web tool. CLI input request <=64 KiB, lexical wire <=3 MiB, call wire <=512 KiB, regular input files only. The local operator chooses DB and paths.
+
+Query discovery request, equally applicable as MCP tool arguments:
+```json
+{"op":"snapshot","unit":"src/main.atto","profile":"STRICT"}
+```
+snapshot returns current committed generation and graph/site digests, or MISSING with unknown remainder; a stale/corrupt attachment is an error. Every subsequent query requires generation and graph_sha256 from discovery. `sites` enumerates opaque site keys; other operations require site (snapshot/module/declaration/node copied exactly), except sites itself. `origins` and `callers` require declaration roots, `call_origins` and `selected_call` require a call candidate, `origin_calls` and `handlers` require explicit failure origins, `destinations` returns lexical candidates and `sources` requires a catch, `witness` also requires an explicit origin key. List operations return candidate_count, items, next_offset; offset 0..4096, limit 1..100 (default 30), bound to the graph digest. Handler query depth 1..8 (default 4), paths 1..4 (default 2), with explicit truncation and unknown nominal match. Witness length cap remains 64. Responses capped at 256 KiB; larger answers error rather than silently omitting data. Every successful result explicitly reports complete=false, proof_available=false, unknown_remainder=true. No stale, empty, or paginated result is proof of coverage. Inventory currency is relative to committed facts, not an uninspected workspace filesystem.
+
+Evidence: exact Rust query blob 2803b6b5a6bcf54be782de331d1041b8dadc7e3f statically inspected; independent JS audit extracted the registered operation/field table and dispatch arms, matched all eleven and enumerated all 2,816 optional-field combinations (38 admitted, 2,778 rejected), checked MCP routing before outer snapshot and local CLI routing before PR lane. This is static contract verification, NOT Rust execution. Actual existing SQL reference harness rerun: 40 controls passed. Five Rust unit/integration test functions in the query module plus one actual CLI subprocess test authored, NOT_EXECUTED locally. No live compiled CLI/MCP, AQL integration, automatic sidecar refresh, source-to-CFG proof or backend execution claimed.
+
 ## Storage and evidence
 Normalize origins/handlers/edges/obligations and region membership by qualified key. Index origin and target separately; unit replacement and graph/dependency invalidation transactional; linked package reanalysis fixed point. Use existing read-snapshot/manifest infrastructure plus actual fact-stream digest and dependency/config digest; proof receipt also binds checker/version, target, typed CFG and error graph digests, proposition, assumptions and certificate. Independently check certificate before PROVEN, never trust producer label. Static, observed runtime, and proof stores distinct; compare manifests before cross-store joins. No raw private source export, no guest runtime linkage. Runtime fault-localization #40 is complementary evidence, not proof. Build on #59/#64 typed CFG rather than duplicating verifier.
 
