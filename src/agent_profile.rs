@@ -192,9 +192,12 @@ pub fn inspect_return_clauses(request: &Value) -> crate::Result<Value> {
             }
         } else {
             if !["colon", "fat-arrow", "grouped-colon", "grouped-fat", "leading-angle",
-                "leading-group", "legacy-block", "postfix-ascription", "prefix-angle", "prefix-bullet"]
+                "leading-group", "legacy-block", "postfix-ascription", "prefix-angle", "prefix-bullet", "named-arrow"]
                 .contains(&spelling) {
                 return Err("unsupported result spelling".into());
+            }
+            if spelling == "named-arrow" && kind != "callable" {
+                return Err("named-arrow spelling requires callable owner".into());
             }
             id(&fact["declared_type_id"])?;
             let clause = span(&fact["clause_span"], source)?;
@@ -301,6 +304,24 @@ mod tests {
         f["declared_type_id"] = Value::Null;
         f["resolved_type_id"] = Value::Null;
         assert!(inspect_return_clauses(&inferred).is_ok());
+    }
+
+    #[test]
+    fn named_arrow_pilot_preserves_distinct_callable_spelling() {
+        let mut request = return_clause_request();
+        let source = "pub fnc main() -> int { return 42; }";
+        request["source"] = json!(source);
+        request["expected"]["source_sha256"] = json!(digest(source.as_bytes()));
+        request["report"]["identity"] = request["expected"].clone();
+        let fact = &mut request["report"]["facts"][0];
+        fact["owner_id"] = json!("unit:6d61696e2e6174746f/fn/6d61696e");
+        fact["owner_kind"] = json!("callable");
+        fact["spelling"] = json!("named-arrow");
+        fact["clause_span"] = json!({"start":15,"end":21});
+        fact["body_span"] = json!({"start":22,"end":35});
+        assert!(inspect_return_clauses(&request).is_ok());
+        request["report"]["facts"][0]["owner_kind"] = json!("lambda");
+        assert!(inspect_return_clauses(&request).is_err());
     }
 
     #[test]
