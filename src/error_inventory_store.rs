@@ -51,7 +51,8 @@ fn bind(db: &Connection, unit: &str, expected: i64) -> Result<(FactBinding, Stri
     ).optional().map_err(err)?;
     let (unit_id, unit_generation, fact_sha256, source_hash, source) =
         row.ok_or("accepted stored source and fact receipt required")?;
-    if unit_generation < 0 || unit_generation > expected
+    if fact_sha256.len() != 64 || !fact_sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || unit_generation < 0 || unit_generation > expected
         || crate::update::hex_sha256(source.as_bytes()) != source_hash {
         return Err("invalid stored source or unit generation".into());
     }
@@ -87,7 +88,7 @@ pub fn publish(store: &mut Store, unit: &str, profile: Profile, expected_generat
     }
     if let Some(old) = current {
         if old.graph_sha256 == graph_sha256 {
-            if old.profile != label(profile) || old.sites != sites || old.calls != calls {
+            if old.profile != label(profile) || old.sites.as_slice() != sites || old.calls.as_slice() != calls {
                 return Err("divergent bytes under the same graph identity".into());
             }
             tx.commit().map_err(err)?;
@@ -212,4 +213,41 @@ mod tests {
         let count:i64=s.conn.query_row("SELECT count(*) FROM error_inventory_v1",[],|r|r.get(0)).unwrap();
         assert_eq!(count,0);
     }
+
+    #[test]
+    fn readonly_wal_snapshot_and_writer_cas() {
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let dir = Temp(std::env::temp_dir().join(format!("atto-error-inventory-{}-{}",
+            std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
+        std::fs::create_dir(&dir.0).unwrap();
+        let path = dir.0.join("index.sqlite");
+        let mut writer = Store::open(&path).unwrap();
+        replace_unit(&mut writer,&facts(UNIT,SOURCE),Some(SOURCE),8,0).unwrap();
+        let generation=writer.generation().unwrap();
+        let prior=attach(&mut writer,generation);
+        // Reingestion of identical facts/source does not invalidate attachment.
+        replace_unit(&mut writer,&facts(UNIT,SOURCE),Some(SOURCE),8,0).unwrap();
+        assert_eq!(writer.generation().unwrap(),generation);
+        let reader=Store::open_readonly(&path).unwrap();
+        let tx=reader.conn.unchecked_transaction().unwrap();
+        let (binding,_) = bind(&tx,UNIT,generation).unwrap();
+        assert_eq!(saved(&tx,binding.unit_id).unwrap().unwrap().graph_sha256,prior.graph_sha256);
+        let changed=std::str::from_utf8(CALLS).unwrap()
+            .replace("C\t0\t0\t2\t0\t2\tTRAP\n","").replace("Z\t3","Z\t2");
+        let next=publish(&mut writer,UNIT,PROFILE,generation,Some(&prior.graph_sha256),
+                         SITES,changed.as_bytes()).unwrap();
+        assert_ne!(prior.graph_sha256,next.graph_sha256);
+        assert_eq!(saved(&tx,binding.unit_id).unwrap().unwrap().graph_sha256,prior.graph_sha256);
+        tx.commit().unwrap();
+        assert_eq!(current(&reader,UNIT,PROFILE,generation).unwrap().unwrap().graph.graph_sha256(),
+                   next.graph_sha256);
+        assert!(publish(&mut writer,UNIT,PROFILE,generation,Some(&prior.graph_sha256),SITES,CALLS).is_err());
+        assert_eq!(current(&reader,UNIT,PROFILE,generation).unwrap().unwrap().graph.graph_sha256(),
+                   next.graph_sha256);
+    }
+
 }
