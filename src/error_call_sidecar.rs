@@ -28,6 +28,25 @@ pub struct PartialCalls {
     pub links: Vec<CallLink>,
     pub unknown_remainder: bool,
 }
+/// Candidate only: lexical catch matching and dynamic activation are unverified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandlerCandidate { Catch(SiteKey), Trap(SiteKey) }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathEnd { NoKnownCaller, TrapBoundary, RecursiveContext, DepthLimit, NonOrdinary }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidatePath {
+    /// Inner-to-outer selected call occurrences, not runtime invocation IDs.
+    pub calls: Vec<CallLink>,
+    pub handlers: Vec<HandlerCandidate>,
+    pub end: PathEnd,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartialHandlerPaths {
+    pub graph_sha256: String,
+    pub paths: Vec<CandidatePath>,
+    pub truncated: bool,
+    pub unknown_remainder: bool,
+}
 #[derive(Clone, Debug)]
 pub struct CallInventory {
     inventory: Inventory,
@@ -166,6 +185,82 @@ impl CallInventory {
                 origins: Vec::new(), unknown_remainder: true }),
         }
     }
+    /// Conditional ordinary-throw continuation through selected local callers.
+    /// Every path assumes all earlier catches decline; a trap is a candidate
+    /// boundary, not a proved active handler or a discharged Err. No runtime
+    /// reachability, context authentication, cleanup, or recovery is inferred.
+    pub fn candidate_handler_paths(&self, origin: &SiteKey, expected_graph: &str,
+                                  max_depth: usize, max_paths: usize) -> Result<PartialHandlerPaths, String> {
+        if expected_graph != self.graph_sha256 || origin.snapshot != self.inventory.snapshot()
+            || !(1..=16).contains(&max_depth) || !(1..=128).contains(&max_paths) {
+            return Err("stale graph/site or invalid path budget".into());
+        }
+        let decl = (origin.module, origin.declaration);
+        let site = self.sites.get(&decl).and_then(|v| v.get(origin.node)).ok_or("unknown origin")?;
+        let mut result = PartialHandlerPaths { graph_sha256: self.graph_sha256.clone(),
+            paths: Vec::new(), truncated: false, unknown_remainder: true };
+        if matches!(site.kind, Kind::Raise | Kind::Panic) {
+            result.paths.push(CandidatePath { calls: Vec::new(), handlers: Vec::new(), end: PathEnd::NonOrdinary });
+            return Ok(result);
+        }
+        if site.kind != Kind::Throw { return Err("not an explicit exceptional origin".into()); }
+
+        struct Pending {
+            decl: Decl,
+            seen: Vec<Decl>,
+            calls: Vec<CallLink>,
+            handlers: Vec<HandlerCandidate>,
+            terminal: Option<PathEnd>,
+        }
+        let initial = self.inventory.lexical_destinations(origin)?.candidates.into_iter()
+            .map(HandlerCandidate::Catch).collect();
+        let mut queue = VecDeque::from([Pending { decl, seen: vec![decl], calls: Vec::new(),
+            handlers: initial, terminal: None }]);
+        // Limit generated contexts as well as returned paths, so highly
+        // branching graphs cannot allocate an exponential pending frontier.
+        let mut generated = 1usize;
+        const MAX_CONTEXTS: usize = 4096;
+        while let Some(state) = queue.pop_front() {
+            if result.paths.len() >= max_paths {
+                result.truncated = true;
+                break;
+            }
+            let incoming = self.incoming.get(&state.decl).map(Vec::as_slice).unwrap_or(&[]);
+            let end = state.terminal.or_else(|| {
+                if incoming.is_empty() { Some(PathEnd::NoKnownCaller) }
+                else if state.calls.len() >= max_depth { Some(PathEnd::DepthLimit) }
+                else { None }
+            });
+            if let Some(end) = end {
+                if end == PathEnd::DepthLimit { result.truncated = true; }
+                result.paths.push(CandidatePath { calls: state.calls, handlers: state.handlers, end });
+                continue;
+            }
+            for link in incoming {
+                if generated >= MAX_CONTEXTS {
+                    result.truncated = true;
+                    break;
+                }
+                generated += 1;
+                let caller = (link.caller.module, link.caller.declaration);
+                let mut calls = state.calls.clone();
+                calls.push(link.clone());
+                let mut handlers = state.handlers.clone();
+                let mut seen = state.seen.clone();
+                let terminal = if link.boundary == Boundary::Trap {
+                    handlers.push(HandlerCandidate::Trap(link.caller.clone()));
+                    Some(PathEnd::TrapBoundary)
+                } else {
+                    handlers.extend(self.inventory.call_catch_candidates(&link.caller)?
+                        .into_iter().map(HandlerCandidate::Catch));
+                    if seen.contains(&caller) { Some(PathEnd::RecursiveContext) }
+                    else { seen.push(caller); None }
+                };
+                queue.push_back(Pending { decl: caller, seen, calls, handlers, terminal });
+            }
+        }
+        Ok(result)
+    }
     /// Reverse selected-declaration links only, not all dynamic callers.
     pub fn callers(&self, target: &SiteKey, expected_graph: &str) -> Result<PartialCalls, String> {
         let target = self.root(target, expected_graph)?;
@@ -249,6 +344,51 @@ mod tests {
         let mut foreign = sites[2].key.clone();
         foreign.snapshot = "foreign".to_owned();
         assert!(graph.selected_call(&foreign, hash).is_err());
+    }
+
+    #[test]
+    fn bounded_caller_paths_preserve_trap_and_recursive_context() {
+        let graph = decode(CALLS).unwrap();
+        let sites = graph.lexical().sites();
+        let hash = graph.graph_sha256();
+        let routes = graph.candidate_handler_paths(&sites[4].key, hash, 8, 16).unwrap();
+        assert!(routes.unknown_remainder && !routes.truncated);
+        assert_eq!(routes.paths.len(), 1);
+        assert_eq!(routes.paths[0].end, PathEnd::RecursiveContext);
+        assert_eq!(routes.paths[0].calls.iter().map(|c| c.caller.clone()).collect::<Vec<_>>(),
+                   vec![sites[1].key.clone(), sites[5].key.clone()]);
+        assert!(routes.paths[0].handlers.is_empty());
+        let short = graph.candidate_handler_paths(&sites[4].key, hash, 1, 16).unwrap();
+        assert!(short.truncated);
+        assert_eq!(short.paths[0].end, PathEnd::DepthLimit);
+        let panic = graph.candidate_handler_paths(&sites[7].key, hash, 8, 16).unwrap();
+        assert_eq!(panic.paths[0].end, PathEnd::NonOrdinary);
+        assert!(panic.paths[0].handlers.is_empty());
+        assert!(graph.candidate_handler_paths(&sites[8].key, hash, 8, 16).is_err());
+        assert!(graph.candidate_handler_paths(&sites[4].key, "stale", 8, 16).is_err());
+        assert!(graph.candidate_handler_paths(&sites[4].key, hash, 0, 16).is_err());
+        assert!(graph.candidate_handler_paths(&sites[4].key, hash, 8, 129).is_err());
+    }
+
+    #[test]
+    fn distinct_caller_sites_do_not_merge_catch_and_trap_candidates() {
+        let source = b"fixture\n";
+        let wire = format!("atto-error-sites-v1\tp.atto\t{:x}\tCOMPATIBILITY\tPARTIAL\n\
+F\t0\t0\t0\t61\nN\t-1\tROOT\nN\t0\tTRY\nN\t1\tPROTECTED\nN\t2\tCALL_GAP\nN\t1\tCATCH\nN\t4\tCALL_GAP\nN\t2\tTRAP_GAP\nE\n\
+F\t0\t1\t0\t62\nN\t-1\tROOT\nN\t0\tTHROW\nE\nZ\t2\t9\n", Sha256::digest(source));
+        let calls = format!("atto-error-calls-v1\t{:x}\tPARTIAL\n\
+C\t0\t0\t3\t0\t1\tDIRECT\nC\t0\t0\t5\t0\t1\tDIRECT\nC\t0\t0\t6\t0\t1\tTRAP\nZ\t3\n", Sha256::digest(wire.as_bytes()));
+        let graph = CallInventory::decode(wire.as_bytes(), calls.as_bytes(), source, "p.atto", Profile::Compatibility).unwrap();
+        let sites = graph.lexical().sites();
+        let routes = graph.candidate_handler_paths(&sites[8].key, graph.graph_sha256(), 8, 16).unwrap();
+        assert_eq!(routes.paths.len(), 3);
+        assert_eq!(routes.paths[0].handlers, vec![HandlerCandidate::Catch(sites[4].key.clone())]);
+        assert!(routes.paths[1].handlers.is_empty()); // call in catch cannot select itself
+        assert_eq!(routes.paths[2].handlers, vec![HandlerCandidate::Trap(sites[6].key.clone())]);
+        assert_eq!(routes.paths[2].end, PathEnd::TrapBoundary);
+        let limited = graph.candidate_handler_paths(&sites[8].key, graph.graph_sha256(), 8, 1).unwrap();
+        assert!(limited.truncated && limited.unknown_remainder);
+        assert_eq!(limited.paths.len(), 1);
     }
 
 }
