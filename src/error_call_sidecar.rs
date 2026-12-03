@@ -31,6 +31,19 @@ pub struct PartialCalls {
 /// Candidate only: lexical catch matching and dynamic activation are unverified.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HandlerCandidate { Catch(SiteKey), Trap(SiteKey) }
+/// No typed catch/payload metadata exists in this lexical wire version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NominalMatchEvidence { Unknown, NotApplicable }
+impl HandlerCandidate {
+    /// A lexical catch is not a verified nominal match. A trap has no
+    /// nominal selector in this pilot; NotApplicable is not eligibility.
+    pub fn nominal_match(&self) -> NominalMatchEvidence {
+        match self {
+            Self::Catch(_) => NominalMatchEvidence::Unknown,
+            Self::Trap(_) => NominalMatchEvidence::NotApplicable,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathEnd { NoKnownCaller, TrapBoundary, RecursiveContext, DepthLimit, NonOrdinary }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -471,6 +484,8 @@ C\t0\t0\t3\t0\t1\tDIRECT\nC\t0\t0\t5\t0\t1\tDIRECT\nC\t0\t0\t6\t0\t1\tTRAP\nZ\t3
         assert!(routes.paths[1].handlers.is_empty()); // call in catch cannot select itself
         assert_eq!(routes.paths[2].handlers, vec![HandlerCandidate::Trap(sites[6].key.clone())]);
         assert_eq!(routes.paths[2].end, PathEnd::TrapBoundary);
+        assert_eq!(routes.paths[0].handlers[0].nominal_match(), NominalMatchEvidence::Unknown);
+        assert_eq!(routes.paths[2].handlers[0].nominal_match(), NominalMatchEvidence::NotApplicable);
         let limited = graph.candidate_handler_paths(&sites[8].key, graph.graph_sha256(), 8, 1).unwrap();
         assert!(limited.truncated && limited.unknown_remainder);
         assert_eq!(limited.paths.len(), 1);
