@@ -175,3 +175,75 @@ pub fn recheck_json(input: &str) -> Result<Value> {
     if input.len() > MAX_REQUEST { return Err("recheck request exceeds 512 KiB".into()); }
     recheck(&crate::strict_json::parse(input).map_err(err)?)
 }
+
+
+/// Correlate a separately obtained local execution observation. A JSON document
+/// does not prove that its claimed observer actually ran. Never upgrade authority.
+pub fn correlate_observation(request: &Value) -> Result<Value> {
+    fields(request, &["recheck_request", "expected", "observation"])?;
+    if serde_json::to_vec(request).map_err(err)?.len() > MAX_REQUEST {
+        return Err("observation request exceeds 512 KiB".into());
+    }
+    let base = &request["recheck_request"];
+    let result = recheck(base)?;
+    let expected = &request["expected"];
+    let obs = &request["observation"];
+    fields(expected, &["compiler_sha256","config_sha256","observation_sha256"])?;
+    fields(obs, &["schema","state","compiler_sha256","config_sha256","config",
+        "plan_sha256","original_sha256","proposed_sha256","exit_code","receipt_sha256",
+        "receipt","stdout_sha256","stderr_sha256","producer_authenticated","portable_attestation",
+        "compliance","can_apply_fixes","can_skip_tests","merge_eligible"])?;
+    fn hex(value: &Value) -> Result<()> {
+        let s = value.as_str().ok_or("expected digest string")?;
+        if s.len()!=64 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || s.bytes().all(|b| b==b'0') { return Err("invalid observation digest".into()); }
+        Ok(())
+    }
+    for key in ["compiler_sha256","config_sha256","observation_sha256"] { hex(&expected[key])?; }
+    for key in ["stdout_sha256","stderr_sha256"] { hex(&obs[key])?; }
+    let config = json!({"mode":"closed-browser-posix-v1","environment":{"LC_ALL":"C","TZ":"UTC"},
+        "timeout_seconds":30,"output_limit_bytes":131072,"source_limit_bytes":65536});
+    let config_sha = hash(&serde_json::to_vec(&config).map_err(err)?);
+    let observation_sha = hash(&serde_json::to_vec(obs).map_err(err)?);
+    if obs["schema"]!="atto-observed-repair-execution-v1"
+        || obs["compiler_sha256"]!=expected["compiler_sha256"]
+        || obs["config"]!=config
+        || obs["config_sha256"]!=config_sha.as_str()
+        || expected["config_sha256"]!=config_sha.as_str()
+        || expected["observation_sha256"]!=observation_sha.as_str()
+        || obs["receipt"]!=base["receipt"]
+        || obs["compliance"]!="NOT_VERIFIED"
+    {
+        return Err("observation identity, config, receipt or compliance mismatch".into());
+    }
+    for key in ["plan_sha256","original_sha256","proposed_sha256","receipt_sha256"] {
+        if obs[key]!=result[key] { return Err("observation candidate mismatch".into()); }
+    }
+    for key in ["producer_authenticated","portable_attestation","can_apply_fixes","can_skip_tests","merge_eligible"] {
+        if obs[key]!=false { return Err("unsupported observation authority".into()); }
+    }
+    let (state, code) = if result["state"]=="DECLARED_ACCEPTED" {
+        ("OBSERVED_ACCEPTED",0)
+    } else {
+        ("OBSERVED_REJECTED",1)
+    };
+    if obs["state"]!=state || obs["exit_code"].as_i64()!=Some(code) {
+        return Err("observation exit status mismatch".into());
+    }
+    Ok(json!({"schema":"atto-agent-observation-correlation-v1",
+        "state":"DECLARED_OBSERVATION_MATCH","declared_execution_outcome":state,
+        "observation_sha256":observation_sha,"compiler_sha256":expected["compiler_sha256"],
+        "config_sha256":config_sha,"plan_sha256":result["plan_sha256"],
+        "original_sha256":result["original_sha256"],"proposed_sha256":result["proposed_sha256"],
+        "receipt_sha256":result["receipt_sha256"],"producer_authenticated":false,
+        "execution_independently_verified":false,"compliance":"NOT_VERIFIED",
+        "requires_independent_test_evidence":true,"requires_fresh_source_cas":true,
+        "requires_explicit_apply_authorization":true,"can_apply_fixes":false,
+        "can_skip_tests":false,"merge_eligible":false,
+        "scope":"canonical observation document and separately expected digest correlation; not a signed attestation or proof of execution"}))
+}
+
+pub fn correlate_observation_json(input: &str) -> Result<Value> {
+    if input.len() > MAX_REQUEST { return Err("observation request exceeds 512 KiB".into()); }
+    correlate_observation(&crate::strict_json::parse(input).map_err(err)?)
+}

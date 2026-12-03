@@ -122,3 +122,54 @@ fn rejected_candidate_retains_diagnostic_and_does_not_authorize() {
     assert_eq!(result["can_apply_fixes"],false);
     assert!(atto_index::agent_edit_plan::recheck_json(r#"{"receipt":{},"receipt":{},"preview_request":{},"expected_plan_sha256":""}"#).is_err());
 }
+
+
+fn digest_value(v: &Value) -> String {
+    format!("{:x}",Sha256::digest(serde_json::to_vec(v).unwrap()))
+}
+fn observation_request() -> Value {
+    let base=recheck_request();
+    let result=atto_index::agent_edit_plan::recheck(&base).unwrap();
+    let config=json!({"mode":"closed-browser-posix-v1","environment":{"LC_ALL":"C","TZ":"UTC"},
+        "timeout_seconds":30,"output_limit_bytes":131072,"source_limit_bytes":65536});
+    let obs=json!({"schema":"atto-observed-repair-execution-v1","state":"OBSERVED_ACCEPTED",
+        "compiler_sha256":"b".repeat(64),"config_sha256":digest_value(&config),"config":config,
+        "plan_sha256":result["plan_sha256"],"original_sha256":result["original_sha256"],
+        "proposed_sha256":result["proposed_sha256"],"receipt_sha256":result["receipt_sha256"],
+        "receipt":base["receipt"],"exit_code":0,"stdout_sha256":"c".repeat(64),"stderr_sha256":"d".repeat(64),
+        "producer_authenticated":false,"portable_attestation":false,"compliance":"NOT_VERIFIED",
+        "can_apply_fixes":false,"can_skip_tests":false,"merge_eligible":false});
+    json!({"recheck_request":base,"expected":{"compiler_sha256":obs["compiler_sha256"],
+        "config_sha256":obs["config_sha256"],"observation_sha256":digest_value(&obs)},"observation":obs})
+}
+#[test]
+fn observation_is_digest_bound_but_never_authenticates_execution() {
+    use atto_index::agent_edit_plan::correlate_observation;
+    let base=observation_request();
+    let report=correlate_observation(&base).unwrap();
+    assert_eq!(report["state"],"DECLARED_OBSERVATION_MATCH");
+    assert_eq!(report["execution_independently_verified"],false);
+    assert_eq!(report["can_apply_fixes"],false);
+    for key in ["compiler_sha256","config_sha256","observation_sha256"] {
+        let mut bad=base.clone();bad["expected"][key]=json!("f".repeat(64));
+        assert!(correlate_observation(&bad).is_err(),"{key}");
+    }
+    for (key,val) in [
+        ("exit_code",json!(1)),("state",json!("OBSERVED_REJECTED")),
+        ("producer_authenticated",json!(true)),("portable_attestation",json!(true)),
+        ("can_apply_fixes",json!(true)),("can_skip_tests",json!(true)),("merge_eligible",json!(true)),
+        ("compliance",json!("PASS")),("plan_sha256",json!("f".repeat(64))),
+        ("original_sha256",json!("f".repeat(64))),("proposed_sha256",json!("f".repeat(64))),
+        ("receipt_sha256",json!("f".repeat(64))),("stdout_sha256",json!("")),
+        ("config",json!({})),("receipt",json!({}))
+    ] {
+        let mut bad=base.clone();bad["observation"][key]=val;
+        bad["expected"]["observation_sha256"]=json!(digest_value(&bad["observation"]));
+        assert!(correlate_observation(&bad).is_err(),"{key}");
+    }
+    assert_eq!(atto_index::agent_profile::discovery_tool("atto_index_agent_edit_observation",&base).unwrap().unwrap(),report);
+    let out=std::process::Command::new(env!("CARGO_BIN_EXE_atto-index"))
+        .arg("agent-edit-observation").arg(base.to_string()).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(),report);
+}
