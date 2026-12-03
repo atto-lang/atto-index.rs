@@ -50,3 +50,5 @@ Agent evidence: `atto-index agent-evidence STATIC_DB REQUEST_JSON [RUNTIME_DB]` 
 `atto-index agent-edit-observation REQUEST_JSON` / `atto_index_agent_edit_observation` correlate a separately obtained local observation with expected digests and exact recheck; no compiler execution or attestation authority.
 
 `atto-index agent-scalar-rewrite REQUEST_JSON` / `atto_index_agent_scalar_rewrite`: correlate declared closed scalar accepted-to-accepted comparison. See [AGENT_SCALAR_REWRITE_V1.md](AGENT_SCALAR_REWRITE_V1.md). No proof or mutation authority.
+
+`atto-index agent-scalar-runtime REQUEST_JSON` / `atto_index_agent_scalar_runtime` correlate declared scalar runtime witnesses with exact comparison artifacts and separate outcome expectations. No runtime execution or attestation authority.

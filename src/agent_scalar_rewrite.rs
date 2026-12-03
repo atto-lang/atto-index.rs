@@ -64,3 +64,84 @@ pub fn correlate_json(input:&str)->Result<Value>{
     if input.len()>MAX_REQUEST{return Err("rewrite request exceeds limit".into());}
     correlate(&crate::strict_json::parse(input).map_err(err)?)
 }
+
+
+fn outcome(v:&Value)->Result<()> {
+    match v["kind"].as_str(){
+        Some("returned")=>{
+            exact(v,&["kind","value"])?;
+            let raw=v["value"].as_str().ok_or("expected canonical i64 string")?;
+            if raw.len()>20 || raw.parse::<i64>().ok().map(|n|n.to_string()).as_deref()!=Some(raw){
+                return Err("invalid i64 outcome".into());
+            }
+        }
+        Some("panic")=>{
+            exact(v,&["kind","code"])?;
+            if !v["code"].as_u64().is_some_and(|n|n>0&&n<=i32::MAX as u64){return Err("invalid panic code".into());}
+        }
+        _=>return Err("unsupported runtime outcome".into())
+    }
+    Ok(())
+}
+
+/// Only correlation: the external observer and independent oracle are not authenticated.
+pub fn correlate_runtime(r:&Value)->Result<Value>{
+    exact(r,&["comparison_request","expected","observation"])?;
+    if serde_json::to_vec(r).map_err(err)?.len()>MAX_REQUEST{return Err("runtime request exceeds limit".into());}
+    let cmp=&r["comparison_request"];
+    let correlated=correlate(cmp)?;
+    let receipt=&cmp["receipt"];
+    let e=&r["expected"];let o=&r["observation"];
+    exact(e,&["case_id","compiler_sha256","runtime","before","after","observation_sha256"])?;
+    exact(o,&["schema","case_id","compiler_sha256","runtime","comparison_sha256","before","after",
+        "same_observed_outcome","compliance","portable_attestation","can_apply_fixes","can_skip_tests","merge_eligible"])?;
+    hex(&e["compiler_sha256"],&[64])?;hex(&e["observation_sha256"],&[64])?;
+    let case=text(&e["case_id"])?;
+    if case.len()>64||!case.as_bytes()[0].is_ascii_lowercase()||
+        !case.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||c==b'-'){
+        return Err("invalid case id".into());
+    }
+    let runtime=&e["runtime"];
+    exact(runtime,&["engine","node","v8","timeout_ms"])?;
+    text(&runtime["node"])?;text(&runtime["v8"])?;
+    if runtime["engine"]!="node-wasm"||runtime["timeout_ms"].as_u64()!=Some(3000){
+        return Err("unsupported runtime profile".into());
+    }
+    let observed_sha=hash(&serde_json::to_vec(o).map_err(err)?);
+    if o["schema"]!="atto-scalar-runtime-observation-v1"||o["compliance"]!="NOT_VERIFIED"
+        ||o["case_id"]!=e["case_id"]||o["compiler_sha256"]!=e["compiler_sha256"]
+        ||o["runtime"]!=*runtime||o["comparison_sha256"]!=correlated["receipt_sha256"]
+        ||e["observation_sha256"]!=observed_sha.as_str(){
+        return Err("runtime identity or receipt mismatch".into());
+    }
+    for k in ["portable_attestation","can_apply_fixes","can_skip_tests","merge_eligible"]{
+        if o[k]!=false{return Err("unsupported runtime authority".into());}
+    }
+    for side in ["before","after"]{
+        let witness=&o[side];
+        exact(witness,&["source_sha256","guest_sha256","expected","observed"])?;
+        outcome(&e[side])?;outcome(&witness["expected"])?;outcome(&witness["observed"])?;
+        let source=format!("{side}_source_sha256");let guest=format!("{side}_guest_sha256");
+        if witness["source_sha256"]!=receipt[source.as_str()]||witness["guest_sha256"]!=receipt[guest.as_str()]
+            ||witness["expected"]!=e[side]||witness["observed"]!=e[side]{
+            return Err("runtime artifact or independent oracle mismatch".into());
+        }
+    }
+    let same=o["before"]["observed"]==o["after"]["observed"];
+    if o["same_observed_outcome"]!=same{return Err("contradictory runtime equality".into());}
+    // Fresh deterministic no-import instances of identical bytes must not
+    // claim contradictory observed outcomes within this fixed runtime profile.
+    if receipt["guest_equal"]==true && !same{return Err("identical guest claims contradictory outcomes".into());}
+    Ok(json!({"schema":"atto-agent-scalar-runtime-correlation-v1",
+        "state":"DECLARED_RUNTIME_OBSERVATION_MATCH","case_id":case,
+        "observation_sha256":observed_sha,"comparison_sha256":correlated["receipt_sha256"],
+        "before":o["before"],"after":o["after"],"same_observed_outcome":same,
+        "producer_authenticated":false,"execution_independently_verified":false,
+        "semantic_equivalence_verified":false,"compliance":"NOT_VERIFIED",
+        "can_apply_fixes":false,"can_skip_tests":false,"merge_eligible":false,
+        "scope":"one declared before/after runtime witness; not a proof or portable attestation"}))
+}
+pub fn correlate_runtime_json(input:&str)->Result<Value>{
+    if input.len()>MAX_REQUEST{return Err("runtime request exceeds limit".into());}
+    correlate_runtime(&crate::strict_json::parse(input).map_err(err)?)
+}
