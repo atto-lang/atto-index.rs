@@ -140,6 +140,32 @@ impl CallInventory {
         }
         Ok(PartialOrigins { graph_sha256: self.graph_sha256.clone(), origins, unknown_remainder: true })
     }
+    /// Resolve an individual call occurrence, not the enclosing function's
+    /// entire closure. An absent edge is unresolved, never evidence of no call.
+    pub fn selected_call(&self, site: &SiteKey, expected_graph: &str) -> Result<PartialCalls, String> {
+        if expected_graph != self.graph_sha256 || site.snapshot != self.inventory.snapshot() {
+            return Err("stale graph or site snapshot".into());
+        }
+        let decl = (site.module, site.declaration);
+        let entry = self.sites.get(&decl).and_then(|v| v.get(site.node)).ok_or("unknown call site")?;
+        if !matches!(entry.kind, Kind::CallGap | Kind::TrapGap) {
+            return Err("not a direct or trap call candidate".into());
+        }
+        let links = self.outgoing.get(&decl).and_then(|edges|
+            edges.binary_search_by_key(&site.node, |edge| edge.caller.node).ok().map(|i| edges[i].clone()))
+            .into_iter().collect();
+        Ok(PartialCalls { graph_sha256: self.graph_sha256.clone(), links, unknown_remainder: true })
+    }
+    /// May-origins through this particular selected edge. This does not
+    /// subtract trap-handled throws or predict a dynamic caller context.
+    pub fn may_origins_at_call(&self, site: &SiteKey, expected_graph: &str) -> Result<PartialOrigins, String> {
+        let selected = self.selected_call(site, expected_graph)?;
+        match selected.links.first() {
+            Some(link) => self.may_origins(&link.target, expected_graph),
+            None => Ok(PartialOrigins { graph_sha256: self.graph_sha256.clone(),
+                origins: Vec::new(), unknown_remainder: true }),
+        }
+    }
     /// Reverse selected-declaration links only, not all dynamic callers.
     pub fn callers(&self, target: &SiteKey, expected_graph: &str) -> Result<PartialCalls, String> {
         let target = self.root(target, expected_graph)?;
@@ -193,4 +219,36 @@ mod tests {
         assert!(decode(format!("{text}\n").as_bytes()).is_err());
         assert!(CallInventory::decode(SITES, CALLS, b"wrong", "src/calls.atto", Profile::Compatibility).is_err());
     }
+    #[test]
+    fn individual_calls_keep_distinct_contexts_and_unresolved_remainders() {
+        let graph = decode(CALLS).unwrap();
+        let sites = graph.lexical().sites();
+        let hash = graph.graph_sha256();
+        let direct = graph.selected_call(&sites[1].key, hash).unwrap();
+        let trap = graph.selected_call(&sites[2].key, hash).unwrap();
+        assert_eq!(direct.links[0].target, sites[3].key);
+        assert_eq!(trap.links[0].target, sites[6].key);
+        assert_eq!(direct.links[0].boundary, Boundary::Direct);
+        assert_eq!(trap.links[0].boundary, Boundary::Trap);
+        assert_eq!(graph.may_origins_at_call(&sites[1].key, hash).unwrap().origins,
+                   vec![sites[4].key.clone(), sites[7].key.clone()]);
+        let isolated = graph.may_origins_at_call(&sites[2].key, hash).unwrap();
+        assert_eq!(isolated.origins, vec![sites[7].key.clone()]);
+        assert!(isolated.unknown_remainder);
+        assert!(graph.selected_call(&sites[8].key, hash).is_err()); // await is not synchronous
+        assert!(graph.selected_call(&sites[4].key, hash).is_err()); // failure, not call
+        assert!(graph.selected_call(&sites[1].key, "stale").is_err());
+        let changed = std::str::from_utf8(CALLS).unwrap()
+            .replace("C\t0\t0\t2\t0\t2\tTRAP\n", "").replace("Z\t3", "Z\t2");
+        let other = decode(changed.as_bytes()).unwrap();
+        assert!(other.selected_call(&sites[2].key, hash).is_err());
+        let unresolved = other.selected_call(&sites[2].key, other.graph_sha256()).unwrap();
+        assert!(unresolved.links.is_empty() && unresolved.unknown_remainder);
+        let origins = other.may_origins_at_call(&sites[2].key, other.graph_sha256()).unwrap();
+        assert!(origins.origins.is_empty() && origins.unknown_remainder);
+        let mut foreign = sites[2].key.clone();
+        foreign.snapshot = "foreign".to_owned();
+        assert!(graph.selected_call(&foreign, hash).is_err());
+    }
+
 }
