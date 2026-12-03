@@ -42,6 +42,36 @@ These are proposed data fields, not additions to the accepted facts-v1 schema. I
 
 Acceptance witnesses: two alternate spellings with identical resolved scalar type but distinct source spans; an inferred result; nested grouped ascription distinct from a trailing whole-body clause; duplicate/malformed clauses with no accepted fact; mismatching annotation with no artifact; nested lambda versus outer arm return owner; Future payload versus carrier; Unicode byte-span boundary and stale-source rejection. Route the pilot through existing agent diagnostics/evidence APIs only after compatible compiler producers and independent receipts are available.
 
+### Return-clause inspection pilot (library-only, not a producer)
+
+`agent_profile::inspect_return_clauses_json` accepts a bounded strict JSON request
+with `expected`, `source`, and `report`. Expected identity has exactly
+`unit`, `source_sha256`, `compiler`, `compiler_git_sha`,
+`config_sha256`, and `snapshot_sha256`; independently obtain these values
+before inspection. The report has schema `atto-return-clause-facts-pilot-v1`,
+the same identity, outcome `accepted`, and a facts array. It is not a
+facts-v1 ingestion extension. Maximum request 512 KiB, source 64 KiB, facts 512.
+Each row uses the fields described above plus `carrier_type_id` (nullable,
+select arms only). The pilot supports callable, lambda, match_arm, switch_arm
+and select_arm owner kinds; CALLABLE_RETURN and ARM_RESULT are declared
+destination *kinds*, not verified lexical destination IDs. Type IDs are opaque,
+resolved unknown is null, and effects/ownership must be UNKNOWN until index
+joins exist. Spans are nonempty half-open byte offsets (`start`, `end`);
+prefix clauses precede the body and postfix clauses follow it. Inferred rows
+have null declared type and null clause span. Duplicate owner IDs and exact
+duplicate clause spans reject. Prefix-angle and prefix-bullet are recognized
+spelling labels, not grammar validation.
+
+This validates the shape and source digest of declared facts only. It does
+not prove clause token contents, span ownership, canonical types, carrier
+relationships, completeness, actual snapshot freshness, producer authenticity,
+or successful compilation. Empty facts cannot establish coverage. A future
+producer/consumer protocol must bind real lexical destination and semantic
+fact IDs and independently check before/after snapshots. No CLI/MCP exposure,
+database ingestion, semantic edit application, or compliance PASS is enabled
+by this pilot. The library response explicitly denies authority to edit, skip
+tests, or qualify merges.
+
 ### Follow-up integration (not implemented here)
 
 - Strict TOML manifest admission and compiler/formatter capability negotiation; explicit unknown for unsupported rules/backends.
