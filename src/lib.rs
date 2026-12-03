@@ -39,3 +39,5 @@ pub mod error_flow_reference;
 pub mod error_site_sidecar;
 
 pub mod error_call_sidecar;
+
+pub mod error_inventory_store;
