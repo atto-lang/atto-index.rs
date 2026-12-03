@@ -24,6 +24,7 @@ pub enum Boundary {
     ActorOrTask = 8,
     ForeignOrOpaque = 16,
     Unknown = 32,
+    Deferred = 64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -211,6 +212,7 @@ mod tests {
             Boundary::ActorOrTask,
             Boundary::ForeignOrOpaque,
             Boundary::Unknown,
+            Boundary::Deferred,
         ];
         for graph in 0..512u16 {
             let mut edges = Vec::new();
@@ -249,4 +251,55 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn mixed_boundary_masks_and_partial_coverage_match_independent_oracle() {
+        for graph in 0..512u16 {
+            let edges: Vec<_> = (0..9)
+                .filter(|&bit| graph & (1 << bit) != 0)
+                .map(|bit| (bit / 3, bit % 3))
+                .collect();
+            // Independent reachability by enumerating paths of length 0..2.
+            let reaches = |i: usize, j: usize| {
+                i == j || edges.contains(&(i, j))
+                    || (0..3).any(|k| edges.contains(&(i, k)) && edges.contains(&(k, j)))
+            };
+            for a in 0..8u8 {
+                for b in 0..8u8 {
+                    let mut roots = Vec::new();
+                    for i in 0..3 {
+                        if a & (1 << i) != 0 {
+                            roots.push((i, Boundary::Return));
+                        }
+                        if b & (1 << i) != 0 {
+                            roots.push((i, Boundary::Deferred));
+                        }
+                    }
+                    for coverage in [Coverage::CompleteGraph, Coverage::PartialGraph] {
+                        let actual = analyze(&KINDS, &edges, &roots, coverage).unwrap();
+                        for (j, value) in actual.iter().enumerate() {
+                            let ret = (0..3).any(|i| a & (1 << i) != 0 && reaches(i, j));
+                            let deferred = (0..3).any(|i| b & (1 << i) != 0 && reaches(i, j));
+                            let unknown = coverage == Coverage::PartialGraph;
+                            assert_eq!(value.may_reach(Boundary::Return), ret);
+                            assert_eq!(value.may_reach(Boundary::Deferred), deferred);
+                            assert_eq!(value.may_reach(Boundary::Unknown), unknown);
+                            assert_eq!(value.local_candidate(), !(ret || deferred || unknown));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn root_budget_is_checked_before_propagation() {
+        assert!(analyze(
+            &KINDS,
+            &[],
+            &vec![(0, Boundary::Return); MAX_EDGES + 1],
+            Coverage::CompleteGraph
+        )
+        .is_err());
+    }
+
 }
