@@ -264,6 +264,26 @@ impl Inventory {
         }
         Ok(PartialRoutes { candidates, unknown_remainder: true })
     }
+    /// Lexical ordinary-throw candidates conditional on a throw arriving at
+    /// a selected direct call site. This is not evidence that it actually does.
+    pub(crate) fn call_catch_candidates(&self, key: &SiteKey) -> Result<Vec<SiteKey>, String> {
+        let f = self.locate(key)?;
+        if f.nodes[key.node].kind != Kind::CallGap {
+            return Err("not a direct call site".into());
+        }
+        let mut candidates = Vec::new();
+        let mut p = f.nodes[key.node].parent;
+        while let Some(i) = p {
+            let a = &f.nodes[i];
+            if a.kind == Kind::Protected {
+                if let Some(c) = f.catches[a.parent.ok_or("invalid arm")?] {
+                    candidates.push(self.key(f, c));
+                }
+            }
+            p = a.parent;
+        }
+        Ok(candidates)
+    }
     /// Reverse structural candidates; never all dynamic sources.
     pub fn lexical_sources(&self, catch: &SiteKey) -> Result<PartialRoutes, String> {
         let f = self.locate(catch)?;
