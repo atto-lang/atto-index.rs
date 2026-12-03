@@ -187,19 +187,26 @@ pub fn inspect_return_clauses(request: &Value) -> crate::Result<Value> {
         let body = span(&fact["body_span"], source)?;
         let spelling = id(&fact["spelling"])?;
         if spelling == "inferred" {
+            if kind == "callable" { return Err("named callable requires an explicit result clause".into()); }
             if !fact["clause_span"].is_null() || !fact["declared_type_id"].is_null() {
                 return Err("inferred result must have no declared clause".into());
             }
         } else {
             if !["colon", "fat-arrow", "grouped-colon", "grouped-fat", "leading-angle",
-                "leading-group", "legacy-block", "postfix-ascription", "prefix-angle", "prefix-bullet", "named-arrow"]
+                "leading-group", "legacy-block", "postfix-ascription", "prefix-angle", "prefix-bullet", "named-arrow", "named-infer-colon", "named-infer-arrow"]
                 .contains(&spelling) {
                 return Err("unsupported result spelling".into());
             }
-            if spelling == "named-arrow" && kind != "callable" {
-                return Err("named-arrow spelling requires callable owner".into());
+            let named_infer = matches!(spelling, "named-infer-colon" | "named-infer-arrow");
+            if (spelling == "named-arrow" || named_infer) && kind != "callable" {
+                return Err("named result spelling requires callable owner".into());
             }
-            id(&fact["declared_type_id"])?;
+            if named_infer {
+                if !fact["declared_type_id"].is_null() {
+                    return Err("explicit infer cannot declare a concrete type".into());
+                }
+                id(&fact["resolved_type_id"])?;
+            } else { id(&fact["declared_type_id"])?; }
             let clause = span(&fact["clause_span"], source)?;
             if !clauses.insert(clause) || (if spelling == "postfix-ascription" {
                 clause.0 < body.1
@@ -322,6 +329,43 @@ mod tests {
         assert!(inspect_return_clauses(&request).is_ok());
         request["report"]["facts"][0]["owner_kind"] = json!("lambda");
         assert!(inspect_return_clauses(&request).is_err());
+    }
+
+    #[test]
+    fn named_infer_distinguishes_explicit_clause_from_absent_annotation() {
+        for (marker, spelling) in [(":", "named-infer-colon"), ("->", "named-infer-arrow")] {
+            let source = format!("pub fnc main() {marker} infer {{ return 42; }}");
+            let mut request = return_clause_request();
+            request["source"] = json!(source);
+            request["expected"]["unit"] = json!("main.atto");
+            request["expected"]["source_sha256"] = json!(digest(source.as_bytes()));
+            request["report"]["identity"] = request["expected"].clone();
+            let start = source.find(marker).unwrap();
+            let end = source.find("infer").unwrap() + "infer".len();
+            let bs = source.find('{').unwrap();
+            let fact = &mut request["report"]["facts"][0];
+            fact["owner_id"] = json!("unit:6d61696e2e6174746f/fn/6d61696e");
+            fact["owner_kind"] = json!("callable");
+            fact["spelling"] = json!(spelling);
+            fact["declared_type_id"] = Value::Null;
+            fact["clause_span"] = json!({"start":start,"end":end});
+            fact["body_span"] = json!({"start":bs,"end":source.len()});
+            assert!(inspect_return_clauses(&request).is_ok());
+            for (key, value) in [
+                ("declared_type_id", json!("type:int")),
+                ("resolved_type_id", Value::Null),
+                ("owner_kind", json!("lambda")),
+                ("clause_span", Value::Null),
+            ] {
+                let mut bad = request.clone();
+                bad["report"]["facts"][0][key] = value;
+                assert!(inspect_return_clauses(&bad).is_err(), "{key}");
+            }
+            let mut absent = request.clone();
+            absent["report"]["facts"][0]["spelling"] = json!("inferred");
+            absent["report"]["facts"][0]["clause_span"] = Value::Null;
+            assert!(inspect_return_clauses(&absent).is_err());
+        }
     }
 
     #[test]
