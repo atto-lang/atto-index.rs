@@ -71,7 +71,12 @@ pub fn inspect(request: &Value) -> Result<Value> {
     if source.len() > 64 * 1024 || format!("{:x}", Sha256::digest(source.as_bytes())) != source_digest {
         return Err("source bytes exceed limit or digest mismatch".into());
     }
-    if report["schema"] != "atto-compiler-diagnostics-v1" || report["profile_compliance"] != "NOT_VERIFIED" {
+    let typed = match report["schema"].as_str() {
+        Some("atto-compiler-diagnostics-v1") => false,
+        Some("atto-compiler-diagnostics-v2") => true,
+        _ => return Err("unsupported diagnostic schema".into()),
+    };
+    if report["profile_compliance"] != "NOT_VERIFIED" {
         return Err("unsupported diagnostic schema or compliance claim".into());
     }
     let diagnostics = report["diagnostics"].as_array().ok_or("expected diagnostics array")?;
@@ -83,11 +88,24 @@ pub fn inspect(request: &Value) -> Result<Value> {
         fields(item, ITEM)?;
         text(&item["code"], 128)?;
         let message = item["message"].as_str().ok_or("expected compiler message")?;
-        if message.len() > 8192 || item["severity"] != "error" || !item["expected"].is_null()
-            || !item["actual"].is_null() || !item["rule"].is_null()
+        if message.len() > 8192 || item["severity"] != "error"
             || item["fixes"].as_array().map(Vec::len) != Some(0)
         {
             return Err("unsupported or unsafe diagnostic item".into());
+        }
+        let has_types = !item["expected"].is_null() || !item["actual"].is_null();
+        let has_rule = !item["rule"].is_null();
+        if has_types {
+            if !typed || item["code"] != "E_TYPE" || has_rule
+                || text(&item["expected"], 512)? == text(&item["actual"], 512)?
+            {
+                return Err("unsupported typed diagnostic metadata".into());
+            }
+        }
+        if has_rule && (!typed || item["code"] != "E_MOVED"
+            || item["rule"] != "strict_ownership" || has_types)
+        {
+            return Err("unsupported rule association".into());
         }
         match item["precision"].as_str() {
             Some("unknown") if item["position"].is_null() => {}
@@ -106,6 +124,8 @@ pub fn inspect(request: &Value) -> Result<Value> {
     Ok(json!({
         "schema":"atto-agent-diagnostic-inspection-v1",
         "binding":"DECLARED_SOURCE_MATCH",
+        "diagnostic_schema":report["schema"],
+        "rule_associations_authenticated":false,
         "source_sha256":source_digest,
         "compiler_identity":expected,
         "outcome":report["outcome"],

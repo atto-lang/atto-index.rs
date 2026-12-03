@@ -74,3 +74,38 @@ fn cli_and_mcp_dispatch_match_without_index() {
     assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(),expected);
     assert_eq!(atto_index::agent_profile::discovery_tool("atto_index_agent_diagnostics",&request).unwrap().unwrap(),expected);
 }
+
+
+#[test]
+fn typed_v2_metadata_is_narrow_and_remains_unverified() {
+    let mut r = request();
+    r["report"]["schema"] = json!("atto-compiler-diagnostics-v2");
+    let item = &mut r["report"]["diagnostics"][0];
+    item["code"] = json!("E_TYPE");
+    item["expected"] = json!("int");
+    item["actual"] = json!("bool");
+    let result = inspect(&r).unwrap();
+    assert_eq!(result["compliance"], "NOT_VERIFIED");
+    assert_eq!(result["rule_associations_authenticated"], false);
+    assert_eq!(result["can_apply_fixes"], false);
+    for (key, value) in [
+        ("actual", Value::Null), ("actual", json!("int")),
+        ("actual", json!("a\nb")), ("actual", json!("a".repeat(513))),
+        ("rule", json!("strict_ownership")), ("code", json!("E_MOVED")),
+    ] {
+        let mut bad = r.clone();
+        bad["report"]["diagnostics"][0][key] = value;
+        assert!(inspect(&bad).is_err(), "{key}");
+    }
+    let mut v1 = r.clone();
+    v1["report"]["schema"] = json!("atto-compiler-diagnostics-v1");
+    assert!(inspect(&v1).is_err());
+    let item = &mut r["report"]["diagnostics"][0];
+    item["code"] = json!("E_MOVED");
+    item["expected"] = Value::Null;
+    item["actual"] = Value::Null;
+    item["rule"] = json!("strict_ownership");
+    assert_eq!(inspect(&r).unwrap()["diagnostics"][0]["rule"], "strict_ownership");
+    r["report"]["diagnostics"][0]["rule"] = json!("checked_arithmetic");
+    assert!(inspect(&r).is_err());
+}
