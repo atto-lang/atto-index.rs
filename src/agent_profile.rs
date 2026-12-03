@@ -266,9 +266,14 @@ pub fn inspect_return_clauses(request: &Value) -> crate::Result<Value> {
             return Err("unbound effect or ownership claims".into());
         }
     }
+    // This digest binds the normalized JSON value, not the producer's
+    // original wire bytes or an authenticated compiler observation.
+    let report_value_sha256 = digest(&serde_json::to_vec(report).map_err(crate::err)?);
     Ok(json!({
         "schema":"atto-return-clause-inspection-pilot-v1",
         "binding":"DECLARED_SOURCE_MATCH",
+        "declared_identity":expected,
+        "report_value_sha256":report_value_sha256,
         "fact_count":facts.len(),
         "compliance":"NOT_VERIFIED",
         "producer_authenticated":false,
@@ -338,6 +343,9 @@ mod tests {
         let request = return_clause_request();
         let output = inspect_return_clauses(&request).unwrap();
         assert_eq!(output["fact_count"], 1);
+        assert_eq!(output["declared_identity"], request["expected"]);
+        assert_eq!(output["report_value_sha256"],
+            digest(&serde_json::to_vec(&request["report"]).unwrap()));
         assert_eq!(output["compliance"], "NOT_VERIFIED");
         for key in ["producer_authenticated","can_apply_edits","can_skip_tests","merge_eligible"] {
             assert_eq!(output[key], false);
@@ -349,7 +357,9 @@ mod tests {
         f["clause_span"] = Value::Null;
         f["declared_type_id"] = Value::Null;
         f["resolved_type_id"] = Value::Null;
-        assert!(inspect_return_clauses(&inferred).is_ok());
+        let inferred_output = inspect_return_clauses(&inferred).unwrap();
+        assert_ne!(inferred_output["report_value_sha256"], output["report_value_sha256"]);
+        assert_eq!(inferred_output["declared_identity"], output["declared_identity"]);
     }
 
     #[test]
