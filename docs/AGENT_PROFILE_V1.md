@@ -60,7 +60,9 @@ joins exist. Spans are nonempty half-open byte offsets (`start`, `end`);
 prefix clauses precede the body and postfix clauses follow it. Inferred rows
 have null declared type and null clause span. Duplicate owner IDs and exact
 duplicate clause spans reject. Prefix-angle and prefix-bullet are recognized
-spelling labels, not grammar validation.
+spelling labels, not grammar validation. `named-arrow` identifies a named callable's `-> T` result clause and is accepted only for callable owners.
+
+The Rust compiler producer candidate [atto-source.rs #893](https://github.com/atto-lang/atto-source.rs/pull/893) adds a host-only `emit_return_clause_report` library entry point for the existing closed, checked scalar root-function subset. It captures original parser-consumed colon or named-arrow and braced-body positions, validates checked return types, and maps Unicode scalar columns to exact UTF-8 byte offsets. Unsupported or missing provenance fails closed; no inferred, lambda, dispatch, generic, alias or non-braced result facts are fabricated. Build/config/snapshot identities remain caller-declared. The matching inspector fixture is authored, not a live producer-to-consumer execution receipt.
 
 This validates the shape and source digest of declared facts only. It does
 not prove clause token contents, span ownership, canonical types, carrier
