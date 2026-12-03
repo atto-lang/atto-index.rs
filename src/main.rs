@@ -14,7 +14,7 @@ USAGE
   atto-index agent-profile       Print the strict v1 catalog (not compliance).
   atto-index agent-validate ENTRIES_JSON   Validate extracted [agent] pairs.
   atto-index agent-diagnostics REQUEST_JSON   Inspect declared compiler diagnostics.
-  atto-index agent-return-clauses REQUEST_JSON   Inspect declared return-clause facts.
+  atto-index agent-return-clauses REQUEST_JSON|-   Inspect declared return-clause facts (bounded stdin with -).
   atto-index agent-edit-preview REQUEST_JSON   Preview a byte-bound repair.
   atto-index agent-edit-recheck REQUEST_JSON   Correlate declared compiler recheck.
   atto-index agent-edit-observation REQUEST_JSON   Correlate externally observed execution.
@@ -186,7 +186,21 @@ fn run() -> Result<Value, String> {
         return atto_index::agent_edit_plan::preview_json(&raw[1]);
     }
     if raw.first().map(String::as_str) == Some("agent-return-clauses") {
-        if raw.len() != 2 { return Err("usage: atto-index agent-return-clauses REQUEST_JSON".into()); }
+        if raw.len() != 2 { return Err("usage: atto-index agent-return-clauses REQUEST_JSON|-".into()); }
+        if raw[1] == "-" {
+            // Avoid OS argv length limits and exposing source in process arguments.
+            // Do not open a path or refresh the index. Bound bytes before UTF-8/JSON.
+            use std::io::Read as _;
+            const LIMIT: usize = 512 * 1024;
+            let mut bytes = Vec::new();
+            std::io::stdin().lock().take((LIMIT + 1) as u64)
+                .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            if bytes.len() > LIMIT {
+                return Err("return-clause request exceeds 512 KiB".into());
+            }
+            let request = String::from_utf8(bytes).map_err(|_| "invalid UTF-8 return-clause request")?;
+            return atto_index::agent_profile::inspect_return_clauses_json(&request);
+        }
         return atto_index::agent_profile::inspect_return_clauses_json(&raw[1]);
     }
     if raw.first().map(String::as_str) == Some("agent-diagnostics") {
