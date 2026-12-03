@@ -79,6 +79,45 @@ tests, or qualify merges.
 
 The Rust producer candidate exposes `attoc --return-clause-report SOURCE.atto UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256`, a check-only stdout JSON report. Combine that report with the unchanged source string and independently obtained expected identity for inspection. The declared compiler/config/snapshot IDs are not authenticated. The new CLI/MCP regression uses an authored producer-shaped fixture; a live cross-repository execution receipt is still required.
 
+### Live compiler-to-index bridge test
+
+The opt-in test in `tests/return_clause_live_bridge.rs` consumes a locally
+provisioned native compiler binary, never a fabricated report or a cross-repo
+checkout. Build and provision the compiler independently from the intended
+source revision, verify its binary digest, and run from the index checkout:
+
+```sh
+ATTO_RETURN_TEST_ATTOC=/absolute/path/to/attoc \
+ATTO_RETURN_TEST_COMPILER_SHA="$COMPILER_SHA" \
+ATTO_RETURN_TEST_BINARY_SHA256="$COMPILER_BINARY_SHA256" \
+cargo test --locked --test return_clause_live_bridge -- --ignored --nocapture
+```
+
+All three environment values are required; no missing-binary fallback is
+allowed. The test checks the binary digest before and after execution, native
+stdout determinism, exact UTF-8/CRLF source spans, explicit inference versus
+concrete result IDs, and actual library/CLI/MCP output equivalence. It tests
+stale source, cross-unit identities, rejection without a report, and absence
+of automatic refresh or database creation. It is ignored by ordinary Cargo
+test runs; a passing default test run is not live bridge evidence. Binary and
+source revision association must be established independently; the digest is
+not build attestation. No private export or implicit network access.
+
+For the known Rust named-root producer, the consumer also checks int/bool
+resolved type IDs, declared/resolved equality for concrete annotations, and
+the expected marker/type/brace endpoints in the supplied source. This is not
+a parser or proof of the spans' ownership. Successful inspection returns
+`declared_identity` and `report_value_sha256` (SHA-256 of the compact
+`serde_json::to_vec` representation of the parsed report value). This is a
+binding to normalized JSON, not the original wire bytes or authenticated
+semantic facts. It must not be used as a test exclusion or merge receipt.
+
+The existing Rust exporter checks straight-line root functions directly
+against checked IR. Lambda lowering does not currently preserve an indexed
+source-to-checked-callable identity in this path; a lambda or dispatch report
+must remain rejected until such provenance is available. Do not infer an
+owner or resolved type from annotation text.
+
 ### Follow-up integration (not implemented here)
 
 - Strict TOML manifest admission and compiler/formatter capability negotiation; explicit unknown for unsupported rules/backends.
