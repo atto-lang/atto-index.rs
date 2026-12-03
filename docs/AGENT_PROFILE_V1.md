@@ -58,11 +58,11 @@ destination *kinds*, not verified lexical destination IDs. Type IDs are opaque,
 resolved unknown is null, and effects/ownership must be UNKNOWN until index
 joins exist. Spans are nonempty half-open byte offsets (`start`, `end`);
 prefix clauses precede the body and postfix clauses follow it. Inferred rows
-have null declared type and null clause span. Duplicate owner IDs and exact
+have null declared type and null clause span and are not valid for named callable owners. An explicit `: infer` or `-> infer` instead uses `named-infer-colon` or `named-infer-arrow`, a nonempty clause span, null declared type, and a required checked resolved type ID. Duplicate owner IDs and exact
 duplicate clause spans reject. Prefix-angle and prefix-bullet are recognized
 spelling labels, not grammar validation. `named-arrow` identifies a named callable's `-> T` result clause and is accepted only for callable owners.
 
-The Rust compiler producer candidate [atto-source.rs #893](https://github.com/atto-lang/atto-source.rs/pull/893) adds a host-only `emit_return_clause_report` library entry point for the existing closed, checked scalar root-function subset. It captures original parser-consumed colon or named-arrow and braced-body positions, validates checked return types, and maps Unicode scalar columns to exact UTF-8 byte offsets. Unsupported or missing provenance fails closed; no inferred, lambda, dispatch, generic, alias or non-braced result facts are fabricated. Build/config/snapshot identities remain caller-declared. The matching inspector fixture is authored, not a live producer-to-consumer execution receipt.
+The Rust compiler producer candidate [atto-source.rs #893](https://github.com/atto-lang/atto-source.rs/pull/893) adds a host-only `emit_return_clause_report` library entry point for the existing closed, checked scalar root-function subset. It captures original parser-consumed colon or named-arrow and braced-body positions, validates checked return types, and maps Unicode scalar columns to exact UTF-8 byte offsets. Explicit named infer is also captured, retaining its written clause span and checked int/bool return type, without fabricating a declared concrete type. Unsupported or missing provenance fails closed; no omitted named result, lambda, dispatch, generic, alias or non-braced facts are fabricated. Producer owner IDs exceeding the consumer's 512-byte bound reject. Build/config/snapshot identities remain caller-declared. The matching inspector fixture is authored, not a live producer-to-consumer execution receipt.
 
 This validates the shape and source digest of declared facts only. It does
 not prove clause token contents, span ownership, canonical types, carrier
