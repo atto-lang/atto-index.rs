@@ -158,6 +158,14 @@ fn escape_sidecar_publication_and_query_are_generation_bound() {
     escape_store::publish(&s,&good.to_string()).unwrap();
     assert_eq!(escape_store::explain(&s,owner,ids[2],Boundary::Return).unwrap(),
         StableExplanation::RetentionPath(ids.to_vec()));
+    let hex_id=hex(ids[2]);
+    let response=atto_index::mcp::call_tool(&s,None,"atto_index_escape_explain",
+        &json!({"owner":owner,"allocation_id":hex_id,"boundary":"return"})).unwrap();
+    assert_eq!(response["status"],"MAY_ESCAPE");
+    assert_eq!(response["placement_authorized"],false);
+    assert_eq!(response["path"].as_array().unwrap().len(),3);
+    assert!(atto_index::mcp::call_tool(&s,None,"atto_index_escape_explain",
+        &json!({"owner":owner,"allocation_id":hex_id,"boundary":"return","extra":1})).is_err());
     assert_eq!(escape_store::explain(&s,owner,ids[2],Boundary::Deferred).unwrap(),
         StableExplanation::NoKnownPath{partial:false});
     assert!(escape_store::explain(&s,owner,[9;32],Boundary::Return).is_err());
