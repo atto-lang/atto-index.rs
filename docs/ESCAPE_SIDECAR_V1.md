@@ -36,3 +36,10 @@ Backend conformance: independently derive typed graphs from actual checked
 HIR/MIR; run the public synthetic graph corpus and separate source-driven
 guest tests. Compare stable semantic facts, not storage layouts. Independent
 ownership, effects, cleanup and placement verification remain mandatory.
+
+Sidecar rows are reclaimed transactionally by SQLite triggers when the fact
+generation or compiler refresh identity changes, or when the dependency
+snapshot/declarations/consumed fingerprints are inserted, updated or deleted.
+A failed enclosing transaction rolls back both invalidation and source changes.
+Queries still revalidate even with these triggers; the triggers are storage
+hygiene, not a substitute for snapshot checks.
