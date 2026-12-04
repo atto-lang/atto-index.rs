@@ -229,26 +229,27 @@ fn facts_for(
     std::fs::create_dir_all(src.parent().unwrap_or(&dir)).map_err(err)?;
     std::fs::write(&src, source.as_bytes()).map_err(err)?;
     let out = dir.join("facts.jsonl");
-    let r = Command::new(compiler)
-        .current_dir(&dir)
+    let mut cmd = Command::new(compiler);
+    cmd.current_dir(&dir)
         .arg("--check")
         .arg(path)
         .arg("--index")
         .arg(&out)
         .arg("--index-unit")
-        .arg(path)
-        .output()
-        .map_err(|e| format!("attoc: {e}"))?;
+        .arg(path);
+    let (status, diagnostics) = crate::compiler_watchdog::supervise(
+        &mut cmd, crate::compiler_watchdog::COMPILER_DEADLINE
+    ).map_err(|e| format!("attoc: {e}"))?;
     if !out.exists() {
         return Err(format!(
             "{path}: attoc wrote no facts: {}",
-            String::from_utf8_lossy(&r.stderr).trim()
+            String::from_utf8_lossy(&diagnostics).trim()
         ));
     }
     let text = std::fs::read_to_string(&out).map_err(err)?;
     let unit = validate_facts(&text, &source, path, identity)?;
     let expected = if unit.outcome == "accepted" { 0 } else { 1 };
-    if r.status.code() != Some(expected) {
+    if status.code() != Some(expected) {
         return Err(format!("{path}: compiler exit does not match fact outcome"));
     }
     if compiler_digest(compiler)? != binary {
