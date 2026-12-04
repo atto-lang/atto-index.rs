@@ -52,6 +52,17 @@ fn a5_mcp_stdio_roundtrip() {
     };
     let init = c.rpc(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}));
     assert_eq!(init["result"]["serverInfo"]["name"], "atto-index");
+    // Verify framing and identifier correlation on the real stdio transport.
+    let long_id = json!("é\n\\".repeat(8_000));
+    c.send(json!({"jsonrpc":"2.0","id":long_id,"method":"ping"}));
+    let mut frame = String::new();
+    c.out.read_line(&mut frame).unwrap();
+    assert!(frame.len() <= 256 * 1024);
+    assert!(frame.ends_with('\n'));
+    let parsed: Value = serde_json::from_str(&frame).unwrap();
+    assert_eq!(parsed["id"], long_id);
+    assert_eq!(parsed["result"], json!({}));
+
     c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})); // no reply expected
     let tools = c.rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
     assert_eq!(tools["id"], 2, "a notification must not produce a response");
