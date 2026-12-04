@@ -34,3 +34,23 @@ The CLI forms are `atto-index <tool> ...` or `atto index <tool> ...`. The MCP to
 A conservative possibility is never reported as proven.
 
 One CLI/MCP tool response uses a single SQLite read transaction. Runtime attachments have their own database snapshots; no atomic cross-database commit is claimed. Direct and return flow labels describe static paths, not simultaneous value equality. A derived relation is not proof of inequality. All path feasibility remains structural until a sound value-versioned proof is available.
+
+## Escape graph explanations (experimental; asserted sidecars only)
+
+- MCP: `atto_index_escape_explain(owner, allocation_id, boundary)`
+- AQL: `call atto_index_escape_explain`, then `owner = "..."`,
+  `allocation_id = "<64 lowercase hex>"`, and
+  `boundary = "return|longer_lived_store|suspension|actor_task|foreign|unknown|deferred"`.
+- CLI: `atto-index escape OWNER ALLOCATION_ID BOUNDARY`
+
+The sidecar must have been published by an embedding library caller for the
+current SQLite fact/dependency snapshot. The query returns one of
+`MAY_ESCAPE` with a stable-ID retention path, `UNKNOWN` for partial coverage,
+or `NO_KNOWN_PATH` for that bit in the supplied graph. Every result says
+`placement_authorized: false`. No sidecar, stale owner, invalid certificate
+or old generation is an error, not `NO_ESCAPE`.
+
+The graph is still asserted input, not a compiler-native producer. The
+sidecar serializer is proposed, library publication is experimental, and
+there is no automatic sidecar GC or CLI publication command. No query result
+proves feasible execution or safe stack placement.
