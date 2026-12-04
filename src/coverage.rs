@@ -17,9 +17,8 @@ fn hash(v: &Value) -> Result<String> {
     ))
 }
 pub(crate) fn manifest(db: &Connection) -> Result<String> {
-    let mut q=db.prepare("SELECT path,sha256,compiler,compiler_version,compiler_git_sha,schema,outcome FROM units ORDER BY path COLLATE BINARY LIMIT 100001").map_err(err)?;
-    let rows = q
-        .query_map([], |r| {
+    let mut q=db.prepare("SELECT path,sha256,compiler,compiler_version,compiler_git_sha,schema,outcome FROM units ORDER BY path COLLATE BINARY").map_err(err)?;
+    let rows = crate::query::collect_bounded(&mut q, [], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -29,11 +28,8 @@ pub(crate) fn manifest(db: &Connection) -> Result<String> {
                 r.get::<_, String>(5)?,
                 r.get::<_, String>(6)?,
             ))
-        })
-        .map_err(err)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(err)?;
-    if rows.is_empty() || rows.len() > 100000 {
+        })?;
+    if rows.is_empty() {
         return Err("empty or oversized static manifest".into());
     }
     let mut units = Vec::new();
@@ -78,7 +74,7 @@ pub fn maps(store: &Store, after: &str, limit: u32) -> Result<Value> {
     let digest = manifest(&tx)?;
     let mut rows = {
         let mut q=tx.prepare("SELECT map_id,backend,target,source_tree,static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id>?1 ORDER BY map_id LIMIT ?2").map_err(err)?;
-        let v=q.query_map(params![after,limit+1],|r|Ok(json!({"map_id":r.get::<_,String>(0)?,"backend":r.get::<_,String>(1)?,"target":r.get::<_,String>(2)?,"source_tree":r.get::<_,String>(3)?,"matches_manifest":r.get::<_,Option<String>>(4)?.as_deref()==Some(digest.as_str())}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+        let v=crate::query::collect_bounded(&mut q, params![after,limit+1],|r|Ok(json!({"map_id":r.get::<_,String>(0)?,"backend":r.get::<_,String>(1)?,"target":r.get::<_,String>(2)?,"source_tree":r.get::<_,String>(3)?,"matches_manifest":r.get::<_,Option<String>>(4)?.as_deref()==Some(digest.as_str())})))?;
         v
     };
     let truncated = rows.len() > limit as usize;
@@ -104,20 +100,20 @@ fn site_report(store: &Store, map: &str, after: i64, limit: u32, only_gaps: bool
     let tx = store.conn.unchecked_transaction().map_err(err)?;
     check_runtime(&tx)?;
     let digest = manifest(&tx)?;
-    let binding: Option<String> = tx
-        .query_row(
-            "SELECT static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
-            [map],
-            |r| r.get(0),
-        )
-        .map_err(err)?;
+    let binding: Option<String> = {
+        let mut q = tx.prepare("SELECT static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id=?1").map_err(err)?;
+        let mut bindings = crate::query::collect_bounded(&mut q, [map], |r| r.get::<_, Option<String>>(0))?;
+        if bindings.len() != 1 {
+            return Err("missing or ambiguous static manifest binding".into());
+        }
+        bindings.pop().flatten()
+    };
     if binding.as_deref() != Some(digest.as_str()) {
         return Err("missing or stale static manifest binding".into());
     }
     let mut rows = {
         let mut q=tx.prepare("SELECT s.ordinal,s.semantic_id,s.kind,s.symbol,s.file,s.line,s.column_no,s.covered,EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=s.map_id AND a.ordinal=s.ordinal) FROM runtime.cov_index_sites_v1 s WHERE s.map_id=?1 AND s.ordinal>?2 AND (?4=0 OR s.covered=0 OR (s.kind IN ('error','cleanup','ownership','cancellation','actor','resource') AND NOT EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=s.map_id AND a.ordinal=s.ordinal))) ORDER BY s.ordinal LIMIT ?3").map_err(err)?;
-        let v = q
-            .query_map(params![map, after, limit + 1, only_gaps], |r| {
+        let v = crate::query::collect_bounded(&mut q, params![map, after, limit + 1, only_gaps], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
@@ -129,10 +125,7 @@ fn site_report(store: &Store, map: &str, after: i64, limit: u32, only_gaps: bool
                     r.get::<_, bool>(7)?,
                     r.get::<_, bool>(8)?,
                 ))
-            })
-            .map_err(err)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(err)?;
+            })?;
         v
     };
     let truncated = rows.len() > limit as usize;
@@ -142,7 +135,7 @@ fn site_report(store: &Store, map: &str, after: i64, limit: u32, only_gaps: bool
     for (ordinal, id, kind, symbol, file, line, col, covered, asserted) in rows {
         // Require explicit compiler-issued key plus independent unit/start-position consistency; never guess from positions.
         let mut q=tx.prepare(include_str!("coverage_site_candidates.sql")).map_err(err)?;
-        let candidates=q.query_map(params![&id,&file,line,col,&kind],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+        let candidates=crate::query::collect_bounded(&mut q, params![&id,&file,line,col,&kind],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?})))?;
         // Broad lookup is diagnostic only; it can never authorize a match.
         let (mapping, reason) = match candidates.as_slice() {
             [] => {
