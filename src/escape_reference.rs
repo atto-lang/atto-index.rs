@@ -338,3 +338,149 @@ mod tests {
     }
 
 }
+
+/// Seven boundary ranks per node in enum-bit order; None means absent.
+/// A seed must have rank zero; every nonseed present bit must have a strictly
+/// smaller ranked predecessor. Ranks are bounded by the node count.
+/// This certificate checks exact least-fixed-point graph exposure only, never
+/// producer completeness, executable feasibility or placement safety.
+pub type EscapeRanks = [Option<u32>; 7];
+
+pub fn verify_exposure_certificate(
+    nodes: &[AllocationKind],
+    edges: &[(usize, usize)],
+    roots: &[(usize, Boundary)],
+    coverage: Coverage,
+    ranks: &[EscapeRanks],
+) -> Result<Vec<Exposure>> {
+    let n = nodes.len();
+    if n > MAX_NODES || edges.len() > MAX_EDGES || roots.len() > MAX_EDGES
+        || ranks.len() != n
+    {
+        return Err("escape certificate inventory exceeds limits or mismatches nodes".into());
+    }
+    if edges.iter().any(|&(a, b)| a >= n || b >= n)
+        || roots.iter().any(|&(a, _)| a >= n)
+    {
+        return Err("escape certificate endpoint out of bounds".into());
+    }
+    let initial = if coverage == Coverage::PartialGraph {
+        Boundary::Unknown as u8
+    } else {
+        0
+    };
+    let mut seeds = vec![initial; n];
+    for &(node, boundary) in roots {
+        seeds[node] |= boundary as u8;
+    }
+    let mut masks = vec![0_u8; n];
+    let mut witnessed = vec![0_u8; n];
+    for (i, row) in ranks.iter().enumerate() {
+        for (bit, rank) in row.iter().enumerate() {
+            let flag = 1_u8 << bit;
+            let seed = seeds[i] & flag != 0;
+            match rank {
+                None if !seed => {}
+                Some(0) if seed => {
+                    masks[i] |= flag;
+                    witnessed[i] |= flag;
+                }
+                Some(r) if !seed && *r > 0 && (*r as usize) < n => {
+                    masks[i] |= flag;
+                }
+                _ => return Err("escape certificate invalid seed or rank".into()),
+            }
+        }
+    }
+    for &(a, b) in edges {
+        if masks[a] & !masks[b] != 0 {
+            return Err("escape certificate not closed under retention".into());
+        }
+        for bit in 0..7 {
+            if let (Some(from), Some(to)) = (ranks[a][bit], ranks[b][bit]) {
+                if from < to {
+                    witnessed[b] |= 1_u8 << bit;
+                }
+            }
+        }
+    }
+    if masks != witnessed {
+        return Err("escape certificate lacks ranked predecessor".into());
+    }
+    Ok(nodes.iter().copied().zip(masks)
+        .map(|(kind, mask)| Exposure { kind, mask }).collect())
+}
+
+#[cfg(test)]
+mod certificate_tests {
+    use super::*;
+
+    #[test]
+    fn certificate_checks_all_three_node_single_boundary_rank_assignments() {
+        let nodes = [AllocationKind::Class, AllocationKind::Struct, AllocationKind::Closure];
+        let mut accepted = 0;
+        let mut rejected = 0;
+        for graph in 0..512_u16 {
+            let edges: Vec<_> = (0..9)
+                .filter(|&bit| graph & (1 << bit) != 0)
+                .map(|bit| (bit / 3, bit % 3)).collect();
+            for seed in 0..8_u8 {
+                let roots: Vec<_> = (0..3)
+                    .filter(|&i| seed & (1 << i) != 0)
+                    .map(|i| (i, Boundary::Return)).collect();
+                let expected = analyze(&nodes, &edges, &roots, Coverage::CompleteGraph).unwrap();
+                let mut witnesses = 0;
+                for assignment in 0..64_u32 {
+                    let mut ranks = [[None; 7]; 3];
+                    for (i, row) in ranks.iter_mut().enumerate() {
+                        let r = (assignment >> (2 * i)) & 3;
+                        if r != 3 {
+                            row[0] = Some(r);
+                        }
+                    }
+                    match verify_exposure_certificate(&nodes, &edges, &roots,
+                        Coverage::CompleteGraph, &ranks) {
+                        Ok(actual) => {
+                            assert_eq!(actual, expected);
+                            accepted += 1;
+                            witnesses += 1;
+                        }
+                        Err(_) => rejected += 1,
+                    }
+                }
+                assert!(witnesses > 0);
+            }
+        }
+        assert_eq!((accepted, rejected), (6_784, 255_360));
+    }
+
+    #[test]
+    fn mixed_bits_partial_and_cycles_fail_closed() {
+        let nodes = [AllocationKind::Closure, AllocationKind::CaptureCell, AllocationKind::Class];
+        let edges = [(0, 1), (1, 2), (2, 1)];
+        let roots = [(0, Boundary::Deferred), (2, Boundary::Return)];
+        let mut ranks = [[None; 7]; 3];
+        for (i, row) in ranks.iter_mut().enumerate() {
+            row[5] = Some(0);
+            row[6] = Some(i as u32);
+        }
+        ranks[2][0] = Some(0);
+        ranks[1][0] = Some(1);
+        let actual = verify_exposure_certificate(&nodes, &edges, &roots,
+            Coverage::PartialGraph, &ranks).unwrap();
+        assert_eq!(actual, analyze(&nodes, &edges, &roots, Coverage::PartialGraph).unwrap());
+        let mut missing_unknown = ranks;
+        missing_unknown[0][5] = None;
+        assert!(verify_exposure_certificate(&nodes, &edges, &roots,
+            Coverage::PartialGraph, &missing_unknown).is_err());
+        let mut invented_cycle = ranks;
+        invented_cycle[1][2] = Some(1);
+        invented_cycle[2][2] = Some(1);
+        assert!(verify_exposure_certificate(&nodes, &edges, &roots,
+            Coverage::PartialGraph, &invented_cycle).is_err());
+        assert!(verify_exposure_certificate(&nodes, &[(0, 3)], &roots,
+            Coverage::PartialGraph, &ranks).is_err());
+        assert!(verify_exposure_certificate(&nodes, &edges, &roots,
+            Coverage::PartialGraph, &ranks[..2]).is_err());
+    }
+}
