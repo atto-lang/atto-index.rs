@@ -68,6 +68,13 @@ The path, lineage, slice, and effects graph worklists admit at most
 returns an error, not a silently incomplete answer. This shared graph
 limit also applies to CLI queries using these routines.
 
+Call-tree, lineage, slice and effect traversal additionally limit each
+retained identity set to 4,096 distinct entries. Slice statement
+locations and added control seeds use the same ceiling. Duplicate
+identities do not consume additional slots. New entries beyond capacity
+return an explicit error without changing the set. These are per-set
+cardinality bounds, not aggregate byte or allocation limits.
+
 These are cooperative limits, not a hard process deadline or a memory
 quota. SQLite setup, filesystem work, refresh, compiler/PR subprocesses,
 individual row materialization, and total Rust allocations still require
