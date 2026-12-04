@@ -156,3 +156,42 @@ mod tests {
         assert!(snapshot_identity(&m, "a", -1, [1; 32], [2; 32]).is_err());
     }
 }
+
+/// Read source identity, semantic fact receipt and validated dependency
+/// manifest within one SQLite snapshot. This only binds an asserted graph to
+/// indexed facts; it cannot authenticate compiler output or prove extraction.
+pub fn current_scope_identity(
+    store: &crate::store::Store,
+    owner: &str,
+) -> Result<EscapeSnapshotIdentity> {
+    fn decode(s: &str) -> Result<[u8; 32]> {
+        if s.len() != 64 || !s.bytes().all(|b|
+            b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+        ) {
+            return Err("invalid indexed digest".into());
+        }
+        let mut out = [0; 32];
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&s[2*i..2*i+2], 16).map_err(crate::err)?;
+        }
+        Ok(out)
+    }
+    store.read_snapshot(|s| {
+        let snap = crate::dependency_store::current_in_snapshot(s)?
+            .ok_or("no current dependency manifest")?;
+        let (path, source, fact): (String, String, String) = s.conn.query_row(
+            "SELECT u.path,u.sha256,r.fact_sha256 FROM functions f
+             JOIN units u ON u.id=f.unit_id
+             JOIN unit_fact_receipts r ON r.unit_id=u.id WHERE f.key=?1",
+            [owner], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+        ).map_err(crate::err)?;
+        crate::facts::validate_unit_path(&path)?;
+        let mut h = Sha256::new();
+        h.update(b"atto-escape-indexed-source-v1\0");
+        field(&mut h, path.as_bytes());
+        h.update(decode(&source)?);
+        h.update(decode(&fact)?);
+        snapshot_identity(&snap.manifest, owner, snap.generation,
+            h.finalize().into(), decode(&snap.config_sha256)?)
+    })
+}
