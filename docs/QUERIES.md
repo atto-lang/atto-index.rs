@@ -34,3 +34,22 @@ The CLI forms are `atto-index <tool> ...` or `atto index <tool> ...`. The MCP to
 A conservative possibility is never reported as proven.
 
 One CLI/MCP tool response uses a single SQLite read transaction. Runtime attachments have their own database snapshots; no atomic cross-database commit is claimed. Direct and return flow labels describe static paths, not simultaneous value equality. A derived relation is not proof of inequality. All path feasibility remains structural until a sound value-versioned proof is available.
+
+## Stdio MCP session contract
+
+The server starts in a new session. Send an `initialize` request with
+protocolVersion, capabilities, and clientInfo (name and version), then
+`notifications/initialized` without an ID. Tool discovery and calls become
+available only after that handshake. Ping is allowed throughout. Duplicate
+initialization and requests using notification method names are rejected.
+An early initialized notification does not advance a new session.
+Request IDs must be strings or integers; parameters, when supplied, are objects.
+End the session by closing the stdio input.
+
+This is an admission boundary, not client authentication or subprocess
+cancellation. An opted-in refresh or PR analysis can still execute the configured
+compiler; the synchronous transport cannot interrupt a running tool.
+The wire limit includes the JSON-RPC envelope, text and structured results,
+escaping, error messages and the final newline (256 KiB). Requests are limited
+to 64 KiB including the newline. Tool schema limits are admission bounds,
+not process-wide resource guarantees.
