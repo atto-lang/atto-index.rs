@@ -1,0 +1,27 @@
+name: Parity receipt inventory reference audit
+on:
+  pull_request:
+    paths:
+      - 'tests/parity/pair_inventory.py'
+      - '.github/workflows/parity-inventory-audit.yml'
+permissions:
+  contents: read
+jobs:
+  inventory-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Execute exact-head Python inventory regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          python3 --version
+          python3 tests/parity/pair_inventory.py
+          python3 -O tests/parity/pair_inventory.py
+          echo HOST_INVENTORY_ONLY_NOT_COMPILER_PARITY
