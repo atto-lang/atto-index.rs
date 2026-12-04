@@ -1,0 +1,436 @@
+{
+  "schema": "atto-public-semantic-graph-execution-receipt-v1",
+  "scope": "Seven selected public straight-line graph, immutable-local and mutable-local fixtures; not private consumer execution, full CFG/SSA, or merge authorization.",
+  "carrier": {
+    "repository": "ores-dummy-org-3/atto-ci",
+    "pr": 50,
+    "head": "7acbeb46b4f7ca17d451a4cea85f019db5160331",
+    "workflow_blob": "3e87bc29b1348ab40f30e25add11d83dc3ab7215",
+    "run_id": 47423085382,
+    "job_id": 145356442986,
+    "conclusion": "success"
+  },
+  "producers": [
+    {
+      "producer": "rs",
+      "repository": "atto-lang/atto-source.rs",
+      "commit": "99935937ddf914c82f517264c453c184e3b39708",
+      "tree": "b8f54608643584be6aa3898c19e1e717056f82da"
+    },
+    {
+      "producer": "java",
+      "repository": "atto-lang/atto-source.java",
+      "commit": "473606254a04518d94efcd1714814ce359619743",
+      "tree": "c907ee2cd5780e45ea6a4c021cc1fb89fbbce377"
+    },
+    {
+      "producer": "llvm",
+      "repository": "atto-lang/atto-source.llvm",
+      "commit": "7be7f6d21936e3c489d77c2b417a75f030b0d485",
+      "tree": "125d1d3937f6a2e8f0fb4ab68a77d2fefb28b8bd"
+    },
+    {
+      "producer": "js",
+      "repository": "atto-lang/atto-source.js",
+      "commit": "95bdcf40e47c7d5553bf16eea873fb48db107687",
+      "tree": "7b461d320420b2093a8ceb9f9ccacfaabca10252"
+    },
+    {
+      "producer": "cranelift",
+      "repository": "atto-lang/atto-source.cranelift",
+      "commit": "480b23d827d999625d411cfd27dfe58f78573d2e",
+      "tree": "622c3ae2616b7abccca731d084ed42869175b310"
+    },
+    {
+      "producer": "forge",
+      "repository": "atto-lang/atto-source.forge",
+      "commit": "6840e46919eeb2debb30c934aab2c0cfe726fa4f",
+      "tree": "5d2cdddb6014e7d82672ac1fe667c40dca77ef96"
+    },
+    {
+      "producer": "net",
+      "repository": "atto-lang/atto-source.net",
+      "commit": "a2e27361b8bf7874be2ec4306639a7a1f2a9d22b",
+      "tree": "1705b7a2ffec791c757976ddc3398570a51072bd"
+    }
+  ],
+  "fixture_outputs": [
+    {
+      "profile": "graph",
+      "fixture": "ordered",
+      "producer": "rs",
+      "rows": 15,
+      "raw_jsonl_sha256": "fb2f65fa2c92e205a1e494196c362d8351049a14fc8a05e6e6459ec4c0d60ecc"
+    },
+    {
+      "profile": "graph",
+      "fixture": "ordered",
+      "producer": "java",
+      "rows": 15,
+      "raw_jsonl_sha256": "5458ec1a44a72439464ca606aa156a4d4ddc38be7ba18a5ab1ec345d685ad1a5"
+    },
+    {
+      "profile": "graph",
+      "fixture": "ordered",
+      "producer": "llvm",
+      "rows": 15,
+      "raw_jsonl_sha256": "1500b5fbad1724722fc278939b174c962fbde679f29db1cd991783232863c268"
+    },
+    {
+      "profile": "graph",
+      "fixture": "ordered",
+      "producer": "js",
+      "rows": 15,
+      "raw_jsonl_sha256": "9df64a5eff0f190b8fb349741fb59fd72e352a8ec8ae4535113d1bf333e1cd92"
+    },
+    {
+      "profile": "graph",
+      "fixture": "ordered",
+      "producer": "cranelift",
+      "rows": 15,
+      "raw_jsonl_sha256": "de331b646fb115bf0e9696420e185a59bd3e5d3512ad1dce6471dfaefe278fa7"
+    },
+    {
+      "profile": "graph",
+      "fixture": "ordered",
+      "producer": "forge",
+      "rows": 15,
+      "raw_jsonl_sha256": "8ee08e5513e391f3770e3db86f0a26197d8de6d90441d6759619efb06b07a555"
+    },
+    {
+      "profile": "graph",
+      "fixture": "ordered",
+      "producer": "net",
+      "rows": 15,
+      "raw_jsonl_sha256": "d51244309fc0f7f0a091b788b6103b326c3d70e29e471dbc4e43cd04cbc64531"
+    },
+    {
+      "profile": "graph",
+      "fixture": "reversed",
+      "producer": "rs",
+      "rows": 15,
+      "raw_jsonl_sha256": "c4b758f7bbee45e675122fafe2867c6d2e44d39ec1c5997de5dfb0479181adde"
+    },
+    {
+      "profile": "graph",
+      "fixture": "reversed",
+      "producer": "java",
+      "rows": 15,
+      "raw_jsonl_sha256": "797188067db2e5df42e448a10f8dc516f500b8d309d0e58bc54731eeba364c25"
+    },
+    {
+      "profile": "graph",
+      "fixture": "reversed",
+      "producer": "llvm",
+      "rows": 15,
+      "raw_jsonl_sha256": "c61dc87723d8a5faa3024103edaaead4256f80f5d01f89eb9421f9d3acdbd001"
+    },
+    {
+      "profile": "graph",
+      "fixture": "reversed",
+      "producer": "js",
+      "rows": 15,
+      "raw_jsonl_sha256": "6af5d04fc5dd228a2fa692827abcfc3835319550ab8ed7960698a9e5946a755f"
+    },
+    {
+      "profile": "graph",
+      "fixture": "reversed",
+      "producer": "cranelift",
+      "rows": 15,
+      "raw_jsonl_sha256": "b74fa562c4837c4181f1e3d96a374f1b908619fa47c2567c84001dc1b4de8d2e"
+    },
+    {
+      "profile": "graph",
+      "fixture": "reversed",
+      "producer": "forge",
+      "rows": 15,
+      "raw_jsonl_sha256": "9f7cb47d9cb3d50eef1cea56de64b8628ea0d38f0797543152d81971371b2fc5"
+    },
+    {
+      "profile": "graph",
+      "fixture": "reversed",
+      "producer": "net",
+      "rows": 15,
+      "raw_jsonl_sha256": "4c3570c760efd0030fa123bdd763f1f0b7c787892a7c768307f90c7a92866229"
+    },
+    {
+      "profile": "graph",
+      "fixture": "constant",
+      "producer": "rs",
+      "rows": 10,
+      "raw_jsonl_sha256": "1261e956110b1ef0861d6dcafebacfacb9c8f7b29014b11fba6544630709f4e5"
+    },
+    {
+      "profile": "graph",
+      "fixture": "constant",
+      "producer": "java",
+      "rows": 10,
+      "raw_jsonl_sha256": "4420f77b04b5968807d069a968d445fed68a197b24ba33b451706d8ae00b2a2d"
+    },
+    {
+      "profile": "graph",
+      "fixture": "constant",
+      "producer": "llvm",
+      "rows": 10,
+      "raw_jsonl_sha256": "a62b3fe63515e81559913f9c7f2ba8e93c855b7dc92df3aeda685b55e148b7e3"
+    },
+    {
+      "profile": "graph",
+      "fixture": "constant",
+      "producer": "js",
+      "rows": 10,
+      "raw_jsonl_sha256": "7db99861da1f452344653dddc8e587442665450a30560249935838d0c962ede1"
+    },
+    {
+      "profile": "graph",
+      "fixture": "constant",
+      "producer": "cranelift",
+      "rows": 10,
+      "raw_jsonl_sha256": "c6291beb24a1cb08d7a0342aa091369df17e9c3f8ed41bdc70e91893ff2fdf04"
+    },
+    {
+      "profile": "graph",
+      "fixture": "constant",
+      "producer": "forge",
+      "rows": 10,
+      "raw_jsonl_sha256": "533a58e6f134427b2ca07f36e45083b492c95fb2882d41e2db595ba8c9767c7e"
+    },
+    {
+      "profile": "graph",
+      "fixture": "constant",
+      "producer": "net",
+      "rows": 10,
+      "raw_jsonl_sha256": "b93d32436abefeebdf8aa5a7e6f4efc4941e33a6f9084e58a488dda0609c58c4"
+    },
+    {
+      "profile": "local",
+      "fixture": "copy",
+      "producer": "rs",
+      "rows": 4,
+      "raw_jsonl_sha256": "a4ec2ba05a11b51bcd1d603ecc3f141d8f3c706b2a99bccdf1536c47a854b374"
+    },
+    {
+      "profile": "local",
+      "fixture": "copy",
+      "producer": "java",
+      "rows": 4,
+      "raw_jsonl_sha256": "fadb1d950f9c6de653ea45866096478c2d8019923c86c58788040e84ebc1c15a"
+    },
+    {
+      "profile": "local",
+      "fixture": "copy",
+      "producer": "llvm",
+      "rows": 4,
+      "raw_jsonl_sha256": "3615670c766789ec924f0a6111b3a8f5645cd01d2bd2e2fc79e019a30f0684b3"
+    },
+    {
+      "profile": "local",
+      "fixture": "copy",
+      "producer": "js",
+      "rows": 4,
+      "raw_jsonl_sha256": "4f3e9514a3ae5dfcd3c1474acf02ea784ac5411cb6e5398f8550421218680ce8"
+    },
+    {
+      "profile": "local",
+      "fixture": "copy",
+      "producer": "cranelift",
+      "rows": 4,
+      "raw_jsonl_sha256": "6828f71feb5bbab981de472be334c0a877f49c640afdf5c679f7e34237840cdd"
+    },
+    {
+      "profile": "local",
+      "fixture": "copy",
+      "producer": "forge",
+      "rows": 4,
+      "raw_jsonl_sha256": "17cf86c144ec4a504103da2f0a24a3a36010daafabd98df57f9f2abdedd87862"
+    },
+    {
+      "profile": "local",
+      "fixture": "copy",
+      "producer": "net",
+      "rows": 4,
+      "raw_jsonl_sha256": "06eeaad009fe3191f11750f80c28ee30890e2c6f72ac16fecbba406a24161dfa"
+    },
+    {
+      "profile": "local",
+      "fixture": "repeated",
+      "producer": "rs",
+      "rows": 9,
+      "raw_jsonl_sha256": "63d87d436491fe7dec26355f00b1a739f2a853a08d3727297c53220e7b6d47d3"
+    },
+    {
+      "profile": "local",
+      "fixture": "repeated",
+      "producer": "java",
+      "rows": 9,
+      "raw_jsonl_sha256": "e5cadc16aa07c6019166a41d68f6a80f2778212b8b42023193605e49a0520a29"
+    },
+    {
+      "profile": "local",
+      "fixture": "repeated",
+      "producer": "llvm",
+      "rows": 9,
+      "raw_jsonl_sha256": "65a576f51bb839d843d82b5394f2ac93a400c3f143936ac29131462b612a3c3e"
+    },
+    {
+      "profile": "local",
+      "fixture": "repeated",
+      "producer": "js",
+      "rows": 9,
+      "raw_jsonl_sha256": "18b4b91147c1f696358c19d3661ee3c173ea1fe8e1627f5cf4c90cf94375bad5"
+    },
+    {
+      "profile": "local",
+      "fixture": "repeated",
+      "producer": "cranelift",
+      "rows": 9,
+      "raw_jsonl_sha256": "759fc0aa73116ae903a41e84abd77187f2ba8bddb45294fe01d275a6d0b565bc"
+    },
+    {
+      "profile": "local",
+      "fixture": "repeated",
+      "producer": "forge",
+      "rows": 9,
+      "raw_jsonl_sha256": "5d331f458e9f18f2b3c8f8fcc03ea62cc9e71f5630a7a0b12e0e18ab0de39fdf"
+    },
+    {
+      "profile": "local",
+      "fixture": "repeated",
+      "producer": "net",
+      "rows": 9,
+      "raw_jsonl_sha256": "8ce98a5531575389ff71e6bee879287911253fbf23132e5d15f72ef8ab8bd0a4"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "update",
+      "producer": "rs",
+      "rows": 8,
+      "raw_jsonl_sha256": "669f6a76bc64c441acebaceb11d1824092b96036fb6b2fcd03ce2975a5725bd9"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "update",
+      "producer": "java",
+      "rows": 8,
+      "raw_jsonl_sha256": "9624734ac3a2b00f5f3307366e5e82fd0b6798fa5e37ef2abdc3198ee582eaaf"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "update",
+      "producer": "llvm",
+      "rows": 8,
+      "raw_jsonl_sha256": "6b9536813bfdb25809a43c00e87eae70f7f67536893908c0b65df390799278a9"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "update",
+      "producer": "js",
+      "rows": 8,
+      "raw_jsonl_sha256": "59131cc9384f1f26c21a8357b6b2e1da5cd94bf1163eabc1c795f106f9c5260c"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "update",
+      "producer": "cranelift",
+      "rows": 8,
+      "raw_jsonl_sha256": "6cb4785591e41cf2791150a705db6e2839c6804744ea53698b4079de22566d85"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "update",
+      "producer": "forge",
+      "rows": 8,
+      "raw_jsonl_sha256": "a0aee8d50a1034169b275f8a0dcbfc425eabd73f70f51d6e1d9608fab4d3b722"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "update",
+      "producer": "net",
+      "rows": 8,
+      "raw_jsonl_sha256": "dfc69d95acb82c9f2c3075f1a99017c001d72515ece11e9bbbfbaef2a573f104"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "copy-update",
+      "producer": "rs",
+      "rows": 11,
+      "raw_jsonl_sha256": "00ae6282ac0d453da4d903947808a6164cfb74c8ad71071650d030249a222be8"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "copy-update",
+      "producer": "java",
+      "rows": 11,
+      "raw_jsonl_sha256": "ed042c4337432afc1ae31522bebf9340a7afbc3aab7cc85d86d7b85e08688564"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "copy-update",
+      "producer": "llvm",
+      "rows": 11,
+      "raw_jsonl_sha256": "c8179a1fb54a7a63bec561d7723c89ec6f015ebba2501730dbe77ecc04bd488d"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "copy-update",
+      "producer": "js",
+      "rows": 11,
+      "raw_jsonl_sha256": "93c4db6a9d941d735485c5963f0107196982dc65a8ab0fe78d79287ccac2fbb5"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "copy-update",
+      "producer": "cranelift",
+      "rows": 11,
+      "raw_jsonl_sha256": "57124128e26da02a87d0e83bb53e4d18b3ade07b90054a4ddb7a211672c3050f"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "copy-update",
+      "producer": "forge",
+      "rows": 11,
+      "raw_jsonl_sha256": "338f8c6eae577e3a2fdb77338c27bbe7d4a4ef20a0bb471cd3f9e9b1e6da6f64"
+    },
+    {
+      "profile": "mutable",
+      "fixture": "copy-update",
+      "producer": "net",
+      "rows": 11,
+      "raw_jsonl_sha256": "fb6843de047ee2b1f5bb314c6e1414e4e6d06d31bd4b1a257c64089455bcbbf6"
+    }
+  ],
+  "summary": {
+    "pairs": 147,
+    "required": 147,
+    "profiles": [
+      {
+        "profile": "graph",
+        "pairs": 63,
+        "required": 63,
+        "failures": []
+      },
+      {
+        "profile": "local",
+        "pairs": 42,
+        "required": 42,
+        "controls": 26,
+        "failures": []
+      },
+      {
+        "profile": "mutable",
+        "pairs": 42,
+        "required": 42,
+        "controls": 38,
+        "failures": []
+      }
+    ],
+    "oracle_mutation_controls": 144,
+    "targeted_regressions": {
+      "js": 20,
+      "rs": 7,
+      "llvm": 1,
+      "cranelift": 7,
+      "forge": 3
+    }
+  }
+}
