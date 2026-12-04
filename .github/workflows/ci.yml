@@ -40,6 +40,8 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/parity-pairs
           z3 -smt2 formal/parity_seven_inventory.smt2 > /tmp/parity-seven
           printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/parity-seven
+          z3 -smt2 formal/parity_pair_rank.smt2 > /tmp/parity-rank
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat | diff - /tmp/parity-rank
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
