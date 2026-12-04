@@ -11,7 +11,7 @@ pub enum Service { Coverage, Index }
 pub struct Query { pub name: String, pub args: Value }
 
 #[derive(Clone, Copy)]
-enum Kind { Text, Digest, Limit, Depth, Ordinal, Cursor }
+enum Kind { Text, Digest, Limit, Depth, Ordinal, Cursor, EscapeBoundary }
 type Field = (&'static str, Kind, bool);
 use Kind::*;
 fn fields(service: Service, name: &str) -> Option<&'static [Field]> {
@@ -28,7 +28,7 @@ fn fields(service: Service, name: &str) -> Option<&'static [Field]> {
         (Service::Index, "atto_index_slice" | "atto_index_observed_slice") => &[("at", Text, true), ("direction", Text, false), ("max_depth", Depth, false), ("limit", Limit, false)],
         (Service::Index, "atto_index_effects") => &[("target", Text, true), ("depth", Depth, false)],
         (Service::Index, "atto_index_explain_non_execution") => &[("at", Text, true)],
-        (Service::Index, "atto_index_escape_explain") => &[("owner", Text, true), ("allocation_id", Digest, true), ("boundary", Text, true)],
+        (Service::Index, "atto_index_escape_explain") => &[("owner", Text, true), ("allocation_id", Digest, true), ("boundary", EscapeBoundary, true)],
         (Service::Index, "atto_index_coverage_maps") => &[("after", Cursor, false), ("limit", Limit, false)],
         (Service::Index, "atto_index_coverage_gaps" | "atto_index_coverage_links") => &[("map_id", Digest, true), ("after", Ordinal, false), ("limit", Limit, false)],
         _ => return None,
@@ -39,6 +39,7 @@ fn valid(kind: Kind, v: &Value) -> bool {
         Text | Cursor => v.as_str().is_some_and(|s| s.len() <= 512 && !s.chars().any(char::is_control)
             && (matches!(kind, Cursor) || !s.is_empty())),
         Digest => v.as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+        EscapeBoundary => v.as_str().is_some_and(|s| matches!(s, "return" | "longer_lived_store" | "suspension" | "actor_task" | "foreign" | "unknown" | "deferred")),
         Limit => v.as_u64().is_some_and(|n| (1..=100).contains(&n)),
         Depth => v.as_u64().is_some_and(|n| (1..=8).contains(&n)),
         Ordinal => v.as_i64().is_some_and(|n| (-1..=1_000_000).contains(&n)),
