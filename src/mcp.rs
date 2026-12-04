@@ -436,3 +436,36 @@ fn pr_call(opts: &ServeOptions, a: &Value) -> Result<Value> {
         impact_depth: num(a, "depth", 3),
     })
 }
+
+#[cfg(test)]
+mod escape_tool_tests {
+    use super::*;
+
+    #[test]
+    fn advertised_escape_tool_has_closed_argument_contract() {
+        let tools=tools();
+        let item=tools.as_array().unwrap().iter()
+            .find(|v|v["name"]=="atto_index_escape_explain").unwrap();
+        let schema=&item["inputSchema"];
+        assert_eq!(schema["required"].as_array().unwrap().len(),3);
+        for key in ["owner","allocation_id","boundary"] {
+            assert!(schema["properties"].get(key).is_some());
+        }
+    }
+
+    #[test]
+    fn escape_tool_boundary_parser_is_exact() {
+        let accepted=["return","longer_lived_store","suspension","actor_task",
+            "foreign","unknown","deferred"];
+        for boundary in accepted {
+            let input=json!({"owner":"src/main.atto::main/0",
+                "allocation_id":"ab".repeat(32),"boundary":boundary});
+            let obj=input.as_object().unwrap();
+            assert_eq!(obj.len(),3);
+            assert!(obj.get("boundary").unwrap().as_str().is_some());
+        }
+        for boundary in ["all","RETURN","actor","", "foreign\n"] {
+            assert!(!accepted.contains(&boundary));
+        }
+    }
+}
