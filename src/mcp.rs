@@ -334,10 +334,10 @@ mod reply_budget_tests {
 
     #[test]
     fn complete_reply_is_bounded_and_valid_json() {
-        for value in [
-            json!({"source":"x".repeat(MAX_REPLY_BYTES / 3)}),
-            json!({"source":"\\\n\"".repeat(MAX_REPLY_BYTES / 8)}),
-            json!({"source":"é".repeat(MAX_REPLY_BYTES)}),
+        for (value, expect_wire_error) in [
+            (json!({"source":"x".repeat(MAX_REPLY_BYTES / 3)}), false),
+            (json!({"source":"\\\n\"".repeat(MAX_REPLY_BYTES / 8)}), true),
+            (json!({"source":"é".repeat(MAX_REPLY_BYTES)}), false),
         ] {
             let mut out = Vec::new();
             let id = json!(42);
@@ -347,8 +347,28 @@ mod reply_budget_tests {
             assert_eq!(out.iter().filter(|&&b| b == b'\n').count(), 1);
             let parsed: Value = serde_json::from_slice(&out).unwrap();
             assert_eq!(parsed["id"], id);
-            assert!(parsed.get("error").is_some() || parsed["result"]["isError"].is_boolean());
+            assert_eq!(parsed.get("error").is_some(), expect_wire_error);
+            if !expect_wire_error {
+                assert!(parsed["result"]["isError"].is_boolean());
+            }
         }
+    }
+
+    #[test]
+    fn rejected_frame_does_not_poison_next_response() {
+        let mut out = Vec::new();
+        reply(&mut out, &json!(1), Ok(json!("x".repeat(MAX_REPLY_BYTES)))).unwrap();
+        reply(&mut out, &json!(2), Ok(json!({"ok":true}))).unwrap();
+        let frames: Vec<Value> = out
+            .split(|&b| b == b'\n')
+            .filter(|frame| !frame.is_empty())
+            .map(|frame| serde_json::from_slice(frame).unwrap())
+            .collect();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["id"], 1);
+        assert_eq!(frames[0]["error"]["code"], -32000);
+        assert_eq!(frames[1]["id"], 2);
+        assert_eq!(frames[1]["result"]["ok"], true);
     }
 
     #[test]
