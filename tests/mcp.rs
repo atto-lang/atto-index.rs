@@ -50,6 +50,13 @@ fn a5_mcp_stdio_roundtrip() {
         stdin: child.stdin.take().unwrap(),
         out: BufReader::new(child.stdout.take().unwrap()),
     };
+    // Premature notifications and tool requests must not authorize dispatch.
+    c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let early = c.rpc(json!({"jsonrpc":"2.0","id":100,"method":"tools/list"}));
+    assert_eq!(early["id"], 100);
+    assert_eq!(early["error"]["code"], -32002);
+    let invalid = c.rpc(json!({"jsonrpc":"2.0","id":101,"method":"initialize","params":{}}));
+    assert_eq!(invalid["error"]["code"], -32602);
     let init = c.rpc(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}));
     assert_eq!(init["result"]["serverInfo"]["name"], "atto-index");
     // Verify framing and identifier correlation on the real stdio transport.
@@ -63,9 +70,26 @@ fn a5_mcp_stdio_roundtrip() {
     assert_eq!(parsed["id"], long_id);
     assert_eq!(parsed["result"], json!({}));
 
+    let early = c.rpc(json!({"jsonrpc":"2.0","id":102,"method":"tools/list"}));
+    assert_eq!(early["error"]["code"], -32002);
+    let repeated = c.rpc(json!({"jsonrpc":"2.0","id":103,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}));
+    assert_eq!(repeated["error"]["code"], -32600);
+    // Requests carrying notification method names cannot advance the handshake.
+    let bad_notification = c.rpc(json!({"jsonrpc":"2.0","id":104,"method":"notifications/initialized"}));
+    assert_eq!(bad_notification["error"]["code"], -32600);
+    let early = c.rpc(json!({"jsonrpc":"2.0","id":105,"method":"tools/list"}));
+    assert_eq!(early["error"]["code"], -32002);
     c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})); // no reply expected
     let tools = c.rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
     assert_eq!(tools["id"], 2, "a notification must not produce a response");
+    let invalid_params = c.rpc(json!({"jsonrpc":"2.0","id":106,"method":"tools/list","params":[]}));
+    assert_eq!(invalid_params["error"]["code"], -32602);
+    let invalid_id = c.rpc(json!({"jsonrpc":"2.0","id":1.5,"method":"ping"}));
+    assert_eq!(invalid_id["id"], Value::Null);
+    assert_eq!(invalid_id["error"]["code"], -32600);
+    let ping = c.rpc(json!({"jsonrpc":"2.0","id":107,"method":"ping"}));
+    assert_eq!(ping["result"], json!({}));
+
     let names: Vec<&str> = tools["result"]["tools"]
         .as_array()
         .unwrap()
