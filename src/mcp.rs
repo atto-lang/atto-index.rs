@@ -672,7 +672,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let req: Value = match serde_json::from_str(line) {
+        let req: Value = match crate::strict_json::parse(line) {
             Ok(v) => v,
             Err(e) => {
                 reply(
