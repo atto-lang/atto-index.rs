@@ -40,6 +40,19 @@ fn a5_mcp_stdio_roundtrip() {
         .status()
         .unwrap();
     assert!(st.success());
+    // Direct typed calls (the CLI entry), both AQL adapters, and stdio use
+    // the same leaf budget owner. Exercise repeat calls and parse recovery.
+    let store = atto_index::store::Store::open_readonly(&db).unwrap();
+    let expected = atto_index::mcp::call_tool(&store, None, "atto_index_resolve",
+        &json!({"target":"main","limit":50})).unwrap();
+    let legacy = atto_index::mcp::call_tool(&store, None, "execute_aql",
+        &json!({"query":"call atto_index_resolve\ntarget = \"main\""})).unwrap();
+    assert_eq!(legacy, expected);
+    let preview = "FROM index.symbol WHERE target eq \"main\" LIMIT 50";
+    assert_eq!(atto_index::web_queries::query(&store, preview).unwrap(), expected);
+    assert!(atto_index::web_queries::query(&store, "not a query").is_err());
+    assert_eq!(atto_index::web_queries::query(&store, preview).unwrap(), expected);
+    drop(store);
     let mut child = Command::new(env!("CARGO_BIN_EXE_atto-index"))
         .args(["serve", "--mcp", "--db", db.to_str().unwrap()])
         .stdin(Stdio::piped())
