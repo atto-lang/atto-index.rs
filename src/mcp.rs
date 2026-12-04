@@ -130,11 +130,17 @@ pub fn call_tool(
         }
         return crate::web_queries::query(store, text(a, "query")?);
     }
-    // Coverage helpers already own their complete multi-database read transaction.
-    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links") {
-        return call_tool_snapshot(store,root,name,a);
-    }
-    store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
+    // All public typed dispatch lanes share one leaf budget owner. AQL
+    // adapters above resolve to a typed leaf before entering either scope.
+    crate::query::with_materialization_budget(|| {
+        store.with_query_budget(|| {
+            // Coverage helpers own their complete multi-database read transaction.
+            if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links") {
+                return call_tool_snapshot(store,root,name,a);
+            }
+            store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
+        })
+    })
 }
 fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Value)->Result<Value>{
     let ix = Index::new(&store.conn);
@@ -767,15 +773,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     for (alias, path) in &opts.attach {
                         store.attach_readonly(alias, path)?;
                     }
-                    // The AQL preview owns the same SQLite progress hook itself.
-                    // Do not nest hook scopes: the inner reset would remove the outer hook.
-                    crate::query::with_materialization_budget(|| {
-                        if name == "atto_query" {
-                            call_tool(&store, opts.root.as_deref(), &name, &args)
-                        } else {
-                            store.with_query_budget(|| call_tool(&store, opts.root.as_deref(), &name, &args))
-                        }
-                    })
+                    call_tool(&store, opts.root.as_deref(), &name, &args)
                 })();
                 Ok(tool_response(r))
             }
