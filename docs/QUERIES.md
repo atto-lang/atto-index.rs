@@ -56,10 +56,11 @@ not process-wide resource guarantees.
 
 ### Query execution limits
 
-Stdio typed queries use the existing SQLite progress budget (2,000
-callbacks at a 1,000-instruction interval, with a two-second elapsed-time
-threshold). The AQL preview already owns its own progress hook and is
-not wrapped again. A recorded interruption or late completion rejects
+Public typed query dispatch (MCP, CLI, and both AQL adapters) owns
+one SQLite progress budget (2,000 callbacks at a 1,000-instruction
+interval, with a two-second elapsed-time threshold). AQL adapters
+resolve to a typed leaf before the scope opens; they do not install a
+second progress hook. A recorded interruption or late completion rejects
 the result even if an inner query suppressed the SQL error.
 The callback is reset on scope exit.
 
@@ -84,7 +85,7 @@ not actual allocator accounting. The full row is checked before copying
 its values. Budget errors in graph coverage and actor label queries
 propagate instead of being suppressed.
 
-The synchronous MCP query dispatch additionally enforces a 32 MiB
+The shared synchronous typed query dispatch additionally enforces a 32 MiB
 cumulative logical charge across statements that use the shared row
 materializer. Exhaustion is sticky until request scope exit, even if
 an inner caller ignores the error. Scopes cannot nest and reset on
