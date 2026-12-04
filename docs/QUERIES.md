@@ -53,3 +53,22 @@ The wire limit includes the JSON-RPC envelope, text and structured results,
 escaping, error messages and the final newline (256 KiB). Requests are limited
 to 64 KiB including the newline. Tool schema limits are admission bounds,
 not process-wide resource guarantees.
+
+### Query execution limits
+
+Stdio typed queries use the existing SQLite progress budget (2,000
+callbacks at a 1,000-instruction interval, with a two-second elapsed-time
+threshold). The AQL preview already owns its own progress hook and is
+not wrapped again. A recorded interruption or late completion rejects
+the result even if an inner query suppressed the SQL error.
+The callback is reset on scope exit.
+
+The path, lineage, slice, and effects graph worklists admit at most
+4,096 pending entries; exceeding the pending or initial seed limit
+returns an error, not a silently incomplete answer. This shared graph
+limit also applies to CLI queries using these routines.
+
+These are cooperative limits, not a hard process deadline or a memory
+quota. SQLite setup, filesystem work, refresh, compiler/PR subprocesses,
+individual row materialization, and total Rust allocations still require
+separate containment. 
