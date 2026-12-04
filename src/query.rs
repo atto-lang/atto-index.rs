@@ -22,6 +22,52 @@ pub struct Index<'a> {
 
 type Row = Map<String, Value>;
 
+// Per-statement materialization admission. The charge is a conservative
+// logical payload allowance, not a measurement of allocator or SQLite memory.
+const MAX_MATERIALIZED_ROWS: usize = 16_384;
+const MAX_MATERIALIZED_COLUMNS: usize = 256;
+const MAX_CELL_BYTES: usize = 1024 * 1024;
+const MAX_MATERIALIZED_CHARGE: usize = 8 * 1024 * 1024;
+
+fn charge(used: usize, cost: usize, cap: usize) -> Result<usize> {
+    let remaining = cap.checked_sub(used).ok_or("index materialization budget exhausted")?;
+    if cost > remaining {
+        return Err("index materialization budget exhausted".into());
+    }
+    used.checked_add(cost).ok_or_else(|| "index materialization budget exhausted".into())
+}
+
+fn materialize_row(
+    row: &rusqlite::Row<'_>,
+    names: &[String],
+    used: &mut usize,
+) -> Result<Row> {
+    let mut next = charge(*used, 64, MAX_MATERIALIZED_CHARGE)?;
+    // Preflight every cell before allocating any owned values for this row.
+    for (i, name) in names.iter().enumerate() {
+        let v = row.get_ref(i).map_err(err)?;
+        let payload = match v {
+            ValueRef::Text(bytes) => {
+                if bytes.len() > MAX_CELL_BYTES {
+                    return Err("index cell budget exhausted".into());
+                }
+                // Lossy UTF-8 conversion can expand an invalid byte to U+FFFD.
+                bytes.len().checked_mul(3).ok_or("index cell budget exhausted")?
+            }
+            _ => 32,
+        };
+        next = charge(next, 64, MAX_MATERIALIZED_CHARGE)?;
+        next = charge(next, name.len(), MAX_MATERIALIZED_CHARGE)?;
+        next = charge(next, payload, MAX_MATERIALIZED_CHARGE)?;
+    }
+    let mut result = Map::new();
+    for (i, name) in names.iter().enumerate() {
+        result.insert(name.clone(), to_json(row.get_ref(i).map_err(err)?));
+    }
+    *used = next;
+    Ok(result)
+}
+
 fn to_json(v: ValueRef<'_>) -> Value {
     match v {
         ValueRef::Null => Value::Null,
@@ -118,15 +164,18 @@ impl<'a> Index<'a> {
 
     pub fn all(&self, sql: &str, params: &[&dyn ToSql]) -> Result<Vec<Row>> {
         let mut st = self.conn.prepare_cached(sql).map_err(err)?;
+        if st.column_count() > MAX_MATERIALIZED_COLUMNS {
+            return Err("index column budget exhausted".into());
+        }
         let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
         let mut rows = st.query(params).map_err(err)?;
         let mut out = Vec::new();
+        let mut used = 0;
         while let Some(r) = rows.next().map_err(err)? {
-            let mut m = Map::new();
-            for (i, n) in names.iter().enumerate() {
-                m.insert(n.clone(), to_json(r.get_ref(i).map_err(err)?));
+            if out.len() >= MAX_MATERIALIZED_ROWS {
+                return Err("index row budget exhausted".into());
             }
-            out.push(m);
+            out.push(materialize_row(r, &names, &mut used)?);
         }
         Ok(out)
     }
@@ -585,10 +634,14 @@ impl<'a> Index<'a> {
                 break;
             }
         }
-        let partial: Vec<Value> = seen.iter().filter_map(|k| self.function_row(k).ok().flatten())
-            .filter(|r| sv(r, "coverage") != "full")
-            .map(|r| json!({"fn": sv(&r, "qname"), "gaps": serde_json::from_str::<Value>(sv(&r, "gaps")).unwrap_or(Value::Null)}))
-            .collect();
+        let mut partial = Vec::new();
+        for k in &seen {
+            if let Some(r) = self.function_row(k)? {
+                if sv(&r, "coverage") != "full" {
+                    partial.push(json!({"fn": sv(&r, "qname"), "gaps": serde_json::from_str::<Value>(sv(&r, "gaps")).unwrap_or(Value::Null)}));
+                }
+            }
+        }
         Ok(
             json!({"root": self.fn_label(&root)?, "root_key": root, "direction": if reverse {"callers"} else {"callees"},
             "edges": edges, "truncated": truncated, "partial_coverage": partial,
@@ -741,12 +794,14 @@ impl<'a> Index<'a> {
                 .filter(|(_, p)| p.len() > 1)
                 .map(|(c, _)| c)
                 .collect();
-            let partial: Vec<String> = fns
-                .iter()
-                .filter_map(|k| self.function_row(k).ok().flatten())
-                .filter(|r| sv(r, "coverage") != "full")
-                .map(|r| sv(&r, "qname").to_string())
-                .collect();
+            let mut partial = Vec::new();
+            for k in &fns {
+                if let Some(r) = self.function_row(k)? {
+                    if sv(&r, "coverage") != "full" {
+                        partial.push(sv(&r, "qname").to_string());
+                    }
+                }
+            }
             paths.push(json!({
                 "entry": self.fn_label(&entry)?, "entry_kind": kind, "sequence": seq, "steps": steps,
                 "conditions": conds,
@@ -1083,8 +1138,10 @@ impl<'a> Index<'a> {
                 }
             }
             let spat = format!("%::actor:{actor}");
-            let spawners: Vec<Value> = self.all("SELECT c.fn, c.line, u.path unit FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee LIKE ?1 AND c.call_kind='spawn'", &[&spat])?
-                .iter().map(|c| json!({"from": self.fn_label(sv(c, "fn")).unwrap_or_default(), "at": format!("{}:{}", sv(c, "unit"), iv(c, "line"))})).collect();
+            let mut spawners = Vec::new();
+            for c in self.all("SELECT c.fn, c.line, u.path unit FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee LIKE ?1 AND c.call_kind='spawn'", &[&spat])? {
+                spawners.push(json!({"from": self.fn_label(sv(&c, "fn"))?, "at": format!("{}:{}", sv(&c, "unit"), iv(&c, "line"))}));
+            }
             let fpat = format!("%::field:{actor}.%");
             let fields = self.all("SELECT field, access, count(*) n FROM field_refs WHERE field LIKE ?1 GROUP BY field, access ORDER BY field", &[&fpat])?;
             let mut outgoing = Vec::new();
@@ -1150,20 +1207,23 @@ impl<'a> Index<'a> {
         if !st.readonly() {
             return Err("statement is not read-only".into());
         }
+        if st.column_count() > MAX_MATERIALIZED_COLUMNS {
+            return Err("index column budget exhausted".into());
+        }
         let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
         let mut rows = st.query([]).map_err(err)?;
         let mut out = Vec::new();
         let mut truncated = false;
+        let mut used = 0;
         while let Some(r) = rows.next().map_err(err)? {
             if out.len() >= limit {
                 truncated = true;
                 break;
             }
-            let mut m = Map::new();
-            for (i, n) in names.iter().enumerate() {
-                m.insert(n.clone(), to_json(r.get_ref(i).map_err(err)?));
+            if out.len() >= MAX_MATERIALIZED_ROWS {
+                return Err("index row budget exhausted".into());
             }
-            out.push(Value::Object(m));
+            out.push(Value::Object(materialize_row(r, &names, &mut used)?));
         }
         Ok(json!({"columns": names, "rows": out, "truncated": truncated}))
     }
@@ -1362,5 +1422,49 @@ mod context_budget_tests {
         assert_eq!(admit_context_cost(0, approximate_tokens(&shrunk), 201), None);
         assert_eq!(approximate_tokens(&json!("é")), 1);
         assert_eq!(approximate_tokens(&json!("abc")), 2);
+    }
+}
+
+#[cfg(test)]
+mod materialization_tests {
+    use super::*;
+
+    #[test]
+    fn charge_admission_matches_widened_reference() {
+        for cap in 0..=32 {
+            for used in 0..=34 {
+                for cost in 0..=34 {
+                    let sum = used as u128 + cost as u128;
+                    assert_eq!(charge(used, cost, cap).ok(), (sum <= cap as u128).then_some(sum as usize));
+                }
+            }
+        }
+        assert!(charge(usize::MAX, 1, usize::MAX).is_err());
+        assert_eq!(charge(usize::MAX - 1, 1, usize::MAX).unwrap(), usize::MAX);
+    }
+
+    #[test]
+    fn materialization_preserves_normal_values_and_rejects_over_budget() {
+        let conn = Connection::open_in_memory().unwrap();
+        let index = Index::new(&conn);
+        let rows = index.all("SELECT 'é' label, 7 n", &[]).unwrap();
+        assert_eq!(rows[0]["label"], "é");
+        assert_eq!(rows[0]["n"], 7);
+        let oversized = "a".repeat(MAX_CELL_BYTES + 1);
+        assert!(index.all("SELECT ?1 label", &[&oversized]).is_err());
+        assert!(index.sql(&format!("SELECT printf('%0{}d', 1) label", MAX_CELL_BYTES + 1), 1).is_err());
+        assert_eq!(index.all("SELECT 42 n", &[]).unwrap()[0]["n"], 42);
+    }
+
+    #[test]
+    fn row_budget_is_enforced_without_returning_partial_typed_results() {
+        let conn = Connection::open_in_memory().unwrap();
+        let index = Index::new(&conn);
+        let sql = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<16385) SELECT x FROM n";
+        assert!(index.all(sql, &[]).is_err());
+        assert!(index.sql(sql, MAX_MATERIALIZED_ROWS + 1).is_err());
+        let limited = index.sql(sql, 10).unwrap();
+        assert_eq!(limited["rows"].as_array().unwrap().len(), 10);
+        assert_eq!(limited["truncated"], true);
     }
 }
