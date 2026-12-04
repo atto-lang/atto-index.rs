@@ -484,3 +484,144 @@ mod certificate_tests {
             Coverage::PartialGraph, &ranks[..2]).is_err());
     }
 }
+
+/// Construct shortest-path ranks for all seven independent boundaries.
+/// The certificate checker is intentionally separate from this producer.
+/// Partial coverage adds Unknown roots at every node.
+pub fn generate_exposure_certificate(
+    nodes: &[AllocationKind],
+    edges: &[(usize, usize)],
+    roots: &[(usize, Boundary)],
+    coverage: Coverage,
+) -> Result<Vec<EscapeRanks>> {
+    let n = nodes.len();
+    if n > MAX_NODES || edges.len() > MAX_EDGES || roots.len() > MAX_EDGES {
+        return Err("escape certificate inventory exceeds limits".into());
+    }
+    if edges.iter().any(|&(a, b)| a >= n || b >= n)
+        || roots.iter().any(|&(a, _)| a >= n)
+    {
+        return Err("escape certificate endpoint out of bounds".into());
+    }
+    let mut successors = vec![Vec::new(); n];
+    for &(a, b) in edges {
+        successors[a].push(b);
+    }
+    let mut ranks: Vec<EscapeRanks> = vec![[None; 7]; n];
+    if coverage == Coverage::PartialGraph {
+        for row in &mut ranks {
+            row[5] = Some(0);
+        }
+    }
+    for &(node, boundary) in roots {
+        let bit = (boundary as u8).trailing_zeros() as usize;
+        ranks[node][bit] = Some(0);
+    }
+    for bit in 0..7 {
+        let mut queue: VecDeque<usize> = ranks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| row[bit].is_some().then_some(i))
+            .collect();
+        while let Some(a) = queue.pop_front() {
+            let next = ranks[a][bit].ok_or("missing queued rank")? + 1;
+            for &b in &successors[a] {
+                if ranks[b][bit].is_none() {
+                    if next as usize >= n {
+                        return Err("escape certificate rank exceeds graph".into());
+                    }
+                    ranks[b][bit] = Some(next);
+                    queue.push_back(b);
+                }
+            }
+        }
+    }
+    Ok(ranks)
+}
+
+#[cfg(test)]
+mod generator_tests {
+    use super::*;
+
+    #[test]
+    fn exhaustive_generator_replays_independent_oracle() {
+        let nodes = [
+            AllocationKind::Class,
+            AllocationKind::Struct,
+            AllocationKind::Closure,
+        ];
+        for graph in 0..512_u16 {
+            let edges: Vec<_> = (0..9)
+                .filter(|&bit| graph & (1 << bit) != 0)
+                .map(|bit| (bit / 3, bit % 3))
+                .collect();
+            for a in 0..8_u8 {
+                for b in 0..8_u8 {
+                    let mut roots = Vec::new();
+                    for i in 0..3 {
+                        if a & (1 << i) != 0 {
+                            roots.push((i, Boundary::Return));
+                        }
+                        if b & (1 << i) != 0 {
+                            roots.push((i, Boundary::Deferred));
+                        }
+                    }
+                    for coverage in [Coverage::CompleteGraph, Coverage::PartialGraph] {
+                        let ranks = generate_exposure_certificate(&nodes, &edges, &roots, coverage)
+                            .unwrap();
+                        let actual = verify_exposure_certificate(
+                            &nodes, &edges, &roots, coverage, &ranks
+                        ).unwrap();
+                        assert_eq!(actual, analyze(&nodes, &edges, &roots, coverage).unwrap());
+                        for (j, row) in ranks.iter().enumerate() {
+                            for (mask, bit) in [(a, 0), (b, 6)] {
+                                let seeds = (0..3).filter(|i| mask & (1 << i) != 0);
+                                let expected = if mask & (1 << j) != 0 {
+                                    Some(0)
+                                } else if seeds.clone().any(|i| edges.contains(&(i, j))) {
+                                    Some(1)
+                                } else if seeds.clone().any(|i| {
+                                    (0..3).any(|k| edges.contains(&(i,k)) && edges.contains(&(k,j)))
+                                }) {
+                                    Some(2)
+                                } else {
+                                    None
+                                };
+                                assert_eq!(row[bit], expected);
+                            }
+                            assert_eq!(row[5], if coverage == Coverage::PartialGraph {
+                                Some(0)
+                            } else {
+                                None
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn maximum_chain_and_all_boundary_bits() {
+        let nodes = vec![AllocationKind::CaptureCell; MAX_NODES];
+        let edges: Vec<_> = (0..MAX_NODES - 1).rev().map(|i| (i, i+1)).collect();
+        let boundaries = [
+            Boundary::Return, Boundary::LongerLivedStore, Boundary::Suspension,
+            Boundary::ActorOrTask, Boundary::ForeignOrOpaque, Boundary::Unknown,
+            Boundary::Deferred,
+        ];
+        let roots: Vec<_> = boundaries.into_iter().map(|b| (0,b)).collect();
+        let ranks = generate_exposure_certificate(&nodes, &edges, &roots,
+            Coverage::CompleteGraph).unwrap();
+        assert_eq!(ranks[MAX_NODES - 1], [Some((MAX_NODES - 1) as u32); 7]);
+        let exposures = verify_exposure_certificate(&nodes, &edges, &roots,
+            Coverage::CompleteGraph, &ranks).unwrap();
+        assert!(exposures.iter().all(|e| e.mask == 127));
+        assert!(generate_exposure_certificate(&nodes, &[(0,MAX_NODES)], &roots,
+            Coverage::CompleteGraph).is_err());
+        assert!(generate_exposure_certificate(&[], &[], &roots,
+            Coverage::CompleteGraph).is_err());
+        assert!(generate_exposure_certificate(&[], &[], &[],
+            Coverage::PartialGraph).unwrap().is_empty());
+    }
+}
