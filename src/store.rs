@@ -119,7 +119,12 @@ impl Store {
     /// Budget for typed AQL queries, on the host only. An interrupted
     /// statement returns an error, never partial qualifying evidence.
     pub fn with_query_budget<T>(&self, query: impl FnOnce() -> Result<T>) -> Result<T> {
-        crate::query_budget::run(&self.conn, 2000, std::time::Duration::from_secs(2), query)
+        let (result, exhausted) =
+            crate::query_budget::run(&self.conn, 2000, std::time::Duration::from_secs(2), query);
+        if exhausted {
+            return Err("index query execution budget exhausted".into());
+        }
+        result
     }
 
     pub fn read_snapshot<T>(&self, read: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
