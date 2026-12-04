@@ -84,6 +84,19 @@ impl Target {
 
 const ENTRY_QNAMES: &[&str] = &["main"];
 
+// Bound pending graph work separately from the requested output limit.
+// Exhaustion is an error, not a complete answer with silently omitted edges.
+const MAX_PENDING_GRAPH_ITEMS: usize = 4096;
+
+fn reserve_graph_item(pending: usize) -> Result<()> {
+    if pending >= MAX_PENDING_GRAPH_ITEMS {
+        Err("index graph worklist budget exhausted".into())
+    } else {
+        Ok(())
+    }
+}
+
+
 impl<'a> Index<'a> {
     pub fn new(conn: &'a Connection) -> Self {
         Index { conn }
@@ -680,6 +693,7 @@ impl<'a> Index<'a> {
                     guard: c.get("guard").and_then(Value::as_str).map(str::to_string),
                     unit: sv(&c, "unit").into(),
                 });
+                reserve_graph_item(queue.len())?;
                 queue.push_back((caller, h));
             }
         }
@@ -774,6 +788,9 @@ impl<'a> Index<'a> {
             "down" => vec!["down"],
             _ => vec!["up", "down"],
         } {
+            if seeds.len() > MAX_PENDING_GRAPH_ITEMS {
+                return Err("index graph seed budget exhausted".into());
+            }
             let mut seen: BTreeSet<String> = seeds.iter().cloned().collect();
             let mut queue: VecDeque<(String, usize, Vec<Value>)> =
                 seeds.iter().map(|s| (s.clone(), 0, Vec::new())).collect();
@@ -827,6 +844,7 @@ impl<'a> Index<'a> {
                             "distance": d + 1, "relation": kind, "first_edge": rels.first(),
                             "path": if p.len() <= 12 { Value::Array(p.clone()) } else { json!(format!("{} hops", p.len())) }}));
                     }
+                    reserve_graph_item(queue.len())?;
                     queue.push_back((other, d + 1, p));
                 }
             }
@@ -865,6 +883,9 @@ impl<'a> Index<'a> {
                 }
             }
         }
+        if seeds.len() > MAX_PENDING_GRAPH_ITEMS {
+            return Err("index graph seed budget exhausted".into());
+        }
         let mut nodes: BTreeSet<String> = seeds.clone();
         let mut lines: BTreeSet<(String, i64)> = BTreeSet::from([(unit.clone(), *line)]);
         let mut queue: VecDeque<(String, usize)> = seeds.iter().map(|s| (s.clone(), 0)).collect();
@@ -883,6 +904,7 @@ impl<'a> Index<'a> {
                 lines.insert((sv(&r, "unit").to_string(), iv(&r, "line")));
                 let o = sv(&r, "other").to_string();
                 if nodes.insert(o.clone()) {
+                    reserve_graph_item(queue.len())?;
                     queue.push_back((o, d + 1));
                 }
             }
@@ -986,6 +1008,7 @@ impl<'a> Index<'a> {
                         if via.len() <= depth && seen.insert(callee.clone()) {
                             let mut v = via.clone();
                             v.push(format!("~> {} (async message)", self.fn_label(&callee)?));
+                            reserve_graph_item(queue.len())?;
                             queue.push_back((callee, v));
                         }
                     }
@@ -998,6 +1021,7 @@ impl<'a> Index<'a> {
                         if via.len() <= depth && seen.insert(callee.clone()) {
                             let mut v = via.clone();
                             v.push(self.fn_label(&callee)?);
+                            reserve_graph_item(queue.len())?;
                             queue.push_back((callee, v));
                         }
                     }
@@ -1243,4 +1267,21 @@ fn halve_longest(v: &mut Value) -> bool {
     }
     let n = max_len(v);
     n > 1 && truncate_first(v, n)
+}
+
+
+#[cfg(test)]
+mod pending_graph_budget_tests {
+    use super::*;
+
+    #[test]
+    fn pending_work_admission_has_exact_boundary() {
+        for pending in 0..=MAX_PENDING_GRAPH_ITEMS + 2 {
+            assert_eq!(
+                reserve_graph_item(pending).is_ok(),
+                pending < MAX_PENDING_GRAPH_ITEMS
+            );
+        }
+        assert!(reserve_graph_item(usize::MAX).is_err());
+    }
 }
