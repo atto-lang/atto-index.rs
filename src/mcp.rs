@@ -201,7 +201,14 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
             )
         }
         "atto_index_escape_explain" => {
+            let obj=a.as_object().ok_or("escape arguments must be an object")?;
+            if obj.len()!=3 || obj.keys().any(|k|!["owner","allocation_id","boundary"].contains(&k.as_str())) {
+                return Err("escape query requires exactly owner, allocation_id and boundary".into());
+            }
             let owner=text(a,"owner")?;
+            if owner.is_empty() || owner.len()>1024 || owner.chars().any(char::is_control) {
+                return Err("invalid escape owner".into());
+            }
             let id_text=text(a,"allocation_id")?;
             if id_text.len()!=64 || !id_text.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)) {
                 return Err("allocation_id must be 64 lowercase hex characters".into());
