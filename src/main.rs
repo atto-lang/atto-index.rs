@@ -136,8 +136,92 @@ fn validate_git_pr(raw: &[String]) -> Result<(), String> {
     }
 }
 
+// The stdio server's execution-capable options are operator policy.
+// Validate the original tokens before the permissive general CLI parser.
+fn validate_mcp_serve(raw: &[String]) -> Result<(), String> {
+    use std::collections::HashSet;
+    let mut seen = HashSet::new();
+    let mut aliases = HashSet::new();
+    let mut args = raw.iter().skip(1);
+    while let Some(flag) = args.next() {
+        if flag != "--attach" && !seen.insert(flag.as_str()) {
+            return Err(format!("duplicate MCP serve flag: {flag}"));
+        }
+        match flag.as_str() {
+            "--mcp" | "--auto-refresh" | "--allow-pr" => {}
+            "--db" | "--root" | "--attoc" | "--attach" => {
+                let value = args.next().ok_or("missing MCP serve flag value")?;
+                if value.is_empty() || value.starts_with('-') {
+                    return Err("empty or option-like MCP serve flag value".into());
+                }
+                if flag == "--attach" {
+                    let (alias, path) = value.split_once('=').ok_or("invalid MCP attachment")?;
+                    if alias.is_empty() || path.is_empty() || !aliases.insert(alias) {
+                        return Err("empty or duplicate MCP attachment".into());
+                    }
+                }
+            }
+            _ => return Err(format!("unsupported MCP serve flag: {flag}")),
+        }
+    }
+    if !seen.contains("--mcp") {
+        return Err("missing --mcp".into());
+    }
+    if (seen.contains("--auto-refresh") || seen.contains("--allow-pr"))
+        && !seen.contains("--root")
+    {
+        return Err("MCP execution options require an explicit --root".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod mcp_startup_policy_tests {
+    use super::validate_mcp_serve;
+
+    fn check(args: &[&str]) -> bool {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        validate_mcp_serve(&args).is_ok()
+    }
+
+    #[test]
+    fn accepts_explicit_operator_configuration() {
+        assert!(check(&["serve", "--mcp"]));
+        assert!(check(&[
+            "serve", "--mcp", "--root", ".", "--auto-refresh", "--allow-pr",
+            "--attoc", "/opt/atto/attoc", "--db", "index.sqlite",
+            "--attach", "runtime=runtime.sqlite", "--attach", "proofs=proofs.sqlite",
+        ]));
+    }
+
+    #[test]
+    fn rejects_ambiguous_operator_configuration() {
+        for args in [
+            vec!["serve", "--mcp", "--root"],
+            vec!["serve", "--mcp", "--db", ""],
+            vec!["serve", "--mcp", "--db", "--root", "."],
+            vec!["serve", "--mcp", "--auto-refresh"],
+            vec!["serve", "--mcp", "--allow-pr"],
+            vec!["serve", "--mcp", "--unknown"],
+            vec!["serve", "--mcp", "--root", ".", "--root", "other"],
+            vec!["serve", "--mcp", "--attach", "runtime"],
+            vec!["serve", "--mcp", "--attach", "runtime="],
+            vec!["serve", "--mcp", "--attach", "runtime=a", "--attach", "runtime=b"],
+            vec!["serve", "--mcp", "extra"],
+            vec!["serve", "--mcp", "--port", "7402"],
+        ] {
+            assert!(!check(&args), "{args:?}");
+        }
+    }
+}
+
 fn run() -> Result<Value, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some("serve")
+        && raw.iter().any(|arg| arg == "--mcp")
+    {
+        validate_mcp_serve(&raw)?;
+    }
     // Strict local PR evidence commands: no arbitrary flags, Git fetch or execution.
     if local_pr_mode(&raw) {
         if raw.iter().skip(2).any(|v| v.is_empty() || v.starts_with('-')) {
