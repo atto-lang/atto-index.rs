@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use crate::compiler_watchdog::{supervise, COMPILER_DEADLINE};
 use std::time::{Instant, UNIX_EPOCH};
 use std::io::Read;
 use rusqlite::OptionalExtension;
@@ -168,7 +169,7 @@ pub(crate) fn attoc_version(
     if let Some(sha) = git_sha {
         cmd.arg("--compiler-git-sha").arg(sha);
     }
-    let status = cmd.output().map_err(|e| {
+    let (status, diagnostics) = supervise(&mut cmd, COMPILER_DEADLINE).map_err(|e| {
         format!(
             "cannot run attoc '{}': {e} (set --attoc or ATTOC)",
             attoc.display()
@@ -178,11 +179,11 @@ pub(crate) fn attoc_version(
         return Err(format!(
             "attoc '{}' does not support --index: {}",
             attoc.display(),
-            String::from_utf8_lossy(&status.stderr).trim()
+            String::from_utf8_lossy(&diagnostics).trim()
         ));
     }
     let unit=read_facts(&out)?;
-    validate_probe(&unit,status.status.code(),git_sha)?;
+    validate_probe(&unit,status.code(),git_sha)?;
     Ok(unit)
 }
 
@@ -259,7 +260,7 @@ fn update_inner(
         todo.push((f, bytes, sha));
     }
     // Compile changed units in parallel; ingest serially (one writer).
-    let jobs = opts.jobs.max(1);
+    let jobs = opts.jobs.clamp(1,16);
     let results: Vec<Compiled> = {
         let next = std::sync::atomic::AtomicUsize::new(0);
         let slots: Vec<std::sync::Mutex<Option<Compiled>>> =
@@ -284,13 +285,13 @@ fn update_inner(
                     if let Some(sha) = &opts.compiler_git_sha {
                         cmd.arg("--compiler-git-sha").arg(sha);
                     }
-                    let r = match cmd.output() {
-                        Ok(o) if out.exists() => compiler_outcome(o.status.code()).map(|accepted|(out,accepted)),
-                        Ok(o) => Err(format!(
+                    let r = match supervise(&mut cmd, COMPILER_DEADLINE) {
+                        Ok((status,_)) if out.exists() => compiler_outcome(status.code()).map(|accepted|(out,accepted)),
+                        Ok((status,diagnostics)) => Err(format!(
                             "{}: attoc wrote no facts (exit {:?}): {}",
                             f.rel,
-                            o.status.code(),
-                            String::from_utf8_lossy(&o.stderr).trim()
+                            status.code(),
+                            String::from_utf8_lossy(&diagnostics).trim()
                         )),
                         Err(e) => Err(format!("{}: cannot run attoc: {e}", f.rel)),
                     };
