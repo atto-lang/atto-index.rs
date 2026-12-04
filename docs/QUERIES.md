@@ -75,7 +75,16 @@ identities do not consume additional slots. New entries beyond capacity
 return an explicit error without changing the set. These are per-set
 cardinality bounds, not aggregate byte or allocation limits.
 
+The common typed row materializer and local read-only SQL lane also
+enforce per-statement ceilings of 16,384 rows, 256 columns, 1 MiB per
+text cell and 8 MiB of conservative logical charge. Text is charged at
+three times its raw byte length to allow lossy UTF-8 conversion; row
+and field overhead and column names are charged separately. This is
+not actual allocator accounting. The full row is checked before copying
+its values. Budget errors in graph coverage and actor label queries
+propagate instead of being suppressed.
+
 These are cooperative limits, not a hard process deadline or a memory
 quota. SQLite setup, filesystem work, refresh, compiler/PR subprocesses,
-individual row materialization, and total Rust allocations still require
-separate containment. 
+SQLite internal allocations and aggregate Rust allocations across
+statements still require separate containment. 
