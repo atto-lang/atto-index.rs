@@ -110,7 +110,7 @@ pub fn call_tool(
         return crate::web_queries::query(store, text(a, "query")?);
     }
     // Coverage helpers already own their complete multi-database read transaction.
-    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links") {
+    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links"|"atto_index_escape_explain") {
         return call_tool_snapshot(store,root,name,a);
     }
     store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
