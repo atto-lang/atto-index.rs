@@ -50,6 +50,9 @@ fn s(props: &[(&str, &str, &str)], required: &[&str]) -> Value {
             }
             _ => {}
         }
+        if *name == "limit" && *desc == "1..100" {
+            field["maximum"] = json!(100);
+        }
         p.insert((*name).into(), field);
     }
     json!({"type": "object", "properties": p, "required": required, "additionalProperties": false})
@@ -513,6 +516,14 @@ mod admission_tests {
         }
         assert!(admit_tool(&catalog, "atto_index_paths", &json!({"to":"f","avoid":["g",false]})).is_err());
         assert!(admit_tool(&catalog, "atto_index_paths", &json!({"to":"f","avoid":["g"]})).is_ok());
+        for limit in [1, 100, 101, 1000] {
+            assert_eq!(
+                admit_tool(&catalog, "atto_index_coverage_maps", &json!({"limit":limit})).is_ok(),
+                limit <= 100
+            );
+        }
+        assert!(admit_tool(&catalog, "atto_index_coverage_links", &json!({"map_id":"m","after":-1})).is_ok());
+
     }
 }
 
