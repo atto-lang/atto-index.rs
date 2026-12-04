@@ -442,6 +442,10 @@ fn run() -> Result<Value, String> {
                     json!({"target": need(1, "TARGET")?, "task": p(2).unwrap_or_else(|| "general".into()),
                     "max_tokens": p(3).and_then(|m| m.parse::<u64>().ok()).unwrap_or(6000)}),
                 ),
+                "escape" => (
+                    "atto_index_escape_explain",
+                    json!({"owner":need(1,"OWNER")?,"allocation_id":need(2,"ALLOCATION_ID")?,"boundary":need(3,"BOUNDARY")?}),
+                ),
                 "coverage-manifest" => ("atto_index_coverage_manifest", json!({})),
                 "coverage-maps" => ("atto_index_coverage_maps", json!({})),
                 "coverage-links" => (
