@@ -97,6 +97,20 @@ fn reserve_graph_item(pending: usize) -> Result<()> {
 }
 
 
+// Limit retained graph identity sets as well as pending work. Re-visiting
+// an existing identity consumes no new slot, even at the exact boundary.
+const MAX_RETAINED_GRAPH_ITEMS: usize = 4096;
+
+fn insert_graph_item<T: Ord>(items: &mut BTreeSet<T>, value: T) -> Result<bool> {
+    if items.contains(&value) {
+        return Ok(false);
+    }
+    if items.len() >= MAX_RETAINED_GRAPH_ITEMS {
+        return Err("index retained graph budget exhausted".into());
+    }
+    Ok(items.insert(value))
+}
+
 impl<'a> Index<'a> {
     pub fn new(conn: &'a Connection) -> Self {
         Index { conn }
@@ -561,7 +575,7 @@ impl<'a> Index<'a> {
                         "from_key": from, "to_key": to, "call_kind": sv(&r, "call_kind"), "certainty": sv(&r, "certainty"),
                         "unit": sv(&r, "unit"), "line": iv(&r, "line"),
                         "conditions": self.conditions_for_guard(g.as_deref())?}));
-                    if seen.insert(other.clone()) && !other.starts_with("builtin:") {
+                    if insert_graph_item(&mut seen, other.clone())? && !other.starts_with("builtin:") {
                         next.push(other);
                     }
                 }
@@ -806,7 +820,7 @@ impl<'a> Index<'a> {
                 };
                 for r in rows {
                     let other = sv(&r, "other").to_string();
-                    if !seen.insert(other.clone()) {
+                    if !insert_graph_item(&mut seen, other.clone())? {
                         continue;
                     }
                     let mut p = path.clone();
@@ -868,7 +882,7 @@ impl<'a> Index<'a> {
         let mut seeds: BTreeSet<String> = self.all("SELECT DISTINCT r.binding FROM refs r JOIN units u ON u.id=r.unit_id WHERE u.path=?1 AND r.line=?2 AND r.access=?3", &[unit, line, &access])?
             .iter().map(|r| sv(r, "binding").to_string()).collect();
         for r in self.all("SELECT DISTINCT r.field FROM field_refs r JOIN units u ON u.id=r.unit_id WHERE u.path=?1 AND r.line=?2 AND r.access=?3", &[unit, line, &access])? {
-            seeds.insert(sv(&r, "field").to_string());
+            insert_graph_item(&mut seeds, sv(&r, "field").to_string())?;
         }
         let g = self.guard_at(unit, *line)?;
         let control = self.conditions_for_guard(g.as_deref())?;
@@ -878,7 +892,9 @@ impl<'a> Index<'a> {
                     if let Some(gr) = self.guard_row(gk)? {
                         let reads: Vec<String> =
                             serde_json::from_str(sv(&gr, "reads")).unwrap_or_default();
-                        seeds.extend(reads);
+                        for read in reads {
+                            insert_graph_item(&mut seeds, read)?;
+                        }
                     }
                 }
             }
@@ -901,9 +917,9 @@ impl<'a> Index<'a> {
                 self.all("SELECT dst other, line, (SELECT path FROM units WHERE id=flows.unit_id) unit FROM flows WHERE src=?1", &[&n])?
             };
             for r in rows {
-                lines.insert((sv(&r, "unit").to_string(), iv(&r, "line")));
+                insert_graph_item(&mut lines, (sv(&r, "unit").to_string(), iv(&r, "line")))?;
                 let o = sv(&r, "other").to_string();
-                if nodes.insert(o.clone()) {
+                if insert_graph_item(&mut nodes, o.clone())? {
                     reserve_graph_item(queue.len())?;
                     queue.push_back((o, d + 1));
                 }
@@ -914,7 +930,7 @@ impl<'a> Index<'a> {
                 for gr in self.all("SELECT g.key FROM guards g WHERE g.reads LIKE ?1", &[&pat])? {
                     let gk = sv(&gr, "key").to_string();
                     for s in self.all("SELECT s.line, u.path unit FROM sites s JOIN units u ON u.id=s.unit_id WHERE s.guard=?1", &[&gk])? {
-                        lines.insert((sv(&s, "unit").to_string(), iv(&s, "line")));
+                        insert_graph_item(&mut lines, (sv(&s, "unit").to_string(), iv(&s, "line")))?;
                     }
                 }
             }
@@ -1005,7 +1021,7 @@ impl<'a> Index<'a> {
                         ));
                         // Asynchronous causality: the receiver's effects happen in
                         // another actor, later. Follow it, but mark the hop.
-                        if via.len() <= depth && seen.insert(callee.clone()) {
+                        if via.len() <= depth && insert_graph_item(&mut seen, callee.clone())? {
                             let mut v = via.clone();
                             v.push(format!("~> {} (async message)", self.fn_label(&callee)?));
                             reserve_graph_item(queue.len())?;
@@ -1018,7 +1034,7 @@ impl<'a> Index<'a> {
                                 json!({"fn": self.fn_label(&f)?, "unresolved_callee": callee}),
                             );
                         }
-                        if via.len() <= depth && seen.insert(callee.clone()) {
+                        if via.len() <= depth && insert_graph_item(&mut seen, callee.clone())? {
                             let mut v = via.clone();
                             v.push(self.fn_label(&callee)?);
                             reserve_graph_item(queue.len())?;
@@ -1273,6 +1289,20 @@ fn halve_longest(v: &mut Value) -> bool {
 #[cfg(test)]
 mod pending_graph_budget_tests {
     use super::*;
+
+    #[test]
+    fn retained_identity_admission_is_failure_atomic_at_capacity() {
+        let mut items = BTreeSet::new();
+        for item in 0..MAX_RETAINED_GRAPH_ITEMS {
+            assert!(insert_graph_item(&mut items, item).unwrap());
+            assert!(!insert_graph_item(&mut items, item).unwrap());
+        }
+        let before = items.clone();
+        assert!(insert_graph_item(&mut items, MAX_RETAINED_GRAPH_ITEMS).is_err());
+        assert!(!insert_graph_item(&mut items, 0).unwrap());
+        assert!(!insert_graph_item(&mut items, MAX_RETAINED_GRAPH_ITEMS - 1).unwrap());
+        assert_eq!(items, before);
+    }
 
     #[test]
     fn pending_work_admission_has_exact_boundary() {
