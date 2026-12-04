@@ -527,6 +527,117 @@ mod admission_tests {
     }
 }
 
+// MCP initialization is a one-way session handshake. Notifications cannot
+// invoke tools; only the initialized notification advances a negotiated session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Session {
+    New,
+    Negotiated,
+    Ready,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionAction {
+    Ignore,
+    Initialize,
+    Dispatch,
+    Reject(i64),
+}
+
+impl Session {
+    fn admit(&mut self, method: &str, has_id: bool, valid_initialize: bool) -> SessionAction {
+        if !has_id {
+            if method == "notifications/initialized" && *self == Self::Negotiated {
+                *self = Self::Ready;
+            }
+            return SessionAction::Ignore;
+        }
+        if method == "ping" {
+            return SessionAction::Dispatch;
+        }
+        if method == "initialize" {
+            if *self != Self::New {
+                return SessionAction::Reject(-32600);
+            }
+            if !valid_initialize {
+                return SessionAction::Reject(-32602);
+            }
+            *self = Self::Negotiated;
+            return SessionAction::Initialize;
+        }
+        if method.starts_with("notifications/") {
+            return SessionAction::Reject(-32600);
+        }
+        if *self != Self::Ready {
+            return SessionAction::Reject(-32002);
+        }
+        SessionAction::Dispatch
+    }
+}
+
+fn valid_initialize(params: Option<&Value>) -> bool {
+    let Some(p) = params.and_then(Value::as_object) else {
+        return false;
+    };
+    let nonempty_string = |v: Option<&Value>| {
+        v.and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+    };
+    nonempty_string(p.get("protocolVersion"))
+        && p.get("capabilities").is_some_and(Value::is_object)
+        && p.get("clientInfo").and_then(Value::as_object).is_some_and(|info| {
+            nonempty_string(info.get("name")) && nonempty_string(info.get("version"))
+        })
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    #[test]
+    fn handshake_transitions_are_exhaustively_checked() {
+        use Session::{Negotiated, New, Ready};
+        use SessionAction::{Dispatch, Ignore, Initialize, Reject};
+        for initial in [New, Negotiated, Ready] {
+            for method in ["initialize", "notifications/initialized", "notifications/cancelled",
+                           "ping", "tools/list", "tools/call", "other"] {
+                for has_id in [false, true] {
+                    for valid in [false, true] {
+                        let mut state = initial;
+                        let actual = state.admit(method, has_id, valid);
+                        let expected = match (initial, method, has_id, valid) {
+                            (Negotiated, "notifications/initialized", false, _) => (Ready, Ignore),
+                            (_, _, false, _) => (initial, Ignore),
+                            (_, "ping", true, _) => (initial, Dispatch),
+                            (New, "initialize", true, true) => (Negotiated, Initialize),
+                            (New, "initialize", true, false) => (New, Reject(-32602)),
+                            (_, "initialize" | "notifications/initialized" | "notifications/cancelled", true, _) =>
+                                (initial, Reject(-32600)),
+                            (Ready, _, true, _) => (Ready, Dispatch),
+                            _ => (initial, Reject(-32002)),
+                        };
+                        assert_eq!((state, actual), expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn initialization_requires_client_metadata() {
+        for params in [
+            json!(null), json!({}), json!([]),
+            json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{}}),
+            json!({"protocolVersion":"2025-06-18","capabilities":[],"clientInfo":{"name":"test","version":"1"}}),
+        ] {
+            assert!(!valid_initialize(Some(&params)));
+        }
+        assert!(!valid_initialize(None));
+        assert!(valid_initialize(Some(&json!({
+            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+        }))));
+    }
+}
+
 pub fn serve(opts: ServeOptions) -> Result<()> {
     if (opts.allow_pr || opts.auto_refresh) && opts.root.is_none() {
         return Err("MCP execution options require an explicit root".into());
@@ -535,6 +646,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     let mut input = stdin.lock();
+    let mut session = Session::New;
     loop {
         let mut line = Vec::new();
         loop {
@@ -574,11 +686,38 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         };
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-        if req.get("jsonrpc").and_then(Value::as_str)!=Some("2.0") || method.is_empty() {
-            reply(&mut stdout,&id.unwrap_or(Value::Null),Err((-32600,"invalid request".into()))).map_err(crate::err)?;continue;
+        let valid_id = id.as_ref().is_none_or(|id| id.is_string() || id.is_i64() || id.is_u64());
+        if !req.is_object()
+            || req.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+            || method.is_empty()
+            || !valid_id
+        {
+            reply(&mut stdout, &Value::Null, Err((-32600, "invalid request".into())))
+                .map_err(crate::err)?;
+            continue;
+        }
+        if req.get("params").is_some_and(|p| !p.is_object()) {
+            if let Some(id) = &id {
+                reply(&mut stdout, id, Err((-32602, "invalid MCP parameters".into())))
+                    .map_err(crate::err)?;
+            }
+            continue;
+        }
+        match session.admit(method, id.is_some(), valid_initialize(req.get("params"))) {
+            SessionAction::Ignore => continue,
+            SessionAction::Reject(code) => {
+                let message = match code {
+                    -32002 => "MCP session is not initialized",
+                    -32602 => "invalid initialization parameters",
+                    _ => "invalid MCP session transition",
+                };
+                reply(&mut stdout, &id.unwrap_or(Value::Null), Err((code, message.into())))
+                    .map_err(crate::err)?;
+                continue;
+            }
+            SessionAction::Initialize | SessionAction::Dispatch => {}
         }
         let Some(id) = id else { continue };
-        if !id.is_string() && !id.is_number() {reply(&mut stdout,&Value::Null,Err((-32600,"invalid request ID".into()))).map_err(crate::err)?;continue;}
         let result = match method {
             "initialize" => Ok(json!({
                 "protocolVersion": match req.pointer("/params/protocolVersion").and_then(Value::as_str) {Some("2025-03-26")=>"2025-03-26",_=>"2025-06-18"},
