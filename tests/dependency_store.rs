@@ -184,6 +184,8 @@ fn escape_sidecar_publication_and_query_are_generation_bound() {
         StableExplanation::RetentionPath(ids.to_vec()));
     apply_refresh_with_identity(&mut s,1,&[fixture("pay_v2.jsonl","pay_v2.atto")],&[],Some("config")).unwrap();
     assert!(escape_store::explain(&s,owner,ids[2],Boundary::Return).is_err());
+    let remaining:i64=s.conn.query_row("SELECT count(*) FROM escape_sidecar_v1",[],|r|r.get(0)).unwrap();
+    assert_eq!(remaining,0,"fact refresh must reclaim stale escape payloads transactionally");
     let next=manifest(&s);
     let keys=next.keys().cloned().collect();
     publish(&mut s,2,&cfg,&next,&keys).unwrap();
