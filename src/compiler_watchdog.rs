@@ -41,13 +41,15 @@ pub(crate) fn supervise(cmd:&mut Command, timeout:Duration)->Result<(ExitStatus,
         let pipe=child.stderr.take().ok_or("missing compiler stderr")?;
         let (tx,rx)=mpsc::channel();
         std::thread::Builder::new().spawn(move||{
-            let _permit=permit;
             let mut bytes=Vec::new();
             let result=pipe.take((DIAGNOSTIC_CAP+1) as u64).read_to_end(&mut bytes)
                 .map_err(err).and_then(|_|{
                     if bytes.len()>DIAGNOSTIC_CAP{Err("compiler diagnostic budget exceeded".into())}
                     else{Ok(bytes)}
                 });
+            // The pipe read is finished. Release before reporting completion
+            // so a worker's next compile does not race a finished reader.
+            drop(permit);
             let _=tx.send(result);
         }).map_err(err)?;
         let mut status=None;
