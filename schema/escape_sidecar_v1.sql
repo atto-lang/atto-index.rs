@@ -37,3 +37,10 @@ CREATE TRIGGER IF NOT EXISTS escape_invalidate_dependency_consumed_update_v1
 AFTER UPDATE ON dep_consumed_v1 BEGIN DELETE FROM escape_sidecar_v1; END;
 CREATE TRIGGER IF NOT EXISTS escape_invalidate_dependency_consumed_delete_v1
 AFTER DELETE ON dep_consumed_v1 BEGIN DELETE FROM escape_sidecar_v1; END;
+
+CREATE TRIGGER IF NOT EXISTS escape_invalidate_refresh_identity_insert_v1
+AFTER INSERT ON meta WHEN NEW.key='refresh_identity_v1'
+BEGIN DELETE FROM escape_sidecar_v1; END;
+CREATE TRIGGER IF NOT EXISTS escape_invalidate_refresh_identity_delete_v1
+AFTER DELETE ON meta WHEN OLD.key='refresh_identity_v1'
+BEGIN DELETE FROM escape_sidecar_v1; END;
