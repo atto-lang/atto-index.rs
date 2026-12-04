@@ -81,6 +81,27 @@ pub fn query_text(args: &Value) -> Result<&str, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn escape_query_is_bounded_and_service_scoped() {
+        let id="ab".repeat(32);
+        let q=parse(Service::Index,&format!(
+            "call atto_index_escape_explain\nowner = \"src/main.atto::f/0\"\nallocation_id = \"{id}\"\nboundary = \"deferred\""
+        )).unwrap();
+        assert_eq!(q.args["owner"],"src/main.atto::f/0");
+        assert_eq!(q.args["allocation_id"],id);
+        assert!(parse(Service::Coverage,&format!(
+            "call atto_index_escape_explain\nowner = \"f\"\nallocation_id = \"{id}\"\nboundary = \"deferred\""
+        )).is_err());
+        for bad in [
+            format!("call atto_index_escape_explain\nowner = \"\"\nallocation_id = \"{id}\"\nboundary = \"deferred\""),
+            format!("call atto_index_escape_explain\nowner = \"f\"\nallocation_id = \"{}\"\nboundary = \"deferred\"", "z".repeat(64)),
+            format!("call atto_index_escape_explain\nowner = \"f\"\nallocation_id = \"{id}\"\nboundary = \"all\""),
+            format!("call atto_index_escape_explain\nowner = \"f\"\nallocation_id = \"{id}\"\nboundary = [\"return\"]"),
+        ] {
+            assert!(parse(Service::Index,&bad).is_err());
+        }
+    }
+
     use super::*;
     #[test]
     fn shared_grammar_and_defaults() {
