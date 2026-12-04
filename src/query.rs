@@ -1213,25 +1213,42 @@ impl<'a> Index<'a> {
         let mut dropped = Vec::new();
         for (name, mut v) in sections {
             strip_snapshot(&mut v);
-            let cost = v.to_string().len() / 4;
-            if used + cost <= max_tokens {
-                used += cost;
+            let cost = approximate_tokens(&v);
+            if let Some(next) = admit_context_cost(used, cost, max_tokens) {
+                used = next;
                 out.insert(name.into(), v);
                 continue;
             }
             let room = max_tokens.saturating_sub(used);
             if room > 200 {
                 let s = shrink(v, room);
-                used += s.to_string().len() / 4;
-                out.insert(name.into(), s);
-            } else {
-                dropped.push(name);
+                if let Some(next) = admit_context_cost(used, approximate_tokens(&s), max_tokens) {
+                    used = next;
+                    out.insert(name.into(), s);
+                    continue;
+                }
             }
+            dropped.push(name);
         }
         Ok(
             json!({"task": task, "target": t.json(), "approx_tokens": used, "max_tokens": max_tokens,
             "sections": out, "dropped_sections": dropped, "snapshot": self.snapshot()?}),
         )
+    }
+}
+
+// Approximate section cost in serialized UTF-8 bytes, rounded upward.
+// Not a tokenizer or a bound on JSON envelope/metadata allocation.
+fn approximate_tokens(v: &Value) -> usize {
+    v.to_string().len().div_ceil(4)
+}
+
+fn admit_context_cost(used: usize, cost: usize, cap: usize) -> Option<usize> {
+    let remaining = cap.checked_sub(used)?;
+    if cost <= remaining {
+        used.checked_add(cost)
+    } else {
+        None
     }
 }
 
@@ -1245,7 +1262,7 @@ fn strip_snapshot(v: &mut Value) {
 /// Truncate the longest arrays until the value fits `tokens` (≈ chars / 4).
 pub fn shrink(mut v: Value, tokens: usize) -> Value {
     for _ in 0..64 {
-        if v.to_string().len() / 4 <= tokens {
+        if approximate_tokens(&v) <= tokens {
             break;
         }
         if !halve_longest(&mut v) {
@@ -1313,5 +1330,37 @@ mod pending_graph_budget_tests {
             );
         }
         assert!(reserve_graph_item(usize::MAX).is_err());
+    }
+}
+
+#[cfg(test)]
+mod context_budget_tests {
+    use super::*;
+
+    #[test]
+    fn exact_fit_and_overflow_safe_admission() {
+        for cap in 0..=32 {
+            for used in 0..=34 {
+                for cost in 0..=34 {
+                    let actual = admit_context_cost(used, cost, cap);
+                    let sum = used as u128 + cost as u128;
+                    let expected = if sum <= cap as u128 { Some(sum as usize) } else { None };
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+        assert_eq!(admit_context_cost(usize::MAX, 1, usize::MAX), None);
+        assert_eq!(admit_context_cost(usize::MAX - 1, 1, usize::MAX), Some(usize::MAX));
+    }
+
+    #[test]
+    fn nonshrinkable_section_does_not_fit() {
+        let value = json!({"source":"é".repeat(2048)});
+        let shrunk = shrink(value.clone(), 201);
+        assert_eq!(shrunk, value);
+        assert!(approximate_tokens(&shrunk) > 201);
+        assert_eq!(admit_context_cost(0, approximate_tokens(&shrunk), 201), None);
+        assert_eq!(approximate_tokens(&json!("é")), 1);
+        assert_eq!(approximate_tokens(&json!("abc")), 2);
     }
 }
