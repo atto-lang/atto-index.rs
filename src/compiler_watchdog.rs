@@ -93,3 +93,32 @@ mod reader_admission_tests {
         assert_eq!(counter.load(Ordering::Acquire), 0);
     }
 }
+
+#[cfg(all(test, unix))]
+mod process_tests {
+    use super::*;
+    fn shell(script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(script);
+        cmd
+    }
+    #[test]
+    fn direct_child_semantic_exit_and_bounded_diagnostics() {
+        let t = Duration::from_secs(5);
+        for code in [0, 1] {
+            let (status, bytes) = supervise(&mut shell(&format!("printf diagnostic >&2; exit {code}")), t).unwrap();
+            assert_eq!(status.code(), Some(code));
+            assert_eq!(bytes, b"diagnostic");
+        }
+        assert!(supervise(&mut shell("exit 2"), t).is_err());
+        assert_eq!(supervise(&mut shell("head -c 65536 /dev/zero >&2"), t).unwrap().1.len(), 65536);
+        assert!(supervise(&mut shell("head -c 65537 /dev/zero >&2"), t).is_err());
+    }
+    #[test]
+    fn direct_child_timeout() {
+        let start = Instant::now();
+        let result = supervise(&mut shell("while :; do :; done"), Duration::from_millis(250));
+        assert!(result.unwrap_err().contains("deadline"));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+}
