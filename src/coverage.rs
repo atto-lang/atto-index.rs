@@ -467,3 +467,40 @@ mod coverage_materialization_tests {
         assert!(manifest(&db).is_ok());
     }
 }
+
+#[cfg(test)]
+mod pr_snapshot_budget_tests {
+    use super::*;
+
+    fn fixture() -> Store {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE units(id INTEGER PRIMARY KEY,path TEXT,sha256 TEXT,compiler TEXT,compiler_version TEXT,compiler_git_sha TEXT,schema TEXT,outcome TEXT); CREATE TABLE unit_fact_receipts(unit_id INTEGER,fact_sha256 TEXT);").unwrap();
+        conn.execute("INSERT INTO units VALUES (1,'main.atto',?1,'rs','1',NULL,'atto-index-facts-v1','accepted')", ["a".repeat(64)]).unwrap();
+        conn.execute("INSERT INTO unit_fact_receipts VALUES (1,?1)", ["b".repeat(64)]).unwrap();
+        Store { conn }
+    }
+
+    #[test]
+    fn identical_pinned_snapshots_stay_complete_and_non_authorizing() {
+        let store = fixture();
+        let snapshot = pr_snapshot(&store).unwrap();
+        let id = snapshot["snapshot_id"].as_str().unwrap();
+        let candidate = pr_candidate(&store, &store, &store, &store, [id; 4]).unwrap();
+        assert_eq!(candidate["changes"], json!([]));
+        assert_eq!(candidate["review_count"], 0);
+        assert_eq!(candidate["merge_eligible"], false);
+        assert_eq!(pr_snapshot(&store).unwrap(), snapshot);
+    }
+
+    #[test]
+    fn duplicate_and_missing_receipts_fail_without_poisoning_next_read() {
+        let store = fixture();
+        let original = pr_snapshot(&store).unwrap();
+        store.conn.execute("INSERT INTO unit_fact_receipts VALUES (1,?1)", ["c".repeat(64)]).unwrap();
+        assert!(pr_snapshot(&store).is_err());
+        store.conn.execute("DELETE FROM unit_fact_receipts", []).unwrap();
+        assert!(pr_snapshot(&store).is_err());
+        store.conn.execute("INSERT INTO unit_fact_receipts VALUES (1,?1)", ["b".repeat(64)]).unwrap();
+        assert_eq!(pr_snapshot(&store).unwrap(), original);
+    }
+}
