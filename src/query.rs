@@ -98,11 +98,11 @@ pub(crate) fn with_materialization_budget<T>(query: impl FnOnce() -> Result<T>) 
     materialization_scope(MAX_REQUEST_MATERIALIZATION_CHARGE, query)
 }
 
-fn materialize_row(
+fn preflight_row(
     row: &rusqlite::Row<'_>,
     names: &[String],
     used: &mut usize,
-) -> Result<Row> {
+) -> Result<()> {
     let mut next = charge(*used, 64, MAX_MATERIALIZED_CHARGE)?;
     // Preflight every cell before allocating any owned values for this row.
     for (i, name) in names.iter().enumerate() {
@@ -122,11 +122,44 @@ fn materialize_row(
         next = charge(next, payload, MAX_MATERIALIZED_CHARGE)?;
     }
     scoped_charge(next - *used)?;
+    *used = next;
+    Ok(())
+}
+
+// Shared typed SQL collection for coverage queries. Preserve the original
+// rusqlite type checks and decoding while admitting each row before copying.
+pub(crate) fn collect_bounded<T, P: rusqlite::Params>(
+    stmt: &mut rusqlite::Statement<'_>,
+    params: P,
+    mut decode: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    if stmt.column_count() > MAX_MATERIALIZED_COLUMNS {
+        return Err("index column budget exhausted".into());
+    }
+    let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let mut rows = stmt.query(params).map_err(err)?;
+    let mut out = Vec::new();
+    let mut used = 0;
+    while let Some(row) = rows.next().map_err(err)? {
+        if out.len() >= MAX_MATERIALIZED_ROWS {
+            return Err("index row budget exhausted".into());
+        }
+        preflight_row(row, &names, &mut used)?;
+        out.push(decode(row).map_err(err)?);
+    }
+    Ok(out)
+}
+
+fn materialize_row(
+    row: &rusqlite::Row<'_>,
+    names: &[String],
+    used: &mut usize,
+) -> Result<Row> {
+    preflight_row(row, names, used)?;
     let mut result = Map::new();
     for (i, name) in names.iter().enumerate() {
         result.insert(name.clone(), to_json(row.get_ref(i).map_err(err)?));
     }
-    *used = next;
     Ok(result)
 }
 
@@ -1575,5 +1608,34 @@ mod request_materialization_tests {
             assert!(scoped_charge(1).is_err());
             Ok(())
         }).unwrap_err();
+    }
+}
+
+#[cfg(test)]
+mod typed_collection_budget_tests {
+    use super::*;
+
+    #[test]
+    fn typed_collection_checks_budget_before_decoding() {
+        let conn = Connection::open_in_memory().unwrap();
+        let mut stmt = conn.prepare("SELECT 1 AS n UNION ALL SELECT 2 AS n").unwrap();
+        let mut decoded = 0;
+        let result = materialization_scope(161, || {
+            collect_bounded(&mut stmt, [], |row| {
+                decoded += 1;
+                row.get::<_, i64>(0)
+            })
+        });
+        assert!(result.is_err());
+        assert_eq!(decoded, 1);
+        assert_eq!(collect_bounded(&mut stmt, [], |row| row.get::<_, i64>(0)).unwrap(), vec![1, 2]);
+    }
+
+    #[test]
+    fn typed_collection_preserves_null_and_type_errors() {
+        let conn = Connection::open_in_memory().unwrap();
+        let mut stmt = conn.prepare("SELECT NULL AS n").unwrap();
+        assert_eq!(collect_bounded(&mut stmt, [], |row| row.get::<_, Option<String>>(0)).unwrap(), vec![None]);
+        assert!(collect_bounded(&mut stmt, [], |row| row.get::<_, i64>(0)).is_err());
     }
 }
