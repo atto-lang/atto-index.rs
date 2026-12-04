@@ -88,8 +88,13 @@ The synchronous MCP query dispatch additionally enforces a 32 MiB
 cumulative logical charge across statements that use the shared row
 materializer. Exhaustion is sticky until request scope exit, even if
 an inner caller ignores the error. Scopes cannot nest and reset on
-ordinary completion or unwind. Coverage-specific direct SQL and
-compiler refresh/PR execution are not charged by this counter.
+ordinary completion or unwind. Coverage manifest, map pagination,
+site pagination, binding and exact candidate collectors use the same
+pre-copy accounting and preserve their typed SQLite decoders. The
+manifest now has a 16,384-row ceiling plus the logical charge limit;
+large manifests fail closed instead of returning a partial digest.
+PR snapshot-specific SQL and compiler refresh/PR execution remain
+outside this counter.
 
 These are cooperative limits, not a hard process deadline or a memory
 quota. SQLite setup, filesystem work, refresh, compiler/PR subprocesses,
