@@ -164,6 +164,14 @@ pub fn current_scope_identity(
     store: &crate::store::Store,
     owner: &str,
 ) -> Result<EscapeSnapshotIdentity> {
+    store.read_snapshot(|s| current_scope_in_snapshot(s, owner))
+}
+
+/// Internal callers must already hold a consistent read or write transaction.
+pub(crate) fn current_scope_in_snapshot(
+    s: &crate::store::Store,
+    owner: &str,
+) -> Result<EscapeSnapshotIdentity> {
     fn decode(s: &str) -> Result<[u8; 32]> {
         if s.len() != 64 || !s.bytes().all(|b|
             b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
@@ -176,7 +184,6 @@ pub fn current_scope_identity(
         }
         Ok(out)
     }
-    store.read_snapshot(|s| {
         let snap = crate::dependency_store::current_in_snapshot(s)?
             .ok_or("no current dependency manifest")?;
         let (path, source, fact): (String, String, String) = s.conn.query_row(
@@ -193,5 +200,4 @@ pub fn current_scope_identity(
         h.update(decode(&fact)?);
         snapshot_identity(&snap.manifest, owner, snap.generation,
             h.finalize().into(), decode(&snap.config_sha256)?)
-    })
 }
