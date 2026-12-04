@@ -85,3 +85,40 @@ fn exact_direct_call_cannot_be_omitted_from_manifest(){
         rusqlite::params![owner,dep.target]).unwrap();
     assert!(current(&s).is_err());
 }
+
+#[test]
+fn escape_scope_binding_fails_closed_across_fact_refresh() {
+    use atto_index::{
+        escape_manifest::current_scope_identity,
+        escape_reference::{AllocationKind, Boundary, Coverage, escape_graph_digest,
+            generate_exposure_certificate, verify_bound_exposure_certificate},
+    };
+    let mut s=Store::open_memory().unwrap();
+    let owner="src/pay.atto::process/1";
+    let cfg=hex_sha256(b"config");
+    apply_refresh_with_identity(&mut s,0,&[fixture("pay.jsonl","pay.atto")],&[],Some("config")).unwrap();
+    assert!(current_scope_identity(&s,owner).is_err());
+    let m=manifest(&s);
+    let keys=m.keys().cloned().collect();
+    publish(&mut s,1,&cfg,&m,&keys).unwrap();
+    let old=current_scope_identity(&s,owner).unwrap();
+    assert!(current_scope_identity(&s,"src/pay.atto::missing/0").is_err());
+    let nodes=[AllocationKind::Closure,AllocationKind::Struct,AllocationKind::Class];
+    let ids=[[1;32],[2;32],[3;32]];
+    let edges=[(0,1),(1,2)];
+    let roots=[(0,Boundary::Return)];
+    let coverage=Coverage::CompleteGraph;
+    let ranks=generate_exposure_certificate(&nodes,&edges,&roots,coverage).unwrap();
+    let digest=escape_graph_digest(old,&ids,&nodes,&edges,&roots,coverage).unwrap();
+    assert!(verify_bound_exposure_certificate(old,&ids,&nodes,&edges,&roots,
+        coverage,digest,&ranks).is_ok());
+    apply_refresh_with_identity(&mut s,1,&[fixture("pay_v2.jsonl","pay_v2.atto")],&[],Some("config")).unwrap();
+    assert!(current_scope_identity(&s,owner).is_err());
+    let next=manifest(&s);
+    let keys=next.keys().cloned().collect();
+    publish(&mut s,2,&cfg,&next,&keys).unwrap();
+    let fresh=current_scope_identity(&s,owner).unwrap();
+    assert_ne!(fresh,old);
+    assert!(verify_bound_exposure_certificate(fresh,&ids,&nodes,&edges,&roots,
+        coverage,digest,&ranks).is_err());
+}
