@@ -93,8 +93,14 @@ site pagination, binding and exact candidate collectors use the same
 pre-copy accounting and preserve their typed SQLite decoders. The
 manifest now has a 16,384-row ceiling plus the logical charge limit;
 large manifests fail closed instead of returning a partial digest.
-PR snapshot-specific SQL and compiler refresh/PR execution remain
-outside this counter.
+Pinned PR snapshot, delta, candidate and affected-sites reports also
+share one 32 MiB logical charge per report, including reads across
+multiple independent databases. The affected-sites inventory uses the
+same 16,384-row and 8 MiB statement ceilings; oversize inventories
+fail closed. Snapshot reads have a per-database cooperative SQL budget;
+these are not a single wall-clock deadline across all databases.
+Compiler refresh and external Git/compiler PR execution remain outside
+this counter.
 
 These are cooperative limits, not a hard process deadline or a memory
 quota. SQLite setup, filesystem work, refresh, compiler/PR subprocesses,
