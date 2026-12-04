@@ -164,6 +164,9 @@ fn escape_sidecar_publication_and_query_are_generation_bound() {
     assert_eq!(response["status"],"MAY_ESCAPE");
     assert_eq!(response["placement_authorized"],false);
     assert_eq!(response["path"].as_array().unwrap().len(),3);
+    let query=format!("call atto_index_escape_explain\nowner = \"{owner}\"\nallocation_id = \"{hex_id}\"\nboundary = \"return\"");
+    let via_aql=atto_index::mcp::call_tool(&s,None,"execute_aql",&json!({"query":query})).unwrap();
+    assert_eq!(via_aql["status"],"MAY_ESCAPE");
     assert!(atto_index::mcp::call_tool(&s,None,"atto_index_escape_explain",
         &json!({"owner":owner,"allocation_id":hex_id,"boundary":"return","extra":1})).is_err());
     assert_eq!(escape_store::explain(&s,owner,ids[2],Boundary::Deferred).unwrap(),
