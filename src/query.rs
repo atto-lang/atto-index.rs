@@ -37,6 +37,67 @@ fn charge(used: usize, cost: usize, cap: usize) -> Result<usize> {
     used.checked_add(cost).ok_or_else(|| "index materialization budget exhausted".into())
 }
 
+// A synchronous typed request may execute many statements. Charge copied
+// rows cumulatively across those statements. This scope is thread-local,
+// never shared between concurrent requests, and cannot be nested.
+const MAX_REQUEST_MATERIALIZATION_CHARGE: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+enum MaterializationScope {
+    Inactive,
+    Active(usize),
+    Exhausted,
+}
+
+thread_local! {
+    static MATERIALIZATION_SCOPE: std::cell::Cell<MaterializationScope> =
+        const { std::cell::Cell::new(MaterializationScope::Inactive) };
+}
+
+struct ResetMaterialization;
+impl Drop for ResetMaterialization {
+    fn drop(&mut self) {
+        MATERIALIZATION_SCOPE.with(|scope| scope.set(MaterializationScope::Inactive));
+    }
+}
+
+fn scoped_charge(cost: usize) -> Result<()> {
+    MATERIALIZATION_SCOPE.with(|scope| match scope.get() {
+        MaterializationScope::Inactive => Ok(()),
+        MaterializationScope::Exhausted => Err("index request materialization budget exhausted".into()),
+        MaterializationScope::Active(remaining) => match remaining.checked_sub(cost) {
+            Some(next) => {
+                scope.set(MaterializationScope::Active(next));
+                Ok(())
+            }
+            None => {
+                scope.set(MaterializationScope::Exhausted);
+                Err("index request materialization budget exhausted".into())
+            }
+        },
+    })
+}
+
+fn materialization_scope<T>(cap: usize, query: impl FnOnce() -> Result<T>) -> Result<T> {
+    MATERIALIZATION_SCOPE.with(|scope| {
+        if !matches!(scope.get(), MaterializationScope::Inactive) {
+            return Err("nested index materialization budget scope".into());
+        }
+        scope.set(MaterializationScope::Active(cap));
+        Ok::<(), String>(())
+    })?;
+    let _reset = ResetMaterialization;
+    let result = query();
+    if MATERIALIZATION_SCOPE.with(|scope| matches!(scope.get(), MaterializationScope::Exhausted)) {
+        return Err("index request materialization budget exhausted".into());
+    }
+    result
+}
+
+pub(crate) fn with_materialization_budget<T>(query: impl FnOnce() -> Result<T>) -> Result<T> {
+    materialization_scope(MAX_REQUEST_MATERIALIZATION_CHARGE, query)
+}
+
 fn materialize_row(
     row: &rusqlite::Row<'_>,
     names: &[String],
@@ -60,6 +121,7 @@ fn materialize_row(
         next = charge(next, name.len(), MAX_MATERIALIZED_CHARGE)?;
         next = charge(next, payload, MAX_MATERIALIZED_CHARGE)?;
     }
+    scoped_charge(next - *used)?;
     let mut result = Map::new();
     for (i, name) in names.iter().enumerate() {
         result.insert(name.clone(), to_json(row.get_ref(i).map_err(err)?));
@@ -1466,5 +1528,52 @@ mod materialization_tests {
         let limited = index.sql(sql, 10).unwrap();
         assert_eq!(limited["rows"].as_array().unwrap().len(), 10);
         assert_eq!(limited["truncated"], true);
+    }
+}
+
+#[cfg(test)]
+mod request_materialization_tests {
+    use super::*;
+
+    #[test]
+    fn request_budget_is_cumulative_and_sticky() {
+        let conn = Connection::open_in_memory().unwrap();
+        let index = Index::new(&conn);
+        // SELECT 1 AS n charges 64 + 64 + 1 + 32 = 161.
+        let result = materialization_scope(322, || {
+            assert_eq!(index.all("SELECT 1 AS n", &[])?[0]["n"], 1);
+            assert_eq!(index.all("SELECT 2 AS n", &[])?[0]["n"], 2);
+            assert!(index.all("SELECT 3 AS n", &[]).is_err());
+            assert!(index.all("SELECT 4 AS n", &[]).is_err());
+            Ok(42)
+        });
+        assert!(result.is_err());
+        assert_eq!(index.all("SELECT 5 AS n", &[]).unwrap()[0]["n"], 5);
+    }
+
+    #[test]
+    fn scopes_reject_nesting_and_reset_after_unwind() {
+        assert!(materialization_scope(10, || {
+            assert!(materialization_scope(100, || Ok(())).is_err());
+            scoped_charge(10)?;
+            assert!(scoped_charge(1).is_err());
+            Ok(())
+        }).is_err());
+        let panic = std::panic::catch_unwind(|| {
+            let _: Result<()> = materialization_scope(10, || panic!("scope unwind control"));
+        });
+        assert!(panic.is_err());
+        assert!(materialization_scope(1, || scoped_charge(1)).is_ok());
+    }
+
+    #[test]
+    fn budget_scope_does_not_cross_threads() {
+        materialization_scope(0, || {
+            let result = std::thread::spawn(|| materialization_scope(1, || scoped_charge(1)))
+                .join().unwrap();
+            assert!(result.is_ok());
+            assert!(scoped_charge(1).is_err());
+            Ok(())
+        }).unwrap_err();
     }
 }
