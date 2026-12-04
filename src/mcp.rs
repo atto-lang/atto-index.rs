@@ -30,9 +30,29 @@ pub struct ServeOptions {
 fn s(props: &[(&str, &str, &str)], required: &[&str]) -> Value {
     let mut p = serde_json::Map::new();
     for (name, ty, desc) in props {
-        p.insert((*name).into(), json!({"type": ty, "description": desc}));
+        let mut field = json!({"type": ty, "description": desc});
+        match *name {
+            "depth" | "max_depth" => {
+                field["minimum"] = json!(1);
+                field["maximum"] = json!(64);
+            }
+            "limit" | "max_paths" => {
+                field["minimum"] = json!(1);
+                field["maximum"] = json!(1000);
+            }
+            "max_tokens" => {
+                field["minimum"] = json!(1);
+                field["maximum"] = json!(32000);
+            }
+            "avoid" => {
+                field["maxItems"] = json!(64);
+                field["items"] = json!({"type":"string"});
+            }
+            _ => {}
+        }
+        p.insert((*name).into(), field);
     }
-    json!({"type": "object", "properties": p, "required": required})
+    json!({"type": "object", "properties": p, "required": required, "additionalProperties": false})
 }
 
 pub fn tools() -> Value {
@@ -392,7 +412,115 @@ mod reply_budget_tests {
     }
 }
 
+// One operator capability decision governs both discovery and invocation.
+fn available_tools(allow_pr: bool, has_root: bool) -> Value {
+    let mut catalog = tools();
+    if allow_pr && has_root {
+        if let Some(entries) = catalog.as_array_mut() {
+            entries.push(pr_tool());
+        }
+    }
+    catalog
+}
+
+// Validate the current catalog's flat argument schemas before opening a
+// database or performing opt-in refresh. Nested future schemas require
+// their own validation; this is not a general JSON Schema implementation.
+fn admit_tool(catalog: &Value, name: &str, args: &Value) -> Result<()> {
+    let entry = catalog
+        .as_array()
+        .and_then(|entries| entries.iter().find(|entry| entry["name"].as_str() == Some(name)))
+        .ok_or("unknown or disabled MCP tool")?;
+    let schema = &entry["inputSchema"];
+    let properties = schema["properties"].as_object().ok_or("invalid tool schema")?;
+    let args = args.as_object().ok_or("MCP arguments must be an object")?;
+    if let Some(required) = schema["required"].as_array() {
+        for key in required {
+            let key = key.as_str().ok_or("invalid tool schema")?;
+            if !args.contains_key(key) {
+                return Err("missing required MCP argument".into());
+            }
+        }
+    }
+    for (key, value) in args {
+        let field = properties.get(key).ok_or("unknown MCP argument")?;
+        let valid = match field["type"].as_str() {
+            Some("string") => value.as_str().is_some_and(|s| {
+                field["maxLength"].as_u64().is_none_or(|max| s.len() as u64 <= max)
+            }),
+            Some("integer") => value.as_i64().is_some_and(|n| {
+                let min = field["minimum"].as_i64().unwrap_or(-1);
+                let max = field["maximum"].as_i64().unwrap_or(i64::MAX);
+                (min..=max).contains(&n)
+            }),
+            Some("array") => value.as_array().is_some_and(|items| {
+                field["maxItems"].as_u64().is_some_and(|max| items.len() as u64 <= max)
+                    && field["items"]["type"] == "string"
+                    && items.iter().all(Value::is_string)
+            }),
+            _ => false,
+        };
+        if !valid {
+            return Err("invalid MCP argument type or range".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_and_capability_agree() {
+        for allow_pr in [false, true] {
+            for has_root in [false, true] {
+                let catalog = available_tools(allow_pr, has_root);
+                let admitted = admit_tool(&catalog, "atto_index_pr", &json!({"base":"main","head":"feature"})).is_ok();
+                assert_eq!(admitted, allow_pr && has_root);
+                assert!(admit_tool(&catalog, "atto_index_status", &json!({})).is_ok());
+                assert!(admit_tool(&catalog, "unregistered_tool", &json!({})).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn argument_admission_matches_numeric_domain() {
+        let catalog = available_tools(false, false);
+        for depth in -2..=66 {
+            for limit in [0, 1, 1000, 1001] {
+                let args = json!({"target":"f","depth":depth,"limit":limit});
+                assert_eq!(
+                    admit_tool(&catalog, "atto_index_callers", &args).is_ok(),
+                    (1..=64).contains(&depth) && (1..=1000).contains(&limit)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_arguments_without_store_access() {
+        let catalog = available_tools(false, false);
+        for args in [
+            json!(null),
+            json!([]),
+            json!({}),
+            json!({"target":false}),
+            json!({"target":"f","limit":1.0}),
+            json!({"target":"f","extra":true}),
+        ] {
+            assert!(admit_tool(&catalog, "atto_index_resolve", &args).is_err());
+        }
+        assert!(admit_tool(&catalog, "atto_index_paths", &json!({"to":"f","avoid":["g",false]})).is_err());
+        assert!(admit_tool(&catalog, "atto_index_paths", &json!({"to":"f","avoid":["g"]})).is_ok());
+    }
+}
+
 pub fn serve(opts: ServeOptions) -> Result<()> {
+    if (opts.allow_pr || opts.auto_refresh) && opts.root.is_none() {
+        return Err("MCP execution options require an explicit root".into());
+    }
+    let catalog = available_tools(opts.allow_pr, opts.root.is_some());
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     let mut input = stdin.lock();
@@ -449,13 +577,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
             })),
             "ping" => Ok(json!({})),
             "tools/list" => {
-                let mut t = tools();
-                if opts.allow_pr && opts.root.is_some() {
-                    if let Some(a) = t.as_array_mut() {
-                        a.push(pr_tool());
-                    }
-                }
-                Ok(json!({"tools": t}))
+                Ok(json!({"tools": catalog}))
             }
             "tools/call" => {
                 let name = req
@@ -468,6 +590,11 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     .cloned()
                     .unwrap_or(json!({}));
                 let r = (|| -> Result<Value> {
+                    admit_tool(&catalog, &name, &args)?;
+                    if name == "execute_aql" {
+                        let query = crate::aql::parse(crate::aql::Service::Index, crate::aql::query_text(&args)?)?;
+                        admit_tool(&catalog, &query.name, &query.args)?;
+                    }
                     if name == "atto_index_pr" {
                         return pr_call(&opts, &args);
                     }
