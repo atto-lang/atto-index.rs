@@ -749,3 +749,147 @@ mod explanation_tests {
             &ranks, 4, Boundary::Return).is_err());
     }
 }
+
+/// Digests supplied by an independently verified snapshot loader. These are
+/// identity bindings, not authentication or producer-completeness evidence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EscapeSnapshotIdentity {
+    pub source_manifest: [u8; 32],
+    pub producer_identity: [u8; 32],
+    pub analysis_scope: [u8; 32],
+}
+
+/// Canonical graph identity, including stable node IDs in ordinal order.
+/// Edge/root order and exact duplicates are nonsemantic. Node order is not:
+/// rank rows and explanations refer to local ordinals. The caller must obtain
+/// the snapshot identity and node IDs from a trusted checked-fact inventory.
+pub fn escape_graph_digest(
+    snapshot: EscapeSnapshotIdentity,
+    stable_ids: &[[u8; 32]],
+    nodes: &[AllocationKind],
+    edges: &[(usize, usize)],
+    roots: &[(usize, Boundary)],
+    coverage: Coverage,
+) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeSet;
+    let n = nodes.len();
+    if n > MAX_NODES || edges.len() > MAX_EDGES || roots.len() > MAX_EDGES
+        || stable_ids.len() != n
+    {
+        return Err("escape binding inventory exceeds limits or mismatches nodes".into());
+    }
+    if edges.iter().any(|&(a, b)| a >= n || b >= n)
+        || roots.iter().any(|&(a, _)| a >= n)
+    {
+        return Err("escape binding endpoint out of bounds".into());
+    }
+    if stable_ids.iter().collect::<BTreeSet<_>>().len() != n {
+        return Err("duplicate stable escape node identity".into());
+    }
+    let canonical_edges: BTreeSet<_> = edges.iter().copied().collect();
+    let canonical_roots: BTreeSet<_> = roots.iter()
+        .map(|&(node, boundary)| (node, boundary as u8)).collect();
+    let mut hash = Sha256::new();
+    hash.update(b"atto-escape-graph-binding-v1\0");
+    hash.update(snapshot.source_manifest);
+    hash.update(snapshot.producer_identity);
+    hash.update(snapshot.analysis_scope);
+    hash.update([match coverage {
+        Coverage::CompleteGraph => 0,
+        Coverage::PartialGraph => 1,
+    }]);
+    hash.update((n as u32).to_be_bytes());
+    for (id, kind) in stable_ids.iter().zip(nodes) {
+        hash.update(id);
+        hash.update([match kind {
+            AllocationKind::Class => 1,
+            AllocationKind::Struct => 2,
+            AllocationKind::Closure => 3,
+            AllocationKind::CaptureCell => 4,
+        }]);
+    }
+    hash.update((canonical_edges.len() as u32).to_be_bytes());
+    for (a, b) in canonical_edges {
+        hash.update((a as u32).to_be_bytes());
+        hash.update((b as u32).to_be_bytes());
+    }
+    hash.update((canonical_roots.len() as u32).to_be_bytes());
+    for (node, boundary) in canonical_roots {
+        hash.update((node as u32).to_be_bytes());
+        hash.update([boundary]);
+    }
+    Ok(hash.finalize().into())
+}
+
+/// Reject stale graph/snapshot bindings before accepting rank claims.
+/// The expected digest is from the certificate, but snapshot and graph inputs
+/// must come from the caller's independently verified current inventory.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_bound_exposure_certificate(
+    snapshot: EscapeSnapshotIdentity,
+    stable_ids: &[[u8; 32]],
+    nodes: &[AllocationKind],
+    edges: &[(usize, usize)],
+    roots: &[(usize, Boundary)],
+    coverage: Coverage,
+    expected_digest: [u8; 32],
+    ranks: &[EscapeRanks],
+) -> Result<Vec<Exposure>> {
+    if escape_graph_digest(snapshot, stable_ids, nodes, edges, roots, coverage)?
+        != expected_digest
+    {
+        return Err("escape certificate graph binding mismatch".into());
+    }
+    verify_shortest_exposure_certificate(nodes, edges, roots, coverage, ranks)
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+
+    #[test]
+    fn binding_rejects_stale_snapshot_and_structural_changes() {
+        let identity = EscapeSnapshotIdentity {
+            source_manifest: [1; 32],
+            producer_identity: [2; 32],
+            analysis_scope: [3; 32],
+        };
+        let ids = [[4; 32], [5; 32], [6; 32]];
+        let nodes = [AllocationKind::Closure, AllocationKind::Struct, AllocationKind::Class];
+        let edges = [(0, 1), (1, 2)];
+        let roots = [(0, Boundary::Return)];
+        let coverage = Coverage::CompleteGraph;
+        let digest = escape_graph_digest(identity, &ids, &nodes, &edges, &roots, coverage).unwrap();
+        let ranks = generate_exposure_certificate(&nodes, &edges, &roots, coverage).unwrap();
+        assert!(verify_bound_exposure_certificate(identity, &ids, &nodes, &edges, &roots,
+            coverage, digest, &ranks).is_ok());
+        let permuted = [(1, 2), (0, 1), (0, 1)];
+        let duplicate_roots = [(0, Boundary::Return), (0, Boundary::Return)];
+        assert_eq!(digest, escape_graph_digest(identity, &ids, &nodes, &permuted,
+            &duplicate_roots, coverage).unwrap());
+        let changed = [
+            EscapeSnapshotIdentity { source_manifest: [7; 32], ..identity },
+            EscapeSnapshotIdentity { producer_identity: [7; 32], ..identity },
+            EscapeSnapshotIdentity { analysis_scope: [7; 32], ..identity },
+        ];
+        for stale in changed {
+            assert!(verify_bound_exposure_certificate(stale, &ids, &nodes, &edges,
+                &roots, coverage, digest, &ranks).is_err());
+        }
+        let reordered = [ids[1], ids[0], ids[2]];
+        let changed_kinds = [AllocationKind::Struct, nodes[1], nodes[2]];
+        for other in [
+            escape_graph_digest(identity, &reordered, &nodes, &edges, &roots, coverage),
+            escape_graph_digest(identity, &ids, &changed_kinds, &edges, &roots, coverage),
+            escape_graph_digest(identity, &ids, &nodes, &[(0, 1)], &roots, coverage),
+            escape_graph_digest(identity, &ids, &nodes, &edges, &[(0, Boundary::Deferred)], coverage),
+            escape_graph_digest(identity, &ids, &nodes, &edges, &roots, Coverage::PartialGraph),
+        ] {
+            assert_ne!(digest, other.unwrap());
+        }
+        assert!(escape_graph_digest(identity, &[ids[0]; 3], &nodes, &edges, &roots, coverage).is_err());
+        assert!(escape_graph_digest(identity, &ids[..2], &nodes, &edges, &roots, coverage).is_err());
+        assert!(escape_graph_digest(identity, &ids, &nodes, &[(0, 3)], &roots, coverage).is_err());
+    }
+}
