@@ -419,3 +419,38 @@ pub fn pr_affected_sites(store:&Store,request:&Value)->Result<Value>{
         Ok(report)
     })
 }
+
+#[cfg(test)]
+mod coverage_materialization_tests {
+    use super::*;
+
+    fn fixture() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE units(path TEXT, sha256 TEXT, compiler TEXT, compiler_version TEXT, compiler_git_sha TEXT, schema TEXT, outcome TEXT);").unwrap();
+        db
+    }
+
+    #[test]
+    fn bounded_manifest_preserves_canonical_digest_and_nullable_git_identity() {
+        let db = fixture();
+        for (path, sha, compiler, git) in [
+            ("z.atto", "b".repeat(64), "java", Some("c".repeat(40))),
+            ("a.atto", "a".repeat(64), "rs", None),
+        ] {
+            db.execute("INSERT INTO units VALUES (?1,?2,?3,'1',?4,'atto-index-facts-v1','accepted')", params![path, sha, compiler, git]).unwrap();
+        }
+        // Pinned independently using Python sqlite3 and canonical JSON SHA-256.
+        assert_eq!(manifest(&db).unwrap(), "f37b57fad8e4543b6456ad904d7fdf06cf3198c9cc598af9285052e8fc25844b");
+    }
+
+    #[test]
+    fn manifest_budget_error_does_not_publish_partial_digest() {
+        let db = fixture();
+        let large = "x".repeat(1024 * 1024 + 1);
+        db.execute("INSERT INTO units VALUES (?1,?2,'rs','1',NULL,'atto-index-facts-v1','accepted')", params![large, "a".repeat(64)]).unwrap();
+        assert!(manifest(&db).is_err());
+        db.execute("DELETE FROM units", []).unwrap();
+        db.execute("INSERT INTO units VALUES ('ok.atto',?1,'rs','1',NULL,'atto-index-facts-v1','accepted')", ["a".repeat(64)]).unwrap();
+        assert!(manifest(&db).is_ok());
+    }
+}
