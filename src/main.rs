@@ -24,7 +24,7 @@ USAGE
       Run one query and print JSON. Tools and their positional args:
         resolve TARGET | describe TARGET | refs TARGET | callers TARGET [DEPTH]
         callees TARGET [DEPTH] | paths TO [--from F] [--avoid F]... [--max N]
-        conditions FILE:LINE | related TARGET [up|down|both] | origin TARGET
+        escape OWNER ALLOCATION_ID BOUNDARY\n        conditions FILE:LINE | related TARGET [up|down|both] | origin TARGET
         descendants TARGET | slice FILE:LINE [backward|forward] | effects TARGET
         actors [NAME] | impact TARGET | context TARGET [TASK] [MAX_TOKENS]
         status [ROOT] | query SQL | aql QUERY
