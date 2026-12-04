@@ -89,6 +89,22 @@ fn a5_mcp_stdio_roundtrip() {
     assert_eq!(invalid_id["error"]["code"], -32600);
     let ping = c.rpc(json!({"jsonrpc":"2.0","id":107,"method":"ping"}));
     assert_eq!(ping["result"], json!({}));
+    // Duplicate member rejection must apply before JSON-RPC dispatch.
+    for invalid in [
+        r#"{"jsonrpc":"2.0","id":108,"id":109,"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":108,"method":"ping","params":{"x":0,"\u0078":1}}"#,
+    ] {
+        writeln!(c.stdin, "{invalid}").unwrap();
+        let mut frame = String::new();
+        c.out.read_line(&mut frame).unwrap();
+        let error: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(error["id"], Value::Null);
+        assert_eq!(error["error"]["code"], -32700);
+    }
+    let ping = c.rpc(json!({"jsonrpc":"2.0","id":110,"method":"ping"}));
+    assert_eq!(ping["id"], 110);
+    assert_eq!(ping["result"], json!({}));
+
 
     let names: Vec<&str> = tools["result"]["tools"]
         .as_array()
