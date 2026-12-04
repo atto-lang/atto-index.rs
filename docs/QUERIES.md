@@ -84,6 +84,13 @@ not actual allocator accounting. The full row is checked before copying
 its values. Budget errors in graph coverage and actor label queries
 propagate instead of being suppressed.
 
+The synchronous MCP query dispatch additionally enforces a 32 MiB
+cumulative logical charge across statements that use the shared row
+materializer. Exhaustion is sticky until request scope exit, even if
+an inner caller ignores the error. Scopes cannot nest and reset on
+ordinary completion or unwind. Coverage-specific direct SQL and
+compiler refresh/PR execution are not charged by this counter.
+
 These are cooperative limits, not a hard process deadline or a memory
 quota. SQLite setup, filesystem work, refresh, compiler/PR subprocesses,
 SQLite internal allocations and aggregate Rust allocations across
