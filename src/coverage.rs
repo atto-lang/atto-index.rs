@@ -162,10 +162,12 @@ fn site_report(store: &Store, map: &str, after: i64, limit: u32, only_gaps: bool
 /// (manifest digest, receipt digest, per-unit receipts, per-unit fact digests)
 type PrSnapshot = (String, String, std::collections::BTreeMap<String,String>, std::collections::BTreeMap<String,String>);
 fn pr_snapshot_inner(store: &Store) -> Result<PrSnapshot> {
-    let tx=store.conn.unchecked_transaction().map_err(err)?;
-    let result=pr_snapshot_read(&tx)?;
-    tx.commit().map_err(err)?;
-    Ok(result)
+    store.with_query_budget(|| {
+        let tx=store.conn.unchecked_transaction().map_err(err)?;
+        let result=pr_snapshot_read(&tx)?;
+        tx.commit().map_err(err)?;
+        Ok(result)
+    })
 }
 fn pr_snapshot_read(tx:&Connection)->Result<PrSnapshot>{
     let digest=manifest(tx)?;
@@ -173,16 +175,12 @@ fn pr_snapshot_read(tx:&Connection)->Result<PrSnapshot>{
     let mut sources=std::collections::BTreeMap::new();
     {
         let mut q=tx.prepare("SELECT u.path,u.sha256,u.compiler,u.compiler_version,u.compiler_git_sha,u.schema,u.outcome,r.fact_sha256 FROM units u LEFT JOIN unit_fact_receipts r ON r.unit_id=u.id ORDER BY u.path COLLATE BINARY LIMIT 100001").map_err(err)?;
-        let mut rows=q.query([]).map_err(err)?;
-        while let Some(r)=rows.next().map_err(err)? {
-            let path:String=r.get(0).map_err(err)?;
-            let source:String=r.get(1).map_err(err)?;
-            let compiler:String=r.get(2).map_err(err)?;
-            let version:String=r.get(3).map_err(err)?;
-            let git:Option<String>=r.get(4).map_err(err)?;
-            let schema:String=r.get(5).map_err(err)?;
-            let outcome:String=r.get(6).map_err(err)?;
-            let facts:Option<String>=r.get(7).map_err(err)?;
+        let rows=crate::query::collect_bounded(&mut q, [], |r| Ok((
+            r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
+            r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,String>(5)?,
+            r.get::<_,String>(6)?,r.get::<_,Option<String>>(7)?
+        )))?;
+        for (path,source,compiler,version,git,schema,outcome,facts) in rows {
             let facts=facts.filter(|f|hex64(f)).ok_or("missing or invalid unit fact receipt; re-index required")?;
             if path.is_empty() || units.len()>=100000 {return Err("invalid path or PR snapshot exceeds unit budget".into());}
             let fingerprint=hash(&json!([source,compiler,version,git,schema,outcome,facts]))?;
@@ -196,6 +194,10 @@ fn pr_snapshot_read(tx:&Connection)->Result<PrSnapshot>{
 }
 
 pub fn pr_snapshot(store:&Store)->Result<Value>{
+    crate::query::with_materialization_budget(|| pr_snapshot_bounded(store))
+}
+
+fn pr_snapshot_bounded(store:&Store)->Result<Value>{
     let (id,manifest,units,sources)=pr_snapshot_inner(store)?;
     Ok(json!({"schema":"atto-pr-static-snapshot-v1","snapshot_id":id,"static_manifest_sha256":manifest,"units":units,"source_sha256_by_unit":sources,
         "scope":"declared static unit and fact receipts; source tree and producer authenticity not established"}))
@@ -210,6 +212,10 @@ fn classify(a:Option<&str>,b:Option<&str>,h:Option<&str>)->&'static str{
 }
 
 pub fn pr_delta(ancestor:&Store,base:&Store,head:&Store,expected:[&str;3])->Result<Value>{
+    crate::query::with_materialization_budget(|| pr_delta_bounded(ancestor,base,head,expected))
+}
+
+fn pr_delta_bounded(ancestor:&Store,base:&Store,head:&Store,expected:[&str;3])->Result<Value>{
     if expected.iter().any(|x|!hex64(x)){return Err("invalid expected snapshot identity".into());}
     let (a_id,a_manifest,a,_)=pr_snapshot_inner(ancestor)?;
     let (b_id,b_manifest,b,_)=pr_snapshot_inner(base)?;
@@ -268,6 +274,10 @@ fn candidate_class(a:Option<&str>,b:Option<&str>,h:Option<&str>,m:Option<&str>)-
 
 /// Four independently pinned declared snapshots, not an atomic multi-DB read.
 pub fn pr_candidate(ancestor:&Store,base:&Store,head:&Store,candidate:&Store,expected:[&str;4])->Result<Value>{
+    crate::query::with_materialization_budget(|| pr_candidate_bounded(ancestor,base,head,candidate,expected))
+}
+
+fn pr_candidate_bounded(ancestor:&Store,base:&Store,head:&Store,candidate:&Store,expected:[&str;4])->Result<Value>{
     if expected.iter().any(|x|!hex64(x)){return Err("invalid expected snapshot identity".into());}
     let (a_id,a_manifest,a,_)=pr_snapshot_inner(ancestor)?;
     let (b_id,b_manifest,b,_)=pr_snapshot_inner(base)?;
@@ -325,6 +335,10 @@ mod pr_candidate_tests {
 /// function and statement keys. Callers must independently pin the historical
 /// tree, snapshot, map and full test inventory. This is never a test skip gate.
 pub fn pr_affected_sites(store:&Store,request:&Value)->Result<Value>{
+    crate::query::with_materialization_budget(|| pr_affected_sites_bounded(store,request))
+}
+
+fn pr_affected_sites_bounded(store:&Store,request:&Value)->Result<Value>{
     use std::collections::BTreeSet;
     let fields=["map_id","source_tree","static_manifest_sha256","snapshot_id","affected_functions","expected_tests"];
     let obj=request.as_object().ok_or("expected request object")?;
@@ -360,9 +374,12 @@ pub fn pr_affected_sites(store:&Store,request:&Value)->Result<Value>{
         if actual_snapshot!=snapshot||digest!=expected_manifest{
             return Err("stale static snapshot or manifest".into());
         }
-        let (map_tree,binding,n):(String,Option<String>,i64)=tx.query_row(
-            "SELECT source_tree,static_manifest_sha256,site_count FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
-            [map],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
+        let (map_tree,binding,n) = {
+            let mut q=tx.prepare("SELECT source_tree,static_manifest_sha256,site_count FROM runtime.cov_index_maps_v1 WHERE map_id=?1").map_err(err)?;
+            let mut rows=crate::query::collect_bounded(&mut q,[map],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,i64>(2)?)))?;
+            if rows.len()!=1{return Err("missing or ambiguous coverage map".into());}
+            rows.pop().ok_or("missing coverage map")?
+        };
         if map_tree!=tree||binding.as_deref()!=Some(expected_manifest)||!(1..=100000).contains(&n){
             return Err("map/tree/manifest mismatch or map budget exceeded".into());
         }
@@ -378,23 +395,19 @@ pub fn pr_affected_sites(store:&Store,request:&Value)->Result<Value>{
                 if !exists {unknown_functions.insert(key.clone());}
             }
             let mut q=tx.prepare("SELECT ordinal,semantic_id,kind,file,line,column_no FROM runtime.cov_index_sites_v1 WHERE map_id=?1 ORDER BY ordinal LIMIT 100001").map_err(err)?;
-            let mut rows=q.query([map]).map_err(err)?;
+            let rows=crate::query::collect_bounded(&mut q,[map],|r|Ok((
+                r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
+                r.get::<_,String>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?
+            )))?;
             let mut candidates=tx.prepare(include_str!("pr_priority_candidates.sql")).map_err(err)?;
             let mut count=0i64;
-            while let Some(r)=rows.next().map_err(err)? {
-                let ordinal:i64=r.get(0).map_err(err)?;
-                let id:String=r.get(1).map_err(err)?;
-                let kind:String=r.get(2).map_err(err)?;
-                let file:String=r.get(3).map_err(err)?;
-                let line:i64=r.get(4).map_err(err)?;
-                let col:i64=r.get(5).map_err(err)?;
+            for (ordinal,id,kind,file,line,col) in rows {
                 if ordinal!=count||count>=n||id.is_empty()||id.len()>512||
                    id.chars().any(char::is_control)||!seen_ids.insert(id.clone()) {
                     return Err("invalid declared site inventory".into());
                 }
                 count+=1;
-                let found=candidates.query_map(params![id,file,line,col,kind],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))
-                    .map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+                let found=crate::query::collect_bounded(&mut candidates,params![id,file,line,col,kind],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?;
                 match found.as_slice(){
                     [(actual,owner)] if (kind=="function"&&actual=="function")||(matches!(kind.as_str(),"region"|"error")&&actual=="site")=>{
                         if affected.contains(owner)&&!unknown_functions.contains(owner){
