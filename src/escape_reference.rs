@@ -625,3 +625,127 @@ mod generator_tests {
             Coverage::PartialGraph).unwrap().is_empty());
     }
 }
+
+/// Independently check that ranks are not merely valid reachability witnesses,
+/// but exact shortest retention distances. On every retained edge, distance
+/// can increase by at most one. The base verifier checks seed and path soundness.
+pub fn verify_shortest_exposure_certificate(
+    nodes: &[AllocationKind],
+    edges: &[(usize, usize)],
+    roots: &[(usize, Boundary)],
+    coverage: Coverage,
+    ranks: &[EscapeRanks],
+) -> Result<Vec<Exposure>> {
+    let result = verify_exposure_certificate(nodes, edges, roots, coverage, ranks)?;
+    for &(a, b) in edges {
+        for bit in 0..7 {
+            if let (Some(from), Some(to)) = (ranks[a][bit], ranks[b][bit]) {
+                if to > from + 1 {
+                    return Err("escape certificate rank is not shortest".into());
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// A path is an explanation of a may-exposure, not of a feasible execution.
+/// PartialGraph never authorizes a negative conclusion about the source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EscapeExplanation {
+    RetentionPath(Vec<usize>),
+    PartialCoverage,
+    NoKnownPath { partial: bool },
+}
+
+/// Check the full certificate before returning any explanation. Choose the
+/// smallest predecessor node index at each shortest-distance step, making the
+/// result independent of edge/root ordering and duplicate edges. Node indices
+/// are local to this graph; callers must bind them to a verified snapshot.
+pub fn explain_exposure(
+    nodes: &[AllocationKind],
+    edges: &[(usize, usize)],
+    roots: &[(usize, Boundary)],
+    coverage: Coverage,
+    ranks: &[EscapeRanks],
+    target: usize,
+    boundary: Boundary,
+) -> Result<EscapeExplanation> {
+    if target >= nodes.len() {
+        return Err("escape explanation target out of bounds".into());
+    }
+    verify_shortest_exposure_certificate(nodes, edges, roots, coverage, ranks)?;
+    let partial = coverage == Coverage::PartialGraph;
+    if partial && boundary == Boundary::Unknown {
+        return Ok(EscapeExplanation::PartialCoverage);
+    }
+    let bit = (boundary as u8).trailing_zeros() as usize;
+    let Some(distance) = ranks[target][bit] else {
+        return Ok(EscapeExplanation::NoKnownPath { partial });
+    };
+    let mut parents = vec![None::<usize>; nodes.len()];
+    for &(a, b) in edges {
+        if let (Some(from), Some(to)) = (ranks[a][bit], ranks[b][bit]) {
+            if from + 1 == to && parents[b].map_or(true, |old| a < old) {
+                parents[b] = Some(a);
+            }
+        }
+    }
+    let mut path = Vec::with_capacity(distance as usize + 1);
+    let mut current = target;
+    path.push(current);
+    for _ in 0..distance {
+        current = parents[current].ok_or("missing shortest retention predecessor")?;
+        path.push(current);
+    }
+    path.reverse();
+    Ok(EscapeExplanation::RetentionPath(path))
+}
+
+#[cfg(test)]
+mod explanation_tests {
+    use super::*;
+
+    #[test]
+    fn valid_but_nonshortest_rank_rejected_by_stricter_checker() {
+        let nodes = [AllocationKind::Class, AllocationKind::Struct, AllocationKind::Closure];
+        let edges = [(0, 1), (1, 2), (0, 2)];
+        let roots = [(0, Boundary::Return)];
+        let mut ranks = [[None; 7]; 3];
+        for (i, row) in ranks.iter_mut().enumerate() {
+            row[0] = Some(i as u32);
+        }
+        assert!(verify_exposure_certificate(&nodes, &edges, &roots,
+            Coverage::CompleteGraph, &ranks).is_ok());
+        assert!(verify_shortest_exposure_certificate(&nodes, &edges, &roots,
+            Coverage::CompleteGraph, &ranks).is_err());
+        let shortest = generate_exposure_certificate(&nodes, &edges, &roots,
+            Coverage::CompleteGraph).unwrap();
+        assert_eq!(explain_exposure(&nodes, &edges, &roots, Coverage::CompleteGraph,
+            &shortest, 2, Boundary::Return).unwrap(),
+            EscapeExplanation::RetentionPath(vec![0, 2]));
+    }
+
+    #[test]
+    fn deterministic_paths_and_partial_coverage() {
+        let nodes = [AllocationKind::Closure, AllocationKind::Struct,
+            AllocationKind::CaptureCell, AllocationKind::Class];
+        let edges = [(0, 2), (0, 1), (2, 3), (1, 3), (3, 0), (1, 3)];
+        let roots = [(0, Boundary::Deferred)];
+        let ranks = generate_exposure_certificate(&nodes, &edges, &roots,
+            Coverage::PartialGraph).unwrap();
+        let reversed: Vec<_> = edges.iter().rev().copied().collect();
+        for es in [&edges[..], &reversed[..]] {
+            assert_eq!(explain_exposure(&nodes, es, &roots, Coverage::PartialGraph,
+                &ranks, 3, Boundary::Deferred).unwrap(),
+                EscapeExplanation::RetentionPath(vec![0, 1, 3]));
+            assert_eq!(explain_exposure(&nodes, es, &roots, Coverage::PartialGraph,
+                &ranks, 3, Boundary::Unknown).unwrap(), EscapeExplanation::PartialCoverage);
+            assert_eq!(explain_exposure(&nodes, es, &roots, Coverage::PartialGraph,
+                &ranks, 3, Boundary::Return).unwrap(),
+                EscapeExplanation::NoKnownPath { partial: true });
+        }
+        assert!(explain_exposure(&nodes, &edges, &roots, Coverage::PartialGraph,
+            &ranks, 4, Boundary::Return).is_err());
+    }
+}
