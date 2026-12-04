@@ -28,6 +28,7 @@ fn fields(service: Service, name: &str) -> Option<&'static [Field]> {
         (Service::Index, "atto_index_slice" | "atto_index_observed_slice") => &[("at", Text, true), ("direction", Text, false), ("max_depth", Depth, false), ("limit", Limit, false)],
         (Service::Index, "atto_index_effects") => &[("target", Text, true), ("depth", Depth, false)],
         (Service::Index, "atto_index_explain_non_execution") => &[("at", Text, true)],
+        (Service::Index, "atto_index_escape_explain") => &[("owner", Text, true), ("allocation_id", Digest, true), ("boundary", Text, true)],
         (Service::Index, "atto_index_coverage_maps") => &[("after", Cursor, false), ("limit", Limit, false)],
         (Service::Index, "atto_index_coverage_gaps" | "atto_index_coverage_links") => &[("map_id", Digest, true), ("after", Ordinal, false), ("limit", Limit, false)],
         _ => return None,
