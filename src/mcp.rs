@@ -236,6 +236,41 @@ fn coverage_args(a: &Value, gaps: bool) -> Result<(Value, u32)> {
     }
     Ok((after, limit))
 }
+// Limit the complete JSON-RPC wire frame, including escaped text, duplicate
+// structured content, error messages, request ID, envelope and newline.
+const MAX_REPLY_BYTES: usize = 256 * 1024;
+
+struct ReplyBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for ReplyBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "MCP response exceeds wire budget",
+            ));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_bounded(value: &Value, limit: usize) -> std::io::Result<Vec<u8>> {
+    let mut buf = ReplyBuffer {
+        bytes: Vec::new(),
+        limit,
+    };
+    serde_json::to_writer(&mut buf, value).map_err(std::io::Error::other)?;
+    Ok(buf.bytes)
+}
+
 fn reply(
     out: &mut impl Write,
     id: &Value,
@@ -245,8 +280,96 @@ fn reply(
         Ok(r) => json!({"jsonrpc":"2.0","id":id,"result":r}),
         Err((code, m)) => json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":m}}),
     };
-    writeln!(out, "{msg}")?;
+    let bytes = match encode_bounded(&msg, MAX_REPLY_BYTES - 1) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            let bounded_error = json!({
+                "jsonrpc":"2.0","id":id,
+                "error":{"code":-32000,"message":"response exceeds 256 KiB wire budget; reduce query budget"}
+            });
+            match encode_bounded(&bounded_error, MAX_REPLY_BYTES - 1) {
+                Ok(bytes) => bytes,
+                Err(_) => encode_bounded(
+                    &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"response exceeds wire budget"}}),
+                    MAX_REPLY_BYTES - 1,
+                )?,
+            }
+        }
+    };
+    // Never emit a partial JSON frame merely because serialization exceeded
+    // the budget. Transport I/O failures still terminate the session.
+    out.write_all(&bytes)?;
+    out.write_all(b"\n")?;
     out.flush()
+}
+
+fn tool_response(result: Result<Value>) -> Value {
+    match result {
+        Ok(value) => match encode_bounded(&value, MAX_REPLY_BYTES) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => json!({
+                    "content":[{"type":"text","text":text}],
+                    "structuredContent":value,"isError":false
+                }),
+                Err(_) => json!({"content":[{"type":"text","text":"response encoding failed"}],"isError":true}),
+            },
+            Err(_) => json!({"content":[{"type":"text","text":"response exceeds 256 KiB; reduce query budget"}],"isError":true}),
+        },
+        Err(error) => json!({"content":[{"type":"text","text":error}],"isError":true}),
+    }
+}
+
+#[cfg(test)]
+mod reply_budget_tests {
+    use super::*;
+
+    #[test]
+    fn encoder_admits_exact_bound_only() {
+        for size in 0..=128 {
+            let value = json!("x".repeat(size));
+            assert_eq!(encode_bounded(&value, size + 2).unwrap().len(), size + 2);
+            assert!(encode_bounded(&value, size + 1).is_err());
+        }
+    }
+
+    #[test]
+    fn complete_reply_is_bounded_and_valid_json() {
+        for value in [
+            json!({"source":"x".repeat(MAX_REPLY_BYTES / 3)}),
+            json!({"source":"\\\n\"".repeat(MAX_REPLY_BYTES / 8)}),
+            json!({"source":"é".repeat(MAX_REPLY_BYTES)}),
+        ] {
+            let mut out = Vec::new();
+            let id = json!(42);
+            reply(&mut out, &id, Ok(tool_response(Ok(value)))).unwrap();
+            assert!(out.len() <= MAX_REPLY_BYTES);
+            assert_eq!(out.last(), Some(&b'\n'));
+            assert_eq!(out.iter().filter(|&&b| b == b'\n').count(), 1);
+            let parsed: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(parsed["id"], id);
+            assert!(parsed.get("error").is_some() || parsed["result"]["isError"].is_boolean());
+        }
+    }
+
+    #[test]
+    fn oversized_error_is_replaced_without_truncation() {
+        let mut out = Vec::new();
+        reply(&mut out, &json!("request"), Err((-32603, "x".repeat(MAX_REPLY_BYTES)))).unwrap();
+        assert!(out.len() <= MAX_REPLY_BYTES);
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed["id"], "request");
+        assert_eq!(parsed["error"]["code"], -32000);
+    }
+
+    #[test]
+    fn normal_tool_response_preserves_structured_and_text_content() {
+        let value = json!({"answer":42});
+        let response = tool_response(Ok(value.clone()));
+        assert_eq!(response["structuredContent"], value);
+        assert_eq!(response["isError"], false);
+        let text: Value = serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(text, value);
+    }
 }
 
 pub fn serve(opts: ServeOptions) -> Result<()> {
@@ -349,15 +472,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     }
                     call_tool(&store, opts.root.as_deref(), &name, &args)
                 })();
-                Ok(match r {
-                    Ok(v) if v.to_string().len() <= 262144 => {
-                        json!({"content":[{"type":"text","text": v.to_string()}], "structuredContent": v, "isError": false})
-                    }
-                    Ok(_) => {
-                        json!({"content":[{"type":"text","text":"response exceeds 256 KiB; reduce query budget"}],"isError":true})
-                    }
-                    Err(e) => json!({"content":[{"type":"text","text": e}], "isError": true}),
-                })
+                Ok(tool_response(r))
             }
             _ => Err((-32601, format!("method not found: {method}"))),
         };
