@@ -107,3 +107,8 @@ These are cooperative limits, not a hard process deadline or a memory
 quota. SQLite setup, filesystem work, refresh, compiler/PR subprocesses,
 SQLite internal allocations and aggregate Rust allocations across
 statements still require separate containment. 
+
+Compiler identity probes, refresh compilation and PR-analysis compilation
+use the direct-child watchdog documented in STORE.md. The reader permit
+ceiling is process-wide; a descendant-held pipe may retain a permit.
+No descendant cleanup, hard memory quota or total-request deadline is claimed.
