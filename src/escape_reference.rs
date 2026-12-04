@@ -893,3 +893,181 @@ mod binding_tests {
         assert!(escape_graph_digest(identity, &ids, &nodes, &[(0, 3)], &roots, coverage).is_err());
     }
 }
+
+/// Incremental reference for an unchanged, ordered allocation inventory.
+/// Old ranks are checked before reuse. A changed node identity/kind, producer,
+/// dependency or analysis scope must instead trigger a clean rebuild at the
+/// caller. No database publication, authenticated provenance or placement
+/// decision is implied. Edge and root duplicates are semantically irrelevant.
+#[allow(clippy::too_many_arguments)]
+pub fn update_exposure_reference(
+    nodes: &[AllocationKind],
+    old_edges: &[(usize, usize)],
+    old_roots: &[(usize, Boundary)],
+    old_coverage: Coverage,
+    old_ranks: &[EscapeRanks],
+    new_edges: &[(usize, usize)],
+    new_roots: &[(usize, Boundary)],
+    new_coverage: Coverage,
+) -> Result<Vec<Exposure>> {
+    use std::collections::BTreeSet;
+    let n = nodes.len();
+    let old = verify_shortest_exposure_certificate(
+        nodes, old_edges, old_roots, old_coverage, old_ranks,
+    )?;
+    if new_edges.len() > MAX_EDGES || new_roots.len() > MAX_EDGES
+        || new_edges.iter().any(|&(a, b)| a >= n || b >= n)
+        || new_roots.iter().any(|&(i, _)| i >= n)
+    {
+        return Err("incremental escape graph invalid".into());
+    }
+
+    let before: BTreeSet<_> = old_edges.iter().copied().collect();
+    let after: BTreeSet<_> = new_edges.iter().copied().collect();
+    let before_roots: BTreeSet<_> = old_roots.iter().map(|&(i, b)| (i, b as u8)).collect();
+    let after_roots: BTreeSet<_> = new_roots.iter().map(|&(i, b)| (i, b as u8)).collect();
+
+    // Invalidation follows the union so removals through cycles cannot retain
+    // self-supporting stale bits. Seed all nodes for a coverage transition.
+    let mut union = vec![Vec::new(); n];
+    let mut successors = vec![Vec::new(); n];
+    for &(a, b) in before.union(&after) {
+        union[a].push(b);
+    }
+    for &(a, b) in &after {
+        successors[a].push(b);
+    }
+    let mut dirty = vec![old_coverage != new_coverage; n];
+    for &(_, b) in before.symmetric_difference(&after) {
+        dirty[b] = true;
+    }
+    for &(i, _) in before_roots.symmetric_difference(&after_roots) {
+        dirty[i] = true;
+    }
+    let mut queue: VecDeque<_> = dirty.iter().enumerate()
+        .filter_map(|(i, &d)| d.then_some(i)).collect();
+    while let Some(i) = queue.pop_front() {
+        for &j in &union[i] {
+            if !dirty[j] {
+                dirty[j] = true;
+                queue.push_back(j);
+            }
+        }
+    }
+
+    // Reset the affected subgraph, retaining only verified unaffected facts.
+    // External incoming edges seed it; no edge leaves it for a clean node.
+    let unknown = if new_coverage == Coverage::PartialGraph {
+        Boundary::Unknown as u8
+    } else {
+        0
+    };
+    let mut masks: Vec<_> = old.iter().enumerate()
+        .map(|(i, e)| if dirty[i] { unknown } else { e.mask }).collect();
+    for &(i, b) in new_roots {
+        if dirty[i] {
+            masks[i] |= b as u8;
+        }
+    }
+    for &(a, b) in &after {
+        if !dirty[a] && dirty[b] {
+            let incoming = masks[a];
+            masks[b] |= incoming;
+        }
+    }
+    let mut queued = vec![false; n];
+    for i in 0..n {
+        if dirty[i] && masks[i] != 0 {
+            queue.push_back(i);
+            queued[i] = true;
+        }
+    }
+    while let Some(i) = queue.pop_front() {
+        queued[i] = false;
+        for &j in &successors[i] {
+            if !dirty[j] {
+                return Err("incremental invalidation not closed".into());
+            }
+            let next = masks[j] | masks[i];
+            if next != masks[j] {
+                masks[j] = next;
+                if !queued[j] {
+                    queue.push_back(j);
+                    queued[j] = true;
+                }
+            }
+        }
+    }
+    Ok(nodes.iter().copied().zip(masks)
+        .map(|(kind, mask)| Exposure { kind, mask }).collect())
+}
+
+#[cfg(test)]
+mod incremental_escape_tests {
+    use super::*;
+
+    #[test]
+    fn single_edits_match_clean_analysis_on_three_node_graphs() {
+        let nodes = [AllocationKind::Class, AllocationKind::Struct, AllocationKind::Closure];
+        for g in 0..512_u16 {
+            let edges_for = |bits: u16| -> Vec<(usize, usize)> {
+                (0..9).filter(|&i| bits & (1 << i) != 0)
+                    .map(|i| (i / 3, i % 3)).collect()
+            };
+            let old_edges = edges_for(g);
+            for s in 0..8_u8 {
+                let roots_for = |bits: u8| -> Vec<(usize, Boundary)> {
+                    (0..3).filter(|&i| bits & (1 << i) != 0)
+                        .map(|i| (i, Boundary::Return)).collect()
+                };
+                let old_roots = roots_for(s);
+                for coverage in [Coverage::CompleteGraph, Coverage::PartialGraph] {
+                    let old_ranks = generate_exposure_certificate(&nodes, &old_edges,
+                        &old_roots, coverage).unwrap();
+                    for edit in 0..13 {
+                        let (new_edges, new_roots, new_coverage) = if edit < 9 {
+                            (edges_for(g ^ (1 << edit)), old_roots.clone(), coverage)
+                        } else if edit < 12 {
+                            (old_edges.clone(), roots_for(s ^ (1 << (edit - 9))), coverage)
+                        } else {
+                            (old_edges.clone(), old_roots.clone(),
+                                if coverage == Coverage::CompleteGraph {
+                                    Coverage::PartialGraph
+                                } else {
+                                    Coverage::CompleteGraph
+                                })
+                        };
+                        let updated = update_exposure_reference(&nodes, &old_edges,
+                            &old_roots, coverage, &old_ranks, &new_edges, &new_roots,
+                            new_coverage).unwrap();
+                        assert_eq!(updated, analyze(&nodes, &new_edges, &new_roots,
+                            new_coverage).unwrap());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn removing_last_cycle_seed_clears_bits_but_preserves_other_incoming_facts() {
+        let nodes = [AllocationKind::Closure, AllocationKind::CaptureCell,
+            AllocationKind::Struct, AllocationKind::Class];
+        let edges = [(0, 1), (1, 0), (2, 1)];
+        let old_roots = [(0, Boundary::Return), (2, Boundary::Deferred)];
+        let new_roots = [(2, Boundary::Deferred)];
+        let coverage = Coverage::CompleteGraph;
+        let ranks = generate_exposure_certificate(&nodes, &edges, &old_roots, coverage).unwrap();
+        let actual = update_exposure_reference(&nodes, &edges, &old_roots, coverage,
+            &ranks, &edges, &new_roots, coverage).unwrap();
+        assert_eq!(actual, analyze(&nodes, &edges, &new_roots, coverage).unwrap());
+        assert!(actual[..3].iter().all(|e| e.may_reach(Boundary::Deferred)
+            && !e.may_reach(Boundary::Return)));
+        assert!(actual[3].local_candidate());
+        assert!(update_exposure_reference(&nodes, &edges, &old_roots, coverage,
+            &ranks, &[(0, 4)], &new_roots, coverage).is_err());
+        let mut bad = ranks;
+        bad[0][0] = None;
+        assert!(update_exposure_reference(&nodes, &edges, &old_roots, coverage,
+            &bad, &edges, &new_roots, coverage).is_err());
+    }
+}
