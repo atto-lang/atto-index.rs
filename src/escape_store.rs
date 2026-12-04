@@ -119,10 +119,11 @@ pub fn publish(store: &Store, input: &str) -> Result<()> {
     let current=current_scope_in_snapshot(store,&graph.owner)?;
     graph.check(current)?;
     let generation=store.generation()?;
-    let previous:Option<(i64,String)>=tx.query_row(
-        "SELECT generation,payload FROM escape_sidecar_v1 WHERE owner=?1 AND length(CAST(payload AS BLOB))<=?2",
+    let previous:Option<(i64,Option<String>)>=tx.query_row(
+        "SELECT generation,CASE WHEN length(CAST(payload AS BLOB))<=?2 THEN payload ELSE NULL END FROM escape_sidecar_v1 WHERE owner=?1",
         params![graph.owner,MAX_BYTES as i64],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
     if let Some((old_generation,payload))=previous {
+        let payload=payload.ok_or("stored escape sidecar byte budget")?;
         if old_generation==generation {
             let old=parse(&payload)?;
             if old.owner!=graph.owner {return Err("escape sidecar owner mismatch".into());}
@@ -142,7 +143,14 @@ pub fn publish(store: &Store, input: &str) -> Result<()> {
 
 /// Query by stable ID, verifying current identity and the stored graph within
 /// one transaction. Results describe asserted may-exposure only.
-pub fn explain(store:&Store,owner:&str,id:[u8;32],boundary:Boundary)->Result<EscapeExplanation>{
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum StableExplanation {
+    RetentionPath(Vec<[u8;32]>),
+    PartialCoverage,
+    NoKnownPath { partial: bool },
+}
+
+pub fn explain(store:&Store,owner:&str,id:[u8;32],boundary:Boundary)->Result<StableExplanation>{
     store.read_snapshot(|s|{
         let current=current_scope_in_snapshot(s,owner)?;
         let payload:String=s.conn.query_row(
@@ -153,7 +161,12 @@ pub fn explain(store:&Store,owner:&str,id:[u8;32],boundary:Boundary)->Result<Esc
         if graph.owner!=owner {return Err("escape sidecar owner mismatch".into());}
         graph.check(current)?;
         let target=graph.ids.iter().position(|x|*x==id).ok_or("unknown escape allocation identity")?;
-        explain_exposure(&graph.nodes,&graph.edges,&graph.roots,graph.coverage,
-            &graph.ranks,target,boundary)
+        Ok(match explain_exposure(&graph.nodes,&graph.edges,&graph.roots,graph.coverage,
+            &graph.ranks,target,boundary)? {
+            EscapeExplanation::RetentionPath(path)=>StableExplanation::RetentionPath(
+                path.into_iter().map(|i|graph.ids[i]).collect()),
+            EscapeExplanation::PartialCoverage=>StableExplanation::PartialCoverage,
+            EscapeExplanation::NoKnownPath{partial}=>StableExplanation::NoKnownPath{partial},
+        })
     })
 }
