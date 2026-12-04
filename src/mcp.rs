@@ -769,11 +769,13 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     }
                     // The AQL preview owns the same SQLite progress hook itself.
                     // Do not nest hook scopes: the inner reset would remove the outer hook.
-                    if name == "atto_query" {
-                        call_tool(&store, opts.root.as_deref(), &name, &args)
-                    } else {
-                        store.with_query_budget(|| call_tool(&store, opts.root.as_deref(), &name, &args))
-                    }
+                    crate::query::with_materialization_budget(|| {
+                        if name == "atto_query" {
+                            call_tool(&store, opts.root.as_deref(), &name, &args)
+                        } else {
+                            store.with_query_budget(|| call_tool(&store, opts.root.as_deref(), &name, &args))
+                        }
+                    })
                 })();
                 Ok(tool_response(r))
             }
