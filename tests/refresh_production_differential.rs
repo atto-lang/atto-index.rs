@@ -113,3 +113,48 @@ fn publication_fault_rolls_back_full_fact_inventory_and_reopen() {
     assert_eq!(projection(&reader), projection(&writer));
     assert_ne!(projection(&reader), before);
 }
+
+#[test]
+fn stale_and_incomplete_refreshes_preserve_clean_equivalence() {
+    // Repeated edits, deletions, re-additions, and identity changes on the real Store.
+    let mut incremental = Store::open_memory().unwrap();
+    let mut generation = 0;
+    let mut previous = (0, false);
+    let states = [(1, true), (2, true), (0, true), (1, false), (2, true), (0, false)];
+    for (i, (pay, actors)) in states.into_iter().enumerate() {
+        let identity = if i % 2 == 0 { "compiler-a" } else { "compiler-b" };
+        let before = projection(&incremental);
+        let mut candidate = snapshot(pay, actors);
+        candidate.reverse();
+        let mut removed = Vec::new();
+        if previous.0 != 0 && pay == 0 {
+            removed.push("src/pay.atto".into());
+        }
+        if previous.1 && !actors {
+            removed.push("src/actors.atto".into());
+        }
+        if generation > 0 {
+            assert!(apply_refresh_with_identity(
+                &mut incremental, generation - 1, &candidate, &removed, Some(identity)
+            ).is_err());
+            assert_eq!(incremental.generation().unwrap(), generation);
+            assert_eq!(projection(&incremental), before);
+            if previous.0 != 0 || previous.1 {
+                assert!(apply_refresh_with_identity(
+                    &mut incremental, generation, &[], &[], Some(identity)
+                ).is_err());
+                assert_eq!(incremental.generation().unwrap(), generation);
+                assert_eq!(projection(&incremental), before);
+            }
+        }
+        let (_, _, next) = apply_refresh_with_identity(
+            &mut incremental, generation, &candidate, &removed, Some(identity)
+        ).unwrap();
+        assert_eq!(next, generation + 1);
+        generation = next;
+        let mut clean = Store::open_memory().unwrap();
+        apply_refresh_with_identity(&mut clean, 0, &snapshot(pay, actors), &[], Some(identity)).unwrap();
+        assert_eq!(projection(&incremental), projection(&clean), "edit={i}");
+        previous = (pay, actors);
+    }
+}
