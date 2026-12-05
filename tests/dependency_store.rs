@@ -182,6 +182,15 @@ fn escape_sidecar_publication_and_query_are_generation_bound() {
     }
     assert_eq!(escape_store::explain(&s,owner,ids[2],Boundary::Return).unwrap(),
         StableExplanation::RetentionPath(ids.to_vec()));
+    // Receipt-only source-free mutations must reclaim the sidecar even if the
+    // global generation row is accidentally unchanged.
+    let remaining:i64=s.conn.query_row("SELECT count(*) FROM escape_sidecar_v1",[],|r|r.get(0)).unwrap();
+    assert_eq!(remaining,1);
+    s.conn.execute("UPDATE unit_fact_receipts SET fact_sha256=?1 WHERE unit_id=(SELECT id FROM units WHERE path='pay.atto')",
+        [hex_sha256(b"tampered-receipt")]).unwrap();
+    let remaining:i64=s.conn.query_row("SELECT count(*) FROM escape_sidecar_v1",[],|r|r.get(0)).unwrap();
+    assert_eq!(remaining,0,"fact receipt mutation must reclaim escape payload");
+
     apply_refresh_with_identity(&mut s,1,&[fixture("pay_v2.jsonl","pay_v2.atto")],&[],Some("config")).unwrap();
     assert!(escape_store::explain(&s,owner,ids[2],Boundary::Return).is_err());
     let remaining:i64=s.conn.query_row("SELECT count(*) FROM escape_sidecar_v1",[],|r|r.get(0)).unwrap();
