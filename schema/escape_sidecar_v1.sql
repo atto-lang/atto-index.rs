@@ -44,3 +44,17 @@ BEGIN DELETE FROM escape_sidecar_v1; END;
 CREATE TRIGGER IF NOT EXISTS escape_invalidate_refresh_identity_delete_v1
 AFTER DELETE ON meta WHEN OLD.key='refresh_identity_v1'
 BEGIN DELETE FROM escape_sidecar_v1; END;
+
+-- Keep migration additive: existing databases already have the v1 triggers.
+-- INSERT also covers REPLACE even when recursive_triggers is disabled.
+CREATE TRIGGER IF NOT EXISTS escape_invalidate_generation_insert_v1
+AFTER INSERT ON meta WHEN NEW.key='generation'
+BEGIN DELETE FROM escape_sidecar_v1; END;
+CREATE TRIGGER IF NOT EXISTS escape_invalidate_generation_delete_v1
+AFTER DELETE ON meta WHEN OLD.key='generation'
+BEGIN DELETE FROM escape_sidecar_v1; END;
+CREATE TRIGGER IF NOT EXISTS escape_invalidate_identity_key_change_v1
+AFTER UPDATE OF key ON meta
+WHEN OLD.key<>NEW.key AND (OLD.key IN ('generation','refresh_identity_v1')
+ OR NEW.key IN ('generation','refresh_identity_v1'))
+BEGIN DELETE FROM escape_sidecar_v1; END;
