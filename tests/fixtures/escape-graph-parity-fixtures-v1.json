@@ -1,0 +1,274 @@
+{
+  "format": "atto-escape-graph-fixtures-v1-proposed",
+  "note": "Synthetic retention graph fixtures only. No source program, production placement, or producer completeness claim.",
+  "boundaries": {
+    "RETURN": 1,
+    "LONGER_LIVED_STORE": 2,
+    "SUSPENSION": 4,
+    "ACTOR_OR_TASK": 8,
+    "FOREIGN_OR_OPAQUE": 16,
+    "UNKNOWN": 32,
+    "DEFERRED": 64
+  },
+  "fixtures": [
+    {
+      "id": "nested-closure",
+      "kinds": [
+        "CLASS",
+        "STRUCT",
+        "CLOSURE",
+        "CAPTURE_CELL"
+      ],
+      "edges": [
+        [
+          2,
+          1
+        ],
+        [
+          1,
+          0
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "roots": [
+        [
+          2,
+          1
+        ]
+      ],
+      "partial": false,
+      "expected": [
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": "shared-cell-cycle",
+      "kinds": [
+        "CLOSURE",
+        "CLOSURE",
+        "CAPTURE_CELL",
+        "CLASS"
+      ],
+      "edges": [
+        [
+          0,
+          2
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          3,
+          2
+        ]
+      ],
+      "roots": [
+        [
+          0,
+          4
+        ],
+        [
+          1,
+          64
+        ]
+      ],
+      "partial": false,
+      "expected": [
+        4,
+        64,
+        68,
+        68
+      ]
+    },
+    {
+      "id": "inline-copy-no-retention",
+      "kinds": [
+        "STRUCT",
+        "STRUCT",
+        "CLOSURE"
+      ],
+      "edges": [],
+      "roots": [
+        [
+          2,
+          1
+        ]
+      ],
+      "partial": false,
+      "expected": [
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "id": "foreign-partial",
+      "kinds": [
+        "CLASS",
+        "STRUCT",
+        "CLOSURE"
+      ],
+      "edges": [
+        [
+          2,
+          1
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "roots": [
+        [
+          2,
+          16
+        ]
+      ],
+      "partial": true,
+      "expected": [
+        48,
+        48,
+        48
+      ]
+    },
+    {
+      "id": "reverse-not-implied",
+      "kinds": [
+        "CLASS",
+        "STRUCT",
+        "CLOSURE"
+      ],
+      "edges": [
+        [
+          2,
+          1
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "roots": [
+        [
+          0,
+          2
+        ]
+      ],
+      "partial": false,
+      "expected": [
+        2,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "actor-task-exposure-not-authorization",
+      "kinds": [
+        "CLASS",
+        "STRUCT",
+        "CLOSURE"
+      ],
+      "edges": [
+        [
+          2,
+          1
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "roots": [
+        [
+          2,
+          8
+        ]
+      ],
+      "partial": false,
+      "expected": [
+        8,
+        8,
+        8
+      ]
+    },
+    {
+      "id": "all-boundaries",
+      "kinds": [
+        "CLASS",
+        "STRUCT",
+        "CLOSURE",
+        "CAPTURE_CELL"
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "roots": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          2
+        ],
+        [
+          0,
+          4
+        ],
+        [
+          0,
+          8
+        ],
+        [
+          0,
+          16
+        ],
+        [
+          0,
+          32
+        ],
+        [
+          0,
+          64
+        ]
+      ],
+      "partial": false,
+      "expected": [
+        127,
+        127,
+        127,
+        127
+      ]
+    },
+    {
+      "id": "empty",
+      "kinds": [],
+      "edges": [],
+      "roots": [],
+      "partial": true,
+      "expected": []
+    }
+  ]
+}

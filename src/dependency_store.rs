@@ -81,15 +81,17 @@ fn check_known_calls(db: &Connection, manifest: &Manifest) -> Result<()> {
 /// Read a manifest only if it is bound to the current facts/configuration.
 /// None means no published manifest. Stale is an error, never current data.
 pub fn current(store:&Store)->Result<Option<Snapshot>>{
-    store.read_snapshot(|s|{
-        let Some(snap)=load(&s.conn)? else{return Ok(None)};
-        if snap.generation!=s.generation()? || snap.config_sha256!=config(&s.conn)?{
-            return Err("dependency manifest stale; republish after analysis".into());
-        }
-        check_inventory(&snap.manifest,&inventory(&s.conn)?)?;
-        check_known_calls(&s.conn,&snap.manifest)?;
-        Ok(Some(snap))
-    })
+    store.read_snapshot(current_in_snapshot)
+}
+/// Internal callers must already hold a Store::read_snapshot transaction.
+pub(crate) fn current_in_snapshot(s:&Store)->Result<Option<Snapshot>>{
+    let Some(snap)=load(&s.conn)? else{return Ok(None)};
+    if snap.generation!=s.generation()? || snap.config_sha256!=config(&s.conn)?{
+        return Err("dependency manifest stale; republish after analysis".into());
+    }
+    check_inventory(&snap.manifest,&inventory(&s.conn)?)?;
+    check_known_calls(&s.conn,&snap.manifest)?;
+    Ok(Some(snap))
 }
 /// Publish a complete compiler-issued manifest for an already committed fact
 /// generation. The caller supplies exact configuration digest and asserted

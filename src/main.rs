@@ -24,7 +24,7 @@ USAGE
       Run one query and print JSON. Tools and their positional args:
         resolve TARGET | describe TARGET | refs TARGET | callers TARGET [DEPTH]
         callees TARGET [DEPTH] | paths TO [--from F] [--avoid F]... [--max N]
-        conditions FILE:LINE | related TARGET [up|down|both] | origin TARGET
+        escape OWNER ALLOCATION_ID BOUNDARY\n        conditions FILE:LINE | related TARGET [up|down|both] | origin TARGET
         descendants TARGET | slice FILE:LINE [backward|forward] | effects TARGET
         actors [NAME] | impact TARGET | context TARGET [TASK] [MAX_TOKENS]
         status [ROOT] | query SQL | aql QUERY
@@ -441,6 +441,10 @@ fn run() -> Result<Value, String> {
                     "atto_index_context",
                     json!({"target": need(1, "TARGET")?, "task": p(2).unwrap_or_else(|| "general".into()),
                     "max_tokens": p(3).and_then(|m| m.parse::<u64>().ok()).unwrap_or(6000)}),
+                ),
+                "escape" => (
+                    "atto_index_escape_explain",
+                    json!({"owner":need(1,"OWNER")?,"allocation_id":need(2,"ALLOCATION_ID")?,"boundary":need(3,"BOUNDARY")?}),
                 ),
                 "coverage-manifest" => ("atto_index_coverage_manifest", json!({})),
                 "coverage-maps" => ("atto_index_coverage_maps", json!({})),
