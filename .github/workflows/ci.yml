@@ -21,6 +21,8 @@ jobs:
           node formal/borrow_forwarding_model.mjs
           node formal/source_bound_model.mjs
           node formal/straightline_scalar_cfg_semantics.mjs
+      - name: Real SQLite escape sidecar lifecycle
+        run: python3 tests/escape_sqlite_lifecycle.py
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
