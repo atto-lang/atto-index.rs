@@ -85,6 +85,50 @@ fn same_facts(tx:&rusqlite::Transaction<'_>,unit:&Unit,source:Option<&str>)->Res
     Ok(false)
 }
 
+// Local parsed-fact retention only; this is not the canonical remote wire format.
+// Preserve producer record order and multiplicity. Exclude rejected units and
+// diagnostics until their disclosure contract is defined. No raw source field.
+fn local_bundle(unit: &Unit) -> Result<Option<Vec<u8>>> {
+    if unit.outcome != "accepted" || unit.diagnostic.is_some() {
+        return Ok(None);
+    }
+    const LIMIT: usize = 64 * 1024 * 1024;
+    let header = serde_json::json!({
+        "kind":"unit", "schema":crate::facts::SCHEMA, "unit":unit.path,
+        "source_sha256":unit.sha256, "compiler":unit.compiler,
+        "compiler_version":unit.compiler_version, "compiler_git_sha":unit.compiler_git_sha,
+        "outcome":unit.outcome, "lines":unit.lines
+    });
+    let mut payload = Vec::new();
+    for value in std::iter::once(&header).chain(unit.records.iter()) {
+        let line = serde_json::to_vec(value).map_err(err)?;
+        if line.len() >= LIMIT || payload.len() > LIMIT - line.len() - 1 {
+            return Ok(None);
+        }
+        payload.extend_from_slice(&line);
+        payload.push(b'\n');
+    }
+    Ok(Some(payload))
+}
+fn retain_local_bundle(tx: &rusqlite::Transaction<'_>, uid: i64, unit: &Unit) -> Result<()> {
+    // Existing rows are kept on semantic no-op (record ordering may differ).
+    let present: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM unit_local_fact_bundles WHERE unit_id=?1)",
+        [uid], |r|r.get(0)).map_err(err)?;
+    if present { return Ok(()); }
+    if let Some(payload) = local_bundle(unit)? {
+        let digest = format!("{:x}", Sha256::digest(&payload));
+        tx.execute(
+            "INSERT INTO unit_local_fact_bundles(unit_id,payload_sha256,payload) VALUES(?1,?2,?3)",
+            params![uid,digest,payload]).map_err(err)?;
+    }
+    Ok(())
+}
+fn retain_existing_local_bundle(tx: &rusqlite::Transaction<'_>, unit: &Unit) -> Result<()> {
+    let uid: i64 = tx.query_row("SELECT id FROM units WHERE path=?1", [&unit.path], |r|r.get(0)).map_err(err)?;
+    retain_local_bundle(tx,uid,unit)
+}
+
 pub struct IngestStats {
     pub path: String,
     pub rows: usize,
@@ -107,6 +151,7 @@ pub fn replace_unit(
         .map_err(err)?;
     let generation = next_generation(&tx, base)?;
     if same_facts(&tx,unit,source)?{
+        retain_existing_local_bundle(&tx,unit)?;
         tx.commit().map_err(err)?;
         return Ok(IngestStats{path:unit.path.clone(),rows:0,generation:base});
     }
@@ -187,7 +232,10 @@ pub(crate) fn apply_refresh_in_tx(tx:&rusqlite::Transaction<'_>,base:i64,units:&
     let mut rows = 0usize;
     let mut changed=identity_changed;
     for p in units {
-        if !identity_changed && same_facts(tx,&p.unit,Some(&p.source))?{continue;}
+        if !identity_changed && same_facts(tx,&p.unit,Some(&p.source))?{
+            retain_existing_local_bundle(tx,&p.unit)?;
+            continue;
+        }
         changed=true;
         rows += insert_unit(
             tx,
@@ -241,6 +289,7 @@ fn insert_unit(
             source, generation]).map_err(err)?;
     let uid = tx.last_insert_rowid();
     tx.execute("INSERT INTO unit_fact_receipts(unit_id,fact_sha256) VALUES(?1,?2)",params![uid,fact_receipt(unit)?]).map_err(err)?;
+    retain_local_bundle(tx,uid,unit)?;
     let mut rows = 0usize;
     {
         let mut f_ins = tx.prepare("INSERT INTO functions(unit_id,key,qname,arity,owner,ret,suspends,line,col,end_line,coverage,gaps,rejected) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)").map_err(err)?;
@@ -438,4 +487,55 @@ pub fn ingest_file(
     let text = std::fs::read_to_string(facts).map_err(|e| format!("{}: {e}", facts.display()))?;
     let unit = crate::facts::parse(&text)?;
     replace_unit(store, &unit, source, size, mtime_ns)
+}
+
+#[cfg(test)]
+mod local_bundle_tests {
+    use super::*;
+    fn fixture(path:&str, source:&str, outcome:&str) -> Unit {
+        let header=serde_json::json!({"kind":"unit","schema":crate::facts::SCHEMA,
+            "unit":path,"source_sha256":crate::update::hex_sha256(source.as_bytes()),
+            "compiler":"fixture","compiler_version":"1","outcome":outcome,"lines":1});
+        crate::facts::parse(&format!("{}\n",header)).unwrap()
+    }
+    fn payload(store:&Store,path:&str)->Option<(String,Vec<u8>)>{
+        store.conn.query_row(
+            "SELECT b.payload_sha256,b.payload FROM unit_local_fact_bundles b JOIN units u ON u.id=b.unit_id WHERE u.path=?1",
+            [path],|r|Ok((r.get(0)?,r.get(1)?))).optional().unwrap()
+    }
+    #[test]
+    fn retain_backfill_replace_remove_and_reject(){
+        let mut store=Store::open_memory().unwrap();
+        let a=fixture("a.atto","private-source-fixture","accepted");
+        let first=replace_unit(&mut store,&a,Some("private-source-fixture"),22,0).unwrap();
+        let (hash,bytes)=payload(&store,"a.atto").unwrap();
+        assert_eq!(hash,format!("{:x}",Sha256::digest(&bytes)));
+        let text=std::str::from_utf8(&bytes).unwrap();
+        assert!(!text.contains("private-source-fixture"));
+        assert_eq!(crate::facts::parse(text).unwrap().sha256,a.sha256);
+        store.conn.execute("DELETE FROM unit_local_fact_bundles",[]).unwrap();
+        let retry=replace_unit(&mut store,&a,Some("private-source-fixture"),22,0).unwrap();
+        assert_eq!(first.generation,retry.generation);
+        assert_eq!(payload(&store,"a.atto").unwrap(),(hash,bytes));
+        let b=fixture("a.atto","next","rejected");
+        replace_unit(&mut store,&b,Some("next"),4,0).unwrap();
+        assert!(payload(&store,"a.atto").is_none());
+        let c=fixture("a.atto","third","accepted");
+        replace_unit(&mut store,&c,Some("third"),5,0).unwrap();
+        assert!(payload(&store,"a.atto").is_some());
+        store.remove_units(&["a.atto".to_owned()]).unwrap();
+        assert_eq!(store.conn.query_row("SELECT count(*) FROM unit_local_fact_bundles",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    }
+    #[test]
+    fn refresh_rollback_preserves_payload(){
+        let mut store=Store::open_memory().unwrap();
+        let a=fixture("a.atto","old","accepted");
+        replace_unit(&mut store,&a,Some("old"),3,0).unwrap();
+        let before=payload(&store,"a.atto").unwrap();
+        let base=store.generation().unwrap();
+        let p=PreparedUnit{unit:fixture("a.atto","new","accepted"),source:"new".into(),size:3,mtime_ns:0};
+        assert!(apply_refresh(&mut store,base,&[p],&["missing.atto".into()]).is_err());
+        assert_eq!(store.generation().unwrap(),base);
+        assert_eq!(payload(&store,"a.atto").unwrap(),before);
+    }
 }
