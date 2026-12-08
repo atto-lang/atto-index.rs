@@ -99,7 +99,7 @@ pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,new:&Manifest,re
     dependencies::validate(new)?;
     let tx=store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
     let generation:String=tx.query_row("SELECT value FROM meta WHERE key='generation'",[],|r|r.get(0)).map_err(err)?;
-    if generation.parse::<i64>().map_err(err)?!=expected || config(&tx)?!=config_sha256{
+    if Store::parse_generation(&generation)?!=expected || config(&tx)?!=config_sha256{
         return Err("facts/configuration changed; retry".into());
     }
     let inv=inventory(&tx)?;
@@ -152,4 +152,32 @@ pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,new:&Manifest,re
     }
     tx.commit().map_err(err)?;
     Ok(Publication{generation:expected,rewritten,removed})
+}
+
+
+#[cfg(test)]
+mod canonical_manifest_generation_regressions {
+    use super::*;
+
+    #[test]
+    fn manifest_publication_rejects_noncanonical_generation_before_mutation() {
+        let mut store = Store::open_memory().unwrap();
+        let identity = "test-config";
+        let digest = crate::update::hex_sha256(identity.as_bytes());
+        store.conn.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1',?1)", [identity]).unwrap();
+        for (raw, expected) in [("01", 1), ("+1", 1), ("-0", 0), ("-1", -1)] {
+            store.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'", [raw]).unwrap();
+            let error = publish(&mut store, expected, &digest, &Manifest::new(), &BTreeSet::new()).err().expect("must reject");
+            assert_eq!(error, "invalid canonical index generation", "{raw}");
+            let count: i64 = store.conn.query_row("SELECT COUNT(*) FROM dep_snapshot_v1", [], |r| r.get(0)).unwrap();
+            assert_eq!(count, 0);
+            let persisted: String = store.conn.query_row("SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)).unwrap();
+            assert_eq!(persisted, raw);
+        }
+        store.conn.execute("UPDATE meta SET value='1' WHERE key='generation'", []).unwrap();
+        let p = publish(&mut store, 1, &digest, &Manifest::new(), &BTreeSet::new()).unwrap();
+        assert_eq!(p.generation, 1);
+        assert_eq!(current(&store).unwrap().unwrap().generation, 1);
+        assert!(publish(&mut store, 0, &digest, &Manifest::new(), &BTreeSet::new()).is_err());
+    }
 }
