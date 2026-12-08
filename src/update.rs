@@ -12,7 +12,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Instant, UNIX_EPOCH};
+use crate::compiler_watchdog::{supervise, COMPILER_DEADLINE};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use std::io::Read;
 use rusqlite::OptionalExtension;
 
@@ -168,7 +169,7 @@ pub(crate) fn attoc_version(
     if let Some(sha) = git_sha {
         cmd.arg("--compiler-git-sha").arg(sha);
     }
-    let status = cmd.output().map_err(|e| {
+    let (status,diagnostics) = supervise(&mut cmd,COMPILER_DEADLINE).map_err(|e| {
         format!(
             "cannot run attoc '{}': {e} (set --attoc or ATTOC)",
             attoc.display()
@@ -178,11 +179,11 @@ pub(crate) fn attoc_version(
         return Err(format!(
             "attoc '{}' does not support --index: {}",
             attoc.display(),
-            String::from_utf8_lossy(&status.stderr).trim()
+            String::from_utf8_lossy(&diagnostics).trim()
         ));
     }
     let unit=read_facts(&out)?;
-    validate_probe(&unit,status.status.code(),git_sha)?;
+    validate_probe(&unit,status.code(),git_sha)?;
     Ok(unit)
 }
 
@@ -259,7 +260,7 @@ fn update_inner(
         todo.push((f, bytes, sha));
     }
     // Compile changed units in parallel; ingest serially (one writer).
-    let jobs = opts.jobs.max(1);
+    let jobs = opts.jobs.clamp(1,16);
     let results: Vec<Compiled> = {
         let next = std::sync::atomic::AtomicUsize::new(0);
         let slots: Vec<std::sync::Mutex<Option<Compiled>>> =
@@ -284,13 +285,13 @@ fn update_inner(
                     if let Some(sha) = &opts.compiler_git_sha {
                         cmd.arg("--compiler-git-sha").arg(sha);
                     }
-                    let r = match cmd.output() {
-                        Ok(o) if out.exists() => compiler_outcome(o.status.code()).map(|accepted|(out,accepted)),
-                        Ok(o) => Err(format!(
+                    let r = match supervise(&mut cmd,COMPILER_DEADLINE) {
+                        Ok((status,_)) if out.exists() => compiler_outcome(status.code()).map(|accepted|(out,accepted)),
+                        Ok((status,diagnostics)) => Err(format!(
                             "{}: attoc wrote no facts (exit {:?}): {}",
                             f.rel,
-                            o.status.code(),
-                            String::from_utf8_lossy(&o.stderr).trim()
+                            status.code(),
+                            String::from_utf8_lossy(&diagnostics).trim()
                         )),
                         Err(e) => Err(format!("{}: cannot run attoc: {e}", f.rel)),
                     };
@@ -426,5 +427,31 @@ mod admission_tests{
         assert!(read_bounded(&p,3).is_err());
         assert!(read_bounded(&dir,10).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(all(test,unix))]
+mod watchdog_tests{
+    use super::*;
+    fn shell(script:&str)->Command{
+        let mut cmd=Command::new("sh");cmd.arg("-c").arg(script);cmd
+    }
+    #[test] fn semantic_exits_and_diagnostic_bounds(){
+        let t=Duration::from_secs(5);
+        for code in [0,1]{
+            let (status,bytes)=supervise(&mut shell(&format!("printf diagnostic >&2; exit {code}")),t).unwrap();
+            assert_eq!(status.code(),Some(code));assert_eq!(bytes,b"diagnostic");
+        }
+        assert!(supervise(&mut shell("exit 2"),t).is_err());
+        assert!(supervise(&mut shell("kill -KILL $$"),t).is_err());
+        assert_eq!(supervise(&mut shell("head -c 65536 /dev/zero >&2"),t).unwrap().1.len(),65536);
+        assert!(supervise(&mut shell("head -c 65537 /dev/zero >&2"),t).is_err());
+        assert!(supervise(&mut shell("head -c 2000000 /dev/zero"),t).is_ok());
+    }
+    #[test] fn nonterminating_compiler_is_killed(){
+        let start=Instant::now();
+        let e=supervise(&mut shell("while :; do :; done"),Duration::from_millis(250)).unwrap_err();
+        assert!(e.contains("deadline"),"{e}");
+        assert!(start.elapsed()<Duration::from_secs(5));
     }
 }
