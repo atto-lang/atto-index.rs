@@ -191,6 +191,13 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_millis(250)).map_err(err)?;
         conn.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")
             .map_err(err)?;
+        // Admission is one read snapshot; never migrate or repair a read-only DB.
+        {
+            let tx = conn.unchecked_transaction().map_err(err)?;
+            Self::validate_managed_schema(&tx)?;
+            Self::validate_existing_metadata(&tx)?;
+            tx.commit().map_err(err)?;
+        }
         Ok(Store { conn })
     }
 
@@ -240,6 +247,22 @@ impl Store {
         Ok(s)
     }
 
+    fn validate_existing_metadata(conn: &Connection) -> Result<()> {
+        let version: Option<String> = conn.query_row(
+            "SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0)
+        ).optional().map_err(err)?;
+        match version.as_deref() {
+            Some(v) if v == SCHEMA_VERSION.to_string() => {}
+            Some(v) => return Err(format!("index schema v{v} is not supported by this build (v{SCHEMA_VERSION}); rebuild the index explicitly")),
+            None => return Err("unversioned index metadata; rebuild the index explicitly".into()),
+        }
+        let generation: String = conn.query_row(
+            "SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)
+        ).map_err(err)?;
+        Self::parse_generation(&generation)?;
+        Ok(())
+    }
+
     fn migrate(&mut self) -> Result<()> {
         // Serialize schema admission, initialization and additive migration.
         // Do not modify an unsupported or ambiguous database before admission.
@@ -249,18 +272,7 @@ impl Store {
             [], |r| r.get(0)
         ).map_err(err)?;
         if has_meta {
-            let version: Option<String> = tx.query_row(
-                "SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0)
-            ).optional().map_err(err)?;
-            match version.as_deref() {
-                Some(v) if v == SCHEMA_VERSION.to_string() => {}
-                Some(v) => return Err(format!("index schema v{v} is not supported by this build (v{SCHEMA_VERSION}); rebuild the index explicitly")),
-                None => return Err("unversioned index metadata; rebuild the index explicitly".into()),
-            }
-            let generation: String = tx.query_row(
-                "SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)
-            ).map_err(err)?;
-            Self::parse_generation(&generation)?;
+            Self::validate_existing_metadata(&tx)?;
         } else {
             let nonempty: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*')",
@@ -684,5 +696,54 @@ mod managed_schema_catalog_regressions {
             ).unwrap();
             assert!(exists);
         }
+    }
+}
+
+
+#[cfg(test)]
+mod readonly_admission_regressions {
+    use super::*;
+
+    fn directory() -> std::path::PathBuf {
+        static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("atto-readonly-admission-{}-{}", std::process::id(),
+            ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn valid_readonly_open_does_not_admit_writes() {
+        let dir = directory();
+        let path = dir.join("index.sqlite");
+        drop(Store::open(&path).unwrap());
+        let store = Store::open_readonly(&path).unwrap();
+        assert_eq!(store.generation().unwrap(), 0);
+        assert!(store.conn.execute("UPDATE meta SET value='1' WHERE key='generation'", []).is_err());
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn readonly_rejects_invalid_metadata_and_incomplete_catalog_without_repair() {
+        let dir = directory();
+        for (i, sql) in [
+            "UPDATE meta SET value='2' WHERE key='schema_version'",
+            "DELETE FROM meta WHERE key='generation'",
+            "UPDATE meta SET value='01' WHERE key='generation'",
+            "DROP INDEX ix_functions_unit",
+            "CREATE TRIGGER extra AFTER INSERT ON units BEGIN DELETE FROM units; END",
+        ].iter().enumerate() {
+            let path = dir.join(format!("{i}.sqlite"));
+            drop(Store::open(&path).unwrap());
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(sql).unwrap();
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+            drop(conn);
+            let before = std::fs::read(&path).unwrap();
+            assert!(Store::open_readonly(&path).is_err(), "{sql}");
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
