@@ -463,7 +463,8 @@ mod atomic_migration_regressions {
 
     fn schema(store: &Store) -> Vec<String> {
         let mut stmt = store.conn.prepare("SELECT name FROM sqlite_schema ORDER BY name").unwrap();
-        stmt.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
     }
 
     fn raw_store() -> Store {
