@@ -69,9 +69,29 @@ fn inventory(db:&Connection,current_generation:i64)->Result<BTreeMap<String,i64>
     if bad!=0{return Err("dependency snapshot requires accepted units".into());}
     let bad:i64=db.query_row("SELECT COUNT(*) FROM functions WHERE coverage!='full' OR gaps!='[]' OR rejected IS NOT NULL",[],|r|r.get(0)).map_err(err)?;
     if bad!=0{return Err("dependency snapshot requires declared-full functions".into());}
-    let mut st=db.prepare("SELECT f.key,u.generation FROM functions f JOIN units u ON u.id=f.unit_id").map_err(err)?;
-    let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).map_err(err)?;
-    rows.collect::<rusqlite::Result<_>>().map_err(err)
+    let mut st=db.prepare("SELECT f.key,u.generation,u.path FROM functions f JOIN units u ON u.id=f.unit_id").map_err(err)?;
+    let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).map_err(err)?;
+    let mut result=BTreeMap::new();
+    for row in rows {
+        let (key,generation,path)=row.map_err(err)?;
+        crate::facts::validate_unit_path(&path)?;
+        let prefix=format!("{path}::");
+        let local=key.strip_prefix(prefix.as_str()).ok_or("function key does not match owning unit")?;
+        if local.is_empty() || local.contains("::") {
+            return Err("invalid local function identity".into());
+        }
+        result.insert(key,generation);
+    }
+    // Fact owner and unit must identify the same declared function. A key-only
+    // join would allow a row in one source unit to claim another unit's function.
+    // These identifiers are fixed by the schema, never derived from input.
+    for table in ["bindings","refs","field_refs","calls","flows","guards","sites","site_keys"] {
+        let sql=format!("SELECT EXISTS(SELECT 1 FROM {table} t LEFT JOIN functions f
+            ON f.key=t.fn AND f.unit_id=t.unit_id WHERE f.key IS NULL)");
+        let bad:bool=db.query_row(&sql,[],|r|r.get(0)).map_err(err)?;
+        if bad{return Err(format!("invalid function ownership in {table}"));}
+    }
+    Ok(result)
 }
 fn check_inventory(m:&Manifest,inv:&BTreeMap<String,i64>)->Result<()>{
     if !m.keys().eq(inv.keys()){return Err("manifest must enumerate exactly all indexed functions".into());}
@@ -303,6 +323,55 @@ mod persisted_inventory_generation_regressions {
         store.conn.execute("INSERT INTO unit_fact_receipts VALUES(-1,?1)", ["a".repeat(64)]).unwrap();
         store.conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         assert_eq!(inventory(&store.conn, 1).unwrap_err(), "orphan unit fact receipt");
+    }
+
+
+    #[test]
+    fn function_keys_must_match_their_persisted_unit() {
+        let mut store = seeded();
+        assert!(inventory(&store.conn, 1).is_ok());
+        for bad in ["other.atto::f/0", "src/pay.atto::", "src/pay.atto::x::f/0"] {
+            let tx = store.conn.transaction().unwrap();
+            let changed = tx.execute(
+                "UPDATE functions SET key=?1 WHERE key='src/pay.atto::calculate_tax/1'", [bad]
+            ).unwrap();
+            assert_eq!(changed, 1);
+            assert!(inventory(&tx, 1).is_err());
+            tx.rollback().unwrap();
+        }
+        assert!(inventory(&store.conn, 1).is_ok());
+    }
+
+    #[test]
+    fn every_function_owned_fact_table_rejects_foreign_or_missing_owner() {
+        let mut store = Store::open_memory().unwrap();
+        let mut unit = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        // Exercise tables not necessarily emitted by the original fixture.
+        unit.records.push(serde_json::json!({
+            "kind":"field_ref","fn":"calculate_tax/1","field":"field:Counter.total",
+            "access":"read","line":2,"col":3
+        }));
+        unit.records.push(serde_json::json!({
+            "kind":"site","fn":"calculate_tax/1","id":"calculate_tax/1/site/999",
+            "line":2,"col":3
+        }));
+        crate::ingest::replace_unit(&mut store,&unit,None,0,0).unwrap();
+        unit.path="other.atto".into();
+        crate::ingest::replace_unit(&mut store,&unit,None,0,0).unwrap();
+        assert!(inventory(&store.conn,2).is_ok());
+        for table in ["bindings","refs","field_refs","calls","flows","guards","sites","site_keys"] {
+            for owner in ["other.atto::calculate_tax/1","missing.atto::f/0"] {
+                let tx=store.conn.transaction().unwrap();
+                let changed=tx.execute(
+                    &format!("UPDATE {table} SET fn=?1 WHERE unit_id=(SELECT id FROM units WHERE path='src/pay.atto')"),
+                    [owner]
+                ).unwrap();
+                assert!(changed>0,"fixture must cover {table}");
+                assert_eq!(inventory(&tx,2).unwrap_err(),format!("invalid function ownership in {table}"));
+                tx.rollback().unwrap();
+            }
+        }
+        assert!(inventory(&store.conn,2).is_ok());
     }
 
 }
