@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 const MAX_RESPONSE: usize = 256 * 1024;
 pub const TOOL: &str = "atto_index_error_flow";
 
-const OPS: [&str; 11] = ["snapshot","sites","origins","call_origins","selected_call",
-    "callers","origin_calls","destinations","sources","handlers","witness"];
+const OPS: [&str; 14] = ["snapshot","sites","origins","call_origins","selected_call",
+    "callers","origin_calls","destinations","sources","handlers","witness","path_snapshot","path_summary","path_witnesses"];
 const BASE_FIELDS: [&str; 3] = ["op","unit","profile"];
 
 fn fields_for(op:&str)->Result<&'static [&'static str]>{
@@ -18,6 +18,9 @@ fn fields_for(op:&str)->Result<&'static [&'static str]>{
             Ok(&["generation","graph_sha256","site","offset","limit"]),
         "handlers"=>Ok(&["generation","graph_sha256","site","depth","paths"]),
         "witness"=>Ok(&["generation","graph_sha256","site","origin"]),
+        "path_snapshot"=>Ok(&["generation","graph_sha256","site","boundary"]),
+        "path_summary"=>Ok(&["generation","graph_sha256","site","boundary","wire_sha256"]),
+        "path_witnesses"=>Ok(&["generation","graph_sha256","site","boundary","wire_sha256","max_nodes"]),
         _=>Err("unknown error flow operation".into()),
     }
 }
@@ -26,6 +29,8 @@ fn required_for(op:&str)->Vec<&'static str>{
     if op!="snapshot"{keys.extend(["generation","graph_sha256"]);}
     if !matches!(op,"snapshot"|"sites"){keys.push("site");}
     if op=="witness"{keys.push("origin");}
+    if matches!(op,"path_snapshot"|"path_summary"|"path_witnesses"){keys.push("boundary");}
+    if matches!(op,"path_summary"|"path_witnesses"){keys.push("wire_sha256");}
     keys
 }
 fn schema_branches()->Vec<Value>{
@@ -41,13 +46,16 @@ fn schema_branches()->Vec<Value>{
 }
 
 pub fn tool() -> Value {
-    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); witness requires call site and origin. Candidates are not actual execution, coverage or recovery proofs.",
+    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); witness requires call site and origin. Path_snapshot discovers a declaration/boundary path digest under the parent graph pin; path_summary and path_witnesses require that digest. Witnesses are shortest structural candidates, not exhaustive paths or feasible traces. Candidates are not actual execution, coverage or recovery proofs.",
       "inputSchema":{"type":"object","additionalProperties":false,
         "properties":{
           "op":{"type":"string","enum":OPS},
           "unit":{"type":"string","maxLength":512},"profile":{"type":"string","enum":["STRICT","COMPATIBILITY"]},
           "generation":{"type":"integer","minimum":0},"graph_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
           "site":site_schema(),"origin":site_schema(),
+          "boundary":{"type":"string","enum":["CALLABLE","CLOSED"]},
+          "wire_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "max_nodes":{"type":"integer","minimum":1,"maximum":128},
           "offset":{"type":"integer","minimum":0,"maximum":4096},
           "limit":{"type":"integer","minimum":1,"maximum":100},
           "depth":{"type":"integer","minimum":1,"maximum":8},
@@ -131,6 +139,9 @@ pub fn query(store:&Store,a:&Value)->Result<Value>{
     let generation=if op=="snapshot"{store.generation()?}
         else{int(a,"generation",0,i64::MAX as u64,None)? as i64};
     let expected=if op=="snapshot"{None}else{Some(digest(text(a,"graph_sha256")?)?)};
+    if matches!(op,"path_snapshot"|"path_summary"|"path_witnesses") {
+        return path_query(store,a,op,unit,p,generation,expected.ok_or("missing parent graph digest")?);
+    }
     let Some(stored)=error_inventory_store::current(store,unit,p,generation)? else{
         if op!="snapshot"{return Err("error inventory absent; publish and discover snapshot".into());}
         return Ok(json!({"status":"MISSING","unit":unit,"generation":generation,
@@ -311,4 +322,83 @@ mod tests{
         assert_eq!(r["proof_available"],false);
     }
 
+}
+
+fn path_boundary(a:&Value)->Result<crate::error_flow_reference::BoundaryKind>{
+    use crate::error_flow_reference::BoundaryKind;
+    match text(a,"boundary")?{
+        "CALLABLE"=>Ok(BoundaryKind::Callable),"CLOSED"=>Ok(BoundaryKind::Closed),
+        _=>Err("invalid path boundary".into()),
+    }
+}
+fn path_query(store:&Store,a:&Value,op:&str,unit:&str,p:Profile,generation:i64,graph:&str)->Result<Value>{
+    let root=key(a,"site")?;
+    let b=path_boundary(a)?;
+    let found=if op=="path_snapshot"{
+        error_inventory_store::discover_path(store,unit,p,generation,graph,&root,b)?
+    }else{
+        error_inventory_store::current_path(store,unit,p,generation,graph,&root,b,digest(text(a,"wire_sha256")?)?)?
+    };
+    let Some(inv)=found else{
+        if op!="path_snapshot"{return Err("path inventory absent; discover again".into());}
+        return Ok(json!({"status":"MISSING","unit":unit,"profile":text(a,"profile")?,
+            "generation":generation,"graph_sha256":graph,"site":key_json(&root),"boundary":text(a,"boundary")?,
+            "complete":false,"proof_available":false,"unknown_remainder":true}));
+    };
+    let data=match op{
+        "path_snapshot"=>json!({"node_count":inv.events().len()}),
+        "path_summary"=>{
+            let c=inv.candidates()?;
+            json!({"happy_return":c.happy_return,"return_after_failure":c.return_after_failure,
+                "error_response":c.error_response,"propagated":c.propagated,"panic":c.panic,
+                "cancelled":c.cancelled,"forbidden_escape":c.forbidden_escape,
+                "possible_cycle":c.possible_cycle,"unknown_remainder":c.unknown_remainder,
+                "classification":"STRUCTURAL_CANDIDATES_ONLY"})
+        }
+        "path_witnesses"=>{
+            let limit=int(a,"max_nodes",1,128,Some(64))? as usize;
+            let items:Vec<_>=inv.witnesses(limit)?.iter().map(|w|{
+                let events=w.nodes.as_ref().map(|ids|ids.iter().filter_map(|&id|{
+                    use crate::error_flow_reference::RecoverableEvent;
+                    inv.events()[id].map(|e|json!({"node":id,"channel":match e{
+                        RecoverableEvent::Throw=>"THROW",RecoverableEvent::Raise=>"RAISE",RecoverableEvent::Err=>"ERR"
+                    }}))
+                }).collect::<Vec<_>>());
+                json!({"outcome":w.outcome,"terminal_node":w.terminal_node,"failure_seen":w.failure_seen,
+                    "node_count":w.node_count,"nodes":w.nodes,"recoverable_events":events,
+                    "witness_omitted_for_budget":w.nodes.is_none()})
+            }).collect();
+            json!({"items":items,"selection":"ONE_SHORTEST_STRUCTURAL_WITNESS_PER_OUTCOME_AND_HISTORY",
+                "exhaustive_paths":false,"feasibility":"UNKNOWN"})
+        }
+        _=>return Err("invalid path query".into()),
+    };
+    let r=json!({"status":"PARTIAL","unit":unit,"profile":text(a,"profile")?,"generation":generation,
+        "graph_sha256":graph,"wire_sha256":inv.wire_sha256(),"site":key_json(&root),"boundary":text(a,"boundary")?,
+        "complete":false,"proof_available":false,"unknown_remainder":true,"data":data});
+    if r.to_string().len()>MAX_RESPONSE{return Err("path response budget".into());}
+    Ok(r)
+}
+
+/// Operator-local only: not registered as an MCP tool or query operation.
+/// File reading and writable Store creation remain the CLI's responsibility.
+pub fn publish_path_local(store:&mut Store,a:&Value,wire:&[u8])->Result<Value>{
+    let fields=["unit","profile","generation","graph_sha256","site","boundary","prior_wire_sha256"];
+    let o=a.as_object().ok_or("path publication request must be object")?;
+    if o.len()!=fields.len()||fields.iter().any(|k|!o.contains_key(*k)){
+        return Err("invalid path publication fields".into());
+    }
+    let unit=text(a,"unit")?;
+    if unit.len()>512{return Err("unit path budget".into());}
+    crate::facts::validate_unit_path(unit)?;
+    let p=profile(text(a,"profile")?)?;
+    let generation=int(a,"generation",0,i64::MAX as u64,None)? as i64;
+    let graph=digest(text(a,"graph_sha256")?)?;
+    let root=key(a,"site")?;
+    let b=path_boundary(a)?;
+    let prior=if a["prior_wire_sha256"].is_null(){None}else{Some(digest(text(a,"prior_wire_sha256")?)?)};
+    let r=error_inventory_store::publish_path(store,unit,p,generation,graph,&root,b,prior,wire)?;
+    Ok(json!({"status":"PARTIAL","unit":unit,"profile":text(a,"profile")?,
+        "generation":r.generation,"graph_sha256":graph,"wire_sha256":r.wire_sha256,"site":key_json(&root),
+        "boundary":text(a,"boundary")?,"changed":r.changed,"complete":false,"proof_available":false,"unknown_remainder":true}))
 }
