@@ -165,14 +165,50 @@ fn check_known_calls(db: &Connection, manifest: &Manifest) -> Result<()> {
 /// Read a manifest only if it is bound to the current facts/configuration.
 /// None means no published manifest. Stale is an error, never current data.
 pub fn current(store:&Store)->Result<Option<Snapshot>>{
+    store.read_snapshot(current_read)
+}
+
+fn current_read(s:&Store)->Result<Option<Snapshot>>{
+    let Some(snap)=load(&s.conn)? else{return Ok(None)};
+    if snap.generation!=s.generation()? || snap.config_sha256!=config(&s.conn)? || snap.facts_sha256!=fact_digest(&s.conn)?{
+        return Err("dependency manifest stale; republish after analysis".into());
+    }
+    check_inventory(&snap.manifest,&inventory(&s.conn)?)?;
+    check_known_calls(&s.conn,&snap.manifest)?;
+    Ok(Some(snap))
+}
+
+// Separate digest domain; bind ordered keys, all three dimensions, and every
+// consumed edge including its dimension and target fingerprint.
+fn manifest_digest(manifest:&Manifest)->Result<String>{
+    let rows:Vec<_>=manifest.iter().map(|(id,e)|{
+        let f=&e.fingerprints;
+        let edges:Vec<_>=e.dependencies.iter().map(|d|(&d.target,label(d.dimension),&d.consumed)).collect();
+        (id,&f.interface,&f.implementation,&f.analysis,edges)
+    }).collect();
+    Ok(crate::update::hex_sha256(&serde_json::to_vec(&("atto-pr-dependency-manifest-v1",rows)).map_err(err)?))
+}
+
+/// Compare independently pinned evidence in a single SQLite read snapshot.
+/// No compiler execution, publication, remote membership or completeness claim.
+pub fn pr_dependency_receipt(store:&Store,expected:[&str;5])->Result<serde_json::Value>{
+    if expected.iter().any(|s|s.len()!=64 || !s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))){
+        return Err("invalid expected dependency receipt digest".into());
+    }
     store.read_snapshot(|s|{
-        let Some(snap)=load(&s.conn)? else{return Ok(None)};
-        if snap.generation!=s.generation()? || snap.config_sha256!=config(&s.conn)? || snap.facts_sha256!=fact_digest(&s.conn)?{
-            return Err("dependency manifest stale; republish after analysis".into());
+        let (static_id,static_manifest,_,_)=crate::coverage::pr_snapshot_read(&s.conn)?;
+        let snap=current_read(s)?.ok_or("no published dependency manifest")?;
+        let manifest=manifest_digest(&snap.manifest)?;
+        if [static_id.as_str(),static_manifest.as_str(),snap.config_sha256.as_str(),snap.facts_sha256.as_str(),manifest.as_str()]!=expected{
+            return Err("stale or mismatched candidate dependency receipt".into());
         }
-        check_inventory(&snap.manifest,&inventory(&s.conn)?)?;
-        check_known_calls(&s.conn,&snap.manifest)?;
-        Ok(Some(snap))
+        Ok(serde_json::json!({"schema":"atto-pr-dependency-receipt-v1",
+            "static_snapshot_id":static_id,"static_manifest_sha256":static_manifest,
+            "config_sha256":snap.config_sha256,"facts_sha256":snap.facts_sha256,
+            "dependency_manifest_sha256":manifest,"generation":snap.generation,
+            "declarations":snap.manifest.len(),"status":"DECLARED_IDENTITY_MATCH",
+            "dependency_complete":false,"can_skip_tests":false,"merge_eligible":false,
+            "scope":"one local SQLite snapshot; declared closed-unit receipts and known direct-call lower bound only"}))
     })
 }
 /// Publish a complete compiler-issued manifest for an already committed fact
@@ -278,4 +314,32 @@ pub fn apply_combined(store:&mut Store,change:&CombinedRefresh<'_>)->Result<Comb
     let manifest=publish_in_tx(&tx,generation,&cfg,change.final_facts_sha256,change.manifest,change.reanalyzed)?;
     tx.commit().map_err(err)?;
     Ok(CombinedPublication{fact_rows,removed_units,manifest})
+}
+
+#[cfg(test)]
+mod pr_receipt_tests {
+    use super::*;
+    #[test]
+    fn digest_binds_dimensions_edges_and_fingerprints() {
+        let a=Fingerprints::new(b"a",b"body",b"analysis");
+        let b=Fingerprints::new(b"b",b"body",b"analysis");
+        let mut m=Manifest::from([
+            ("u::a/0".into(),Entry{fingerprints:a.clone(),dependencies:BTreeSet::new()}),
+            ("u::b/0".into(),Entry{fingerprints:b.clone(),dependencies:BTreeSet::new()})]);
+        let bare=manifest_digest(&m).unwrap();
+        m.get_mut("u::a/0").unwrap().dependencies.insert(Dependency{target:"u::b/0".into(),dimension:Dimension::Interface,consumed:b.interface.clone()});
+        let edge=manifest_digest(&m).unwrap();
+        assert_ne!(bare,edge);
+        m.get_mut("u::a/0").unwrap().dependencies.clear();
+        m.get_mut("u::a/0").unwrap().dependencies.insert(Dependency{target:"u::b/0".into(),dimension:Dimension::Implementation,consumed:b.implementation.clone()});
+        assert_ne!(edge,manifest_digest(&m).unwrap());
+        assert!(dependencies::validate(&m).is_ok());
+    }
+    #[test]
+    fn absent_manifest_never_qualifies() {
+        let store=Store::open_memory().unwrap();
+        let d="a".repeat(64);
+        assert!(pr_dependency_receipt(&store,[&d,&d,&d,&d,&d]).is_err());
+        assert!(pr_dependency_receipt(&store,["bad",&d,&d,&d,&d]).is_err());
+    }
 }

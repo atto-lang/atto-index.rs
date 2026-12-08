@@ -11,7 +11,7 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
-  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
+  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr dependency-receipt DB STATIC_ID STATIC_MANIFEST CONFIG FACTS DEP_MANIFEST\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
   atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto
@@ -97,7 +97,7 @@ impl Args {
 // Reserved local subcommands never fall through to Git/attoc execution.
 fn local_pr_mode(raw: &[String]) -> bool {
     raw.first().map(String::as_str) == Some("pr")
-        && matches!(raw.get(1).map(String::as_str), Some("snapshot" | "delta" | "candidate" | "affected-sites"))
+        && matches!(raw.get(1).map(String::as_str), Some("snapshot" | "delta" | "candidate" | "affected-sites" | "dependency-receipt"))
 }
 
 // Validate the execution-capable lane before any Git or compiler call.
@@ -171,6 +171,10 @@ fn run() -> Result<Value, String> {
                     attoc:PathBuf::from(get("--attoc")?),cache:PathBuf::from(get("--cache")?),
                     runtime:None,impact_depth:3
                 })
+            }
+            Some("dependency-receipt") if raw.len()==8 => {
+                let store=Store::open_readonly(std::path::Path::new(&raw[2]))?;
+                atto_index::dependency_store::pr_dependency_receipt(&store,[&raw[3],&raw[4],&raw[5],&raw[6],&raw[7]])
             }
             Some("affected-sites") if raw.len()==5 => {
                 use std::io::Read;

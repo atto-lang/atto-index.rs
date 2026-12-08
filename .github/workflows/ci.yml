@@ -21,6 +21,14 @@ jobs:
           python3 formal/dependency_frontier_model.py
           python3 formal/combined_publication_model.py
           python3 formal/dependency_fixed_point_model.py
+          python3 -B formal/pr_dependency_receipt_model.py
+          python3 -B -O formal/pr_dependency_receipt_model.py
+          python3 -B formal/proof_receipt_snapshot_model.py
+          python3 -B -O formal/proof_receipt_snapshot_model.py
+          PYTHONPATH=tools python3 -B -m unittest test_dependency_evidence test_dependency_json test_dependency_depth
+          PYTHONPATH=tools python3 -B -O -m unittest test_dependency_evidence test_dependency_json test_dependency_depth
+          PYTHONPATH=tools python3 -B -m unittest test_interface_projection test_interface_fixture test_revision_inputs
+          PYTHONPATH=tools python3 -B -O -m unittest test_interface_projection test_interface_fixture test_revision_inputs
           python3 formal/dependency_edges.py
           python3 -O formal/dependency_edges.py
           python3 -O formal/combined_publication_model.py
@@ -34,6 +42,14 @@ jobs:
           sudo apt-get update && sudo apt-get install -y z3
           z3 -smt2 formal/combined_cas.smt2 > /tmp/combined-cas-results
           printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - /tmp/combined-cas-results
+          z3 -smt2 formal/dependency_lower_bound.smt2 > /tmp/dependency-lower-bound-results
+          printf '%s\n' unsat unsat sat sat | diff - /tmp/dependency-lower-bound-results
+          z3 -smt2 formal/interface_projection.smt2 > /tmp/interface-projection-results
+          printf '%s\n' unsat sat sat sat sat | diff - /tmp/interface-projection-results
+          z3 -smt2 formal/revision_inputs.smt2 > /tmp/revision-input-results
+          printf '%s\n' unsat sat sat sat sat sat sat sat sat sat sat | diff - /tmp/revision-input-results
+          z3 -smt2 formal/site_snapshot_pins.smt2 > /tmp/site-snapshot-pins
+          printf '%s\n' unsat unsat unsat unsat sat sat sat sat sat | diff - /tmp/site-snapshot-pins
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
