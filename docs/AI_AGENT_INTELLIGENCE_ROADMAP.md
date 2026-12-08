@@ -1,0 +1,29 @@
+# AI-agent semantic intelligence: integration roadmap
+
+Status: proposed integration plan, not a release claim. Prefer finishing the existing stacks over competing stores or schemas. Every query must preserve source/compiler/snapshot identity, explicit gaps and the distinction between structural candidates, observed execution and independently checked proofs.
+
+| Priority | Workstream | Existing integration lane | Next acceptance evidence |
+|---|---|---|---|
+| P0 | Nine-backend compiler facts | #42/#51; main parity-source and declaration parity | Exact-head producer builds, source-bound fixtures, all 36 unordered backend pairs; compare by admitted feature, report missing/partial independently; no empty/rejected-stream credit |
+| P0 | Versioned SSA def-use | #59/#64/#95 | Checked source-bound values, phi predecessor slots, dominance, mutation versions, invocation boundaries; independently verify cycles and parallel edges |
+| P0 | Happy/unhappy paths | #121/#151/#152/#153 | Snapshot-pinned structural summaries, separate throw/raise/Err histories, normal/error/propagation/panic/cancel terminals; actual compiler path producer and nominal error obligations |
+| P0 | Linked-package freshness | #36/#134/#136/#145 | Compiler-issued positive and negative lookup dependencies, dimension fingerprints, transactional fixed-point refresh, clean-build equivalence, unaffected-row retention |
+| P1 | Error propagation and cleanup | #121/#146-#150/#153 | Preserve nominal origin/handler identity and resource states at every exit; incomplete graph cannot prove discharge |
+| P1 | Ownership/lifetimes | #99/#124/#128/#146-#150 | Source-bound ownership events, loans and expiry, cleanup coverage; fail closed for unmodeled constructs |
+| P1 | Proof certificates | #59/#64 and proof_reference | Independent certificate verification bound to exact source/IR/assumptions/tool identity; reject invalid or stale proof |
+| P1 | Semantic multi-agent merges | #27/#33/#43 | Exact ancestor/base/head/candidate identities, union dependency impact, unresolved conflicts surfaced, no automatic authorization |
+| P1 | Regression test selection | #33/#40 | Exact runtime-map/static-manifest join, prioritize changed sites and dependencies; no test exclusion until coverage completeness is established |
+| P2 | Runtime trace/heap correlation | #40 and atto-coverage.rs | Versioned build/routine/site/actor-generation IDs; distinguish trace loss, stale map and observed allocation evidence |
+| P2 | PostgreSQL sync | #98/#105/#107/#109/#134/#136 | Operator-selected URI, authenticated destination/tenant and source authorization, CAS and rollback, actual PostgreSQL execution; offline SQLite remains authoritative locally |
+| P2 | Semantic history | #33/#39 | Revision-bound declaration fingerprints, explicit identity changes and historical queries, no stable-ID claim across arbitrary edits |
+| P2 | AI productivity measurement | #122 agent-profile discovery | Frozen tasks and paired agent runs with/without index, compare correctness, time, tokens, tool calls and cost; report failures and uncertainty |
+
+## Channel-aware path witnesses (#153 follow-up)
+
+The existing coarse path witness is retained. The new `path_channel_witnesses` operation on `atto_index_error_flow` requires the same generation, graph digest, declaration key, boundary and path wire digest. It returns one shortest structural witness for each reachable terminal-outcome/channel-set pair, using the product of node identity and a three-bit set of encountered THROW, RAISE and ERR channels. Zero means no recoverable channel encountered. This is neither event order, multiplicity, individual error identity nor obligation discharge. The maximum product graph has 32,768 states and 262,144 edges under existing wire limits. The 1–128 node display bound omits overlong witnesses rather than returning a misleading prefix. Existing query response byte limit remains in force; no completeness, feasibility or proof claim.
+
+Rust unit and actual CLI/MCP tests are authored on this branch; not executed locally (no Cargo/rustc). A separate source-free Node 22 model compared breadth-first shortest witness sets to repeated independent distance relaxation over all three-node graphs with each node either an arbitrary nonempty outgoing subset and one of four event tags, or one of three terminals; two boundary types. Observed 59,582 graph/boundary combinations, 246,326 reachable product states, 14,502 shortest-witness comparisons and 2,832 witnesses exceeding a two-node display budget, no disagreements. This is bounded algorithm evidence only, not compiled Rust, SQLite/MCP execution, producer correspondence or proof of error handling. No private source export.
+
+## Release discipline
+
+No backend is qualified merely because it emits similar facts. Separate claimed feature coverage, exact compiler identity and executed conformance evidence. No negative reachability or safety conclusion from partial inventories. No auto-merge, secret export or remote sync authorization inferred from an index result. Run Rust-native exact-head tests and record actual steps; zero-step/no-runner remains NOT_EXECUTED.
