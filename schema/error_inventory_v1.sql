@@ -10,3 +10,15 @@ CREATE TABLE IF NOT EXISTS error_inventory_v1 (
   sites_wire BLOB NOT NULL CHECK(typeof(sites_wire) = 'blob' AND length(sites_wire) <= 3145728),
   calls_wire BLOB NOT NULL CHECK(typeof(calls_wire) = 'blob' AND length(calls_wire) <= 524288)
 );
+
+-- Snapshot-local, partial entry-rooted graphs; one per declaration and boundary.
+CREATE TABLE IF NOT EXISTS error_path_inventory_v1 (
+  unit_id INTEGER NOT NULL REFERENCES error_inventory_v1(unit_id) ON DELETE CASCADE,
+  module_id INTEGER NOT NULL CHECK(module_id BETWEEN 0 AND 4095),
+  declaration_id INTEGER NOT NULL CHECK(declaration_id BETWEEN 0 AND 4095),
+  boundary TEXT NOT NULL CHECK(boundary IN ('CALLABLE','CLOSED')),
+  graph_sha256 TEXT NOT NULL CHECK(length(graph_sha256)=64),
+  wire_sha256 TEXT NOT NULL CHECK(length(wire_sha256)=64),
+  wire BLOB NOT NULL CHECK(typeof(wire)='blob' AND length(wire)<=524288),
+  PRIMARY KEY(unit_id,module_id,declaration_id,boundary)
+);
