@@ -110,12 +110,47 @@ fn local_bundle(unit: &Unit) -> Result<Option<Vec<u8>>> {
     }
     Ok(Some(payload))
 }
+// A byte hash alone cannot bind a retained bundle to the indexed semantic
+// inventory. Reparse, compare every identity field and compare the multiset
+// receipt. Canonical reserialization also denies duplicate JSON keys or
+// unknown header metadata that the normal facts parser might ignore.
+fn validate_local_bundle(unit:&Unit,digest:&str,payload:&[u8])->Result<()> {
+    if payload.is_empty() || payload.len()>64*1024*1024 ||
+        digest!=format!("{:x}",Sha256::digest(payload)) {
+        return Err("retained local bundle digest or size mismatch".into());
+    }
+    let decoded=crate::facts::parse(std::str::from_utf8(payload).map_err(err)?)?;
+    if decoded.path!=unit.path || decoded.sha256!=unit.sha256 ||
+        decoded.compiler!=unit.compiler || decoded.compiler_version!=unit.compiler_version ||
+        decoded.compiler_git_sha!=unit.compiler_git_sha ||
+        decoded.outcome!="accepted" || unit.outcome!="accepted" ||
+        decoded.diagnostic.is_some() || unit.diagnostic.is_some() ||
+        fact_receipt(&decoded)?!=fact_receipt(unit)? {
+        return Err("retained local bundle identity or semantic receipt mismatch".into());
+    }
+    if local_bundle(&decoded)?.as_deref()!=Some(payload) {
+        return Err("retained local bundle noncanonical encoding".into());
+    }
+    Ok(())
+}
+
 fn retain_local_bundle(tx: &rusqlite::Transaction<'_>, uid: i64, unit: &Unit) -> Result<()> {
-    // Existing rows are kept on semantic no-op (record ordering may differ).
-    let present: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM unit_local_fact_bundles WHERE unit_id=?1)",
-        [uid], |r|r.get(0)).map_err(err)?;
-    if present { return Ok(()); }
+    // Preserve the producer's original record ordering on a semantic no-op,
+    // but never silently accept a corrupted or misbound retained bundle.
+    // Check SQL length before copying a BLOB into the host.
+    let length: Option<i64> = tx.query_row(
+        "SELECT length(payload) FROM unit_local_fact_bundles WHERE unit_id=?1",
+        [uid], |r|r.get(0)).optional().map_err(err)?;
+    if let Some(length) = length {
+        if !(1..=64*1024*1024).contains(&length) {
+            return Err("retained local bundle size invalid".into());
+        }
+        let (digest,payload):(String,Vec<u8>)=tx.query_row(
+            "SELECT payload_sha256,payload FROM unit_local_fact_bundles WHERE unit_id=?1",
+            [uid], |r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+        validate_local_bundle(unit,&digest,&payload)?;
+        return Ok(());
+    }
     if let Some(payload) = local_bundle(unit)? {
         let digest = format!("{:x}", Sha256::digest(&payload));
         tx.execute(
@@ -538,4 +573,42 @@ mod local_bundle_tests {
         assert_eq!(store.generation().unwrap(),base);
         assert_eq!(payload(&store,"a.atto").unwrap(),before);
     }
+    #[test]
+    fn retained_bundle_corruption_is_not_a_semantic_noop(){
+        let mut s=Store::open_memory().unwrap();
+        let a=fixture("a.atto","old","accepted");
+        replace_unit(&mut s,&a,Some("old"),3,0).unwrap();
+        let base=s.generation().unwrap();
+        let (hash,bytes)=payload(&s,"a.atto").unwrap();
+        let mut variants=vec![(hash.clone(),b"{}\n".to_vec())];
+        for bad in [
+            fixture("b.atto","old","accepted"),
+            fixture("a.atto","new","accepted"),
+        ] {
+            let b=local_bundle(&bad).unwrap().unwrap();
+            variants.push((format!("{:x}",Sha256::digest(&b)),b));
+        }
+        let mut bad=a.clone();bad.compiler_version="different".into();
+        let b=local_bundle(&bad).unwrap().unwrap();
+        variants.push((format!("{:x}",Sha256::digest(&b)),b));
+        let mut bad=a.clone();bad.lines+=1;
+        let b=local_bundle(&bad).unwrap().unwrap();
+        variants.push((format!("{:x}",Sha256::digest(&b)),b));
+        let b=[b" ".as_slice(),bytes.as_slice()].concat();
+        variants.push((format!("{:x}",Sha256::digest(&b)),b));
+        for (digest,b) in variants {
+            s.conn.execute("UPDATE unit_local_fact_bundles SET payload_sha256=?1,payload=?2",params![digest,b]).unwrap();
+            let corrupt=payload(&s,"a.atto").unwrap();
+            assert!(replace_unit(&mut s,&a,Some("old"),3,0).is_err());
+            assert_eq!(s.generation().unwrap(),base);
+            assert_eq!(payload(&s,"a.atto").unwrap(),corrupt);
+            let p=PreparedUnit{unit:a.clone(),source:"old".into(),size:3,mtime_ns:0};
+            assert!(apply_refresh(&mut s,base,&[p],&[]).is_err());
+            assert_eq!(s.generation().unwrap(),base);
+            assert_eq!(payload(&s,"a.atto").unwrap(),corrupt);
+        }
+        s.conn.execute("UPDATE unit_local_fact_bundles SET payload_sha256=?1,payload=?2",params![hash,bytes]).unwrap();
+        assert_eq!(replace_unit(&mut s,&a,Some("old"),3,0).unwrap().generation,base);
+    }
+
 }
