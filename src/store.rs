@@ -247,7 +247,7 @@ impl Store {
         Self::parse_generation(&g)
     }
 
-    fn parse_generation(raw: &str) -> Result<i64> {
+    pub(crate) fn parse_generation(raw: &str) -> Result<i64> {
         let value: i64 = raw.parse().map_err(err)?;
         if value < 0 || value.to_string() != raw {
             return Err("invalid canonical index generation".into());
