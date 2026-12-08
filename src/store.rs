@@ -142,7 +142,7 @@ impl Store {
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;",
         )
         .map_err(err)?;
-        let s = Store { conn };
+        let mut s = Store { conn };
         s.migrate()?;
         Ok(s)
     }
@@ -209,31 +209,48 @@ impl Store {
     pub fn open_memory() -> Result<Store> {
         let conn = Connection::open_in_memory().map_err(err)?;
         conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;").map_err(err)?;
-        let s = Store { conn };
+        let mut s = Store { conn };
         s.migrate()?;
         Ok(s)
     }
 
-    fn migrate(&self) -> Result<()> {
-        self.conn.execute_batch(DDL).map_err(err)?;
-        self.conn.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
-        let v: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT value FROM meta WHERE key='schema_version'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(err)?;
-        match v {
-            None => {
-                self.conn.execute("INSERT INTO meta(key,value) VALUES('schema_version',?1),('generation','0')",
-                    params![SCHEMA_VERSION.to_string()]).map_err(err)?;
+    fn migrate(&mut self) -> Result<()> {
+        // Serialize schema admission, initialization and additive migration.
+        // Do not modify an unsupported or ambiguous database before admission.
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+        let has_meta: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta')",
+            [], |r| r.get(0)
+        ).map_err(err)?;
+        if has_meta {
+            let version: Option<String> = tx.query_row(
+                "SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0)
+            ).optional().map_err(err)?;
+            match version.as_deref() {
+                Some(v) if v == SCHEMA_VERSION.to_string() => {}
+                Some(v) => return Err(format!("index schema v{v} is not supported by this build (v{SCHEMA_VERSION}); rebuild the index explicitly")),
+                None => return Err("unversioned index metadata; rebuild the index explicitly".into()),
             }
-            Some(v) if v == SCHEMA_VERSION.to_string() => {}
-            Some(v) => return Err(format!("index schema v{v} is not supported by this build (v{SCHEMA_VERSION}); delete the index and re-run update")),
+            let generation: String = tx.query_row(
+                "SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)
+            ).map_err(err)?;
+            Self::parse_generation(&generation)?;
+        } else {
+            let nonempty: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*')",
+                [], |r| r.get(0)
+            ).map_err(err)?;
+            if nonempty {
+                return Err("nonempty unversioned database; rebuild the index explicitly".into());
+            }
         }
+        tx.execute_batch(DDL).map_err(err)?;
+        tx.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
+        if !has_meta {
+            tx.execute("INSERT INTO meta(key,value) VALUES('schema_version',?1),('generation','0')",
+                params![SCHEMA_VERSION.to_string()]).map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
         Ok(())
     }
 
@@ -436,5 +453,68 @@ mod removal_generation_regressions {
         }
         assert!(store.remove_units(&[]).is_err());
         assert!(store.remove_units(&["missing.atto".into()]).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod atomic_migration_regressions {
+    use super::*;
+
+    fn schema(store: &Store) -> Vec<String> {
+        let mut stmt = store.conn.prepare("SELECT name FROM sqlite_schema ORDER BY name").unwrap();
+        stmt.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    }
+
+    fn raw_store() -> Store {
+        Store { conn: Connection::open_in_memory().unwrap() }
+    }
+
+    #[test]
+    fn unsupported_and_incomplete_metadata_do_not_create_schema_objects() {
+        for (version, generation) in [(Some("2"), Some("0")), (None, Some("0")),
+            (Some("1"), None), (Some("1"), Some("01")), (Some("1"), Some("-1"))] {
+            let mut store = raw_store();
+            store.conn.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);").unwrap();
+            if let Some(v) = version {
+                store.conn.execute("INSERT INTO meta VALUES('schema_version',?1)", [v]).unwrap();
+            }
+            if let Some(g) = generation {
+                store.conn.execute("INSERT INTO meta VALUES('generation',?1)", [g]).unwrap();
+            }
+            let before = schema(&store);
+            assert!(store.migrate().is_err());
+            assert_eq!(schema(&store), before);
+        }
+    }
+
+    #[test]
+    fn initialization_is_idempotent_and_rejects_unversioned_nonempty_database() {
+        let mut store = raw_store();
+        store.migrate().unwrap();
+        let before = schema(&store);
+        assert_eq!(store.generation().unwrap(), 0);
+        store.migrate().unwrap();
+        assert_eq!(schema(&store), before);
+        assert_eq!(store.generation().unwrap(), 0);
+        let mut foreign = raw_store();
+        foreign.conn.execute_batch("CREATE TABLE unrelated(x);").unwrap();
+        let before = schema(&foreign);
+        assert!(foreign.migrate().is_err());
+        assert_eq!(schema(&foreign), before);
+    }
+
+    #[test]
+    fn ddl_failure_rolls_back_all_additive_schema_changes() {
+        let mut store = raw_store();
+        // A supported older schema with a conflicting index name. Earlier DDL
+        // can succeed, but the entire migration must roll back on the conflict.
+        store.conn.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+            INSERT INTO meta VALUES('schema_version','1'),('generation','0');
+            CREATE TABLE ix_functions_unit(x);").unwrap();
+        let before = schema(&store);
+        assert!(store.migrate().is_err());
+        assert_eq!(schema(&store), before);
+        assert_eq!(store.generation().unwrap(), 0);
     }
 }
