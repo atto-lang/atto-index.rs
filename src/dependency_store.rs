@@ -50,6 +50,21 @@ fn inventory(db:&Connection,current_generation:i64)->Result<BTreeMap<String,i64>
         "SELECT EXISTS(SELECT 1 FROM functions f LEFT JOIN units u ON u.id=f.unit_id WHERE u.id IS NULL)",
         [],|r|r.get(0)).map_err(err)?;
     if orphan{return Err("orphan indexed function".into());}
+    // A receipt must exist for every unit, even when it declares no functions.
+    // Check raw byte length and reject embedded NULs; SQLite text length and
+    // pattern matching alone can stop at a NUL. This validates receipt shape,
+    // not the digest's correspondence to the original compiler facts.
+    let bad_receipt:bool=db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM units u LEFT JOIN unit_fact_receipts r ON r.unit_id=u.id
+         WHERE r.unit_id IS NULL OR typeof(r.fact_sha256)!='text'
+         OR length(CAST(r.fact_sha256 AS BLOB))!=64 OR instr(r.fact_sha256,char(0))!=0
+         OR r.fact_sha256 GLOB '*[^0-9a-f]*')",
+        [],|r|r.get(0)).map_err(err)?;
+    if bad_receipt{return Err("missing or invalid unit fact receipt".into());}
+    let orphan_receipt:bool=db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM unit_fact_receipts r LEFT JOIN units u ON u.id=r.unit_id WHERE u.id IS NULL)",
+        [],|r|r.get(0)).map_err(err)?;
+    if orphan_receipt{return Err("orphan unit fact receipt".into());}
     let bad:i64=db.query_row("SELECT COUNT(*) FROM units WHERE outcome!='accepted' OR diagnostic IS NOT NULL",[],|r|r.get(0)).map_err(err)?;
     if bad!=0{return Err("dependency snapshot requires accepted units".into());}
     let bad:i64=db.query_row("SELECT COUNT(*) FROM functions WHERE coverage!='full' OR gaps!='[]' OR rejected IS NOT NULL",[],|r|r.get(0)).map_err(err)?;
@@ -207,10 +222,20 @@ mod persisted_inventory_generation_regressions {
         store
     }
 
+    fn functionless_store() -> Store {
+        let mut store = Store::open_memory().unwrap();
+        let mut unit = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        unit.path = "empty.atto".into();
+        unit.sha256 = crate::update::hex_sha256(b"");
+        unit.lines = 0;
+        unit.records.clear();
+        crate::ingest::replace_unit(&mut store, &unit, Some(""), 0, 0).unwrap();
+        store
+    }
+
     #[test]
     fn generation_bounds_cover_units_with_no_functions() {
-        let mut store = seeded();
-        store.conn.execute_batch("DELETE FROM calls; DELETE FROM functions;").unwrap();
+        let mut store = functionless_store();
         let identity = "test-config";
         let digest = crate::update::hex_sha256(identity.as_bytes());
         store.conn.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1',?1)", [identity]).unwrap();
@@ -242,4 +267,42 @@ mod persisted_inventory_generation_regressions {
         assert!(count > 0);
         assert_eq!(inventory(&store.conn, 1).unwrap_err(), "orphan indexed function");
     }
+
+    #[test]
+    fn receipt_shape_and_completeness_checked_for_functionless_unit() {
+        let mut store = functionless_store();
+        let identity = "test-config";
+        let digest = crate::update::hex_sha256(identity.as_bytes());
+        store.conn.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1',?1)", [identity]).unwrap();
+        publish(&mut store, 1, &digest, &Manifest::new(), &BTreeSet::new()).unwrap();
+        let original: String = store.conn.query_row("SELECT fact_sha256 FROM unit_fact_receipts", [], |r| r.get(0)).unwrap();
+        for invalid in [
+            rusqlite::types::Value::Text("A".repeat(64)),
+            rusqlite::types::Value::Text("g".repeat(64)),
+            rusqlite::types::Value::Text("a".repeat(63)),
+            rusqlite::types::Value::Text(format!("{}\0", "a".repeat(63))),
+            rusqlite::types::Value::Text("é".repeat(32)),
+            rusqlite::types::Value::Blob(vec![b'a'; 64]),
+        ] {
+            store.conn.execute("UPDATE unit_fact_receipts SET fact_sha256=?1", [invalid]).unwrap();
+            assert_eq!(current(&store).unwrap_err(), "missing or invalid unit fact receipt");
+            assert_eq!(publish(&mut store, 1, &digest, &Manifest::new(), &BTreeSet::new()).unwrap_err(), "missing or invalid unit fact receipt");
+        }
+        store.conn.execute("DELETE FROM unit_fact_receipts", []).unwrap();
+        assert_eq!(current(&store).unwrap_err(), "missing or invalid unit fact receipt");
+        assert_eq!(publish(&mut store, 1, &digest, &Manifest::new(), &BTreeSet::new()).unwrap_err(), "missing or invalid unit fact receipt");
+        store.conn.execute("INSERT INTO unit_fact_receipts SELECT id,?1 FROM units", [&original]).unwrap();
+        assert!(current(&store).unwrap().is_some());
+        assert_eq!(store.generation().unwrap(), 1);
+    }
+
+    #[test]
+    fn orphan_fact_receipt_rejected() {
+        let store = functionless_store();
+        store.conn.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+        store.conn.execute("INSERT INTO unit_fact_receipts VALUES(-1,?1)", ["a".repeat(64)]).unwrap();
+        store.conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        assert_eq!(inventory(&store.conn, 1).unwrap_err(), "orphan unit fact receipt");
+    }
+
 }
