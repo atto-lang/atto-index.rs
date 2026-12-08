@@ -291,16 +291,25 @@ impl Store {
 
     pub fn remove_units(&mut self, paths: &[String]) -> Result<usize> {
         if paths.is_empty() {
+            self.generation()?;
             return Ok(0);
         }
-        let tx = self.conn.transaction().map_err(err)?;
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+        let raw: String = tx.query_row(
+            "SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)
+        ).map_err(err)?;
+        Self::parse_generation(&raw)?;
         let mut n = 0;
         for p in paths {
             n += tx
                 .execute("DELETE FROM units WHERE path=?1", params![p])
                 .map_err(err)?;
         }
-        Store::bump_generation(&tx)?;
+        if n != 0 {
+            // Manual inventory mutation invalidates compiler refresh provenance.
+            tx.execute("DELETE FROM meta WHERE key='refresh_identity_v1'", []).map_err(err)?;
+            Store::bump_generation(&tx)?;
+        }
         tx.commit().map_err(err)?;
         Ok(n)
     }
@@ -371,5 +380,61 @@ mod canonical_generation_regressions {
         assert!(Store::bump_generation(&tx).is_err());
         tx.commit().unwrap();
         assert!(store.generation().is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod removal_generation_regressions {
+    use super::*;
+
+    fn seeded() -> (Store, String) {
+        let mut store = Store::open_memory().unwrap();
+        let unit = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        crate::ingest::replace_unit(&mut store, &unit, None, 0, 0).unwrap();
+        store.conn.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1','compiler')", []).unwrap();
+        (store, unit.path)
+    }
+
+    fn identity(store: &Store) -> Option<String> {
+        store.conn.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'", [], |r| r.get(0)).optional().unwrap()
+    }
+
+    #[test]
+    fn missing_paths_do_not_advance_or_invalidate() {
+        let (mut store, _) = seeded();
+        for generation in [1, i64::MAX] {
+            store.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'", [generation.to_string()]).unwrap();
+            assert_eq!(store.remove_units(&[]).unwrap(), 0);
+            assert_eq!(store.remove_units(&["missing.atto".into()]).unwrap(), 0);
+            assert_eq!(store.generation().unwrap(), generation);
+            assert_eq!(identity(&store).as_deref(), Some("compiler"));
+        }
+    }
+
+    #[test]
+    fn actual_removal_advances_once_and_invalidates_refresh_identity() {
+        let (mut store, path) = seeded();
+        let old = store.generation().unwrap();
+        assert_eq!(store.remove_units(&[path.clone(), path, "missing.atto".into()]).unwrap(), 1);
+        assert_eq!(store.generation().unwrap(), old + 1);
+        assert!(store.unit_inventory().unwrap().is_empty());
+        assert_eq!(identity(&store), None);
+    }
+
+    #[test]
+    fn exhausted_or_malformed_generation_preserves_inventory_and_identity() {
+        let (mut store, path) = seeded();
+        let before = store.unit_inventory().unwrap();
+        for raw in [i64::MAX.to_string(), "01".into(), "bogus".into()] {
+            store.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'", [&raw]).unwrap();
+            assert!(store.remove_units(std::slice::from_ref(&path)).is_err());
+            assert_eq!(store.unit_inventory().unwrap(), before);
+            assert_eq!(identity(&store).as_deref(), Some("compiler"));
+            let after: String = store.conn.query_row("SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)).unwrap();
+            assert_eq!(after, raw);
+        }
+        assert!(store.remove_units(&[]).is_err());
+        assert!(store.remove_units(&["missing.atto".into()]).is_err());
     }
 }
