@@ -354,13 +354,27 @@ pub fn publish_path(store: &mut Store, unit: &str, profile: Profile, generation:
 pub fn current_path(store: &Store, unit: &str, profile: Profile, generation: i64,
     expected_graph: &str, root: &SiteKey, boundary: BoundaryKind,
     expected_path: &str) -> Result<Option<PartialPathInventory>> {
+    read_path(store,unit,profile,generation,expected_graph,root,boundary,Some(expected_path))
+}
+/// Discover the current path receipt under an exact parent pin. Revalidate the
+/// entire attachment; never expose a digest from an unvalidated row.
+pub fn discover_path(store: &Store, unit: &str, profile: Profile, generation: i64,
+    expected_graph: &str, root: &SiteKey, boundary: BoundaryKind)
+    -> Result<Option<PartialPathInventory>> {
+    read_path(store,unit,profile,generation,expected_graph,root,boundary,None)
+}
+fn read_path(store: &Store, unit: &str, profile: Profile, generation: i64,
+    expected_graph: &str, root: &SiteKey, boundary: BoundaryKind, expected_path: Option<&str>)
+    -> Result<Option<PartialPathInventory>> {
     store.read_snapshot(|s| {
         let (binding, graph) = path_parent(&s.conn,unit,profile,generation,expected_graph)?;
         graph.may_origins(root, expected_graph)?;
         let Some((parent,digest,wire)) = saved_path(&s.conn,binding.unit_id,root,boundary)? else {
             return Ok(None);
         };
-        if parent != expected_graph || digest != expected_path { return Err("stale path digest".into()); }
+        if parent != expected_graph || expected_path.is_some_and(|p| p != digest.as_str()) {
+            return Err("stale path digest".into());
+        }
         let inv = PartialPathInventory::decode(&wire,&graph,root,boundary)?;
         if inv.wire_sha256() != digest { return Err("stored path digest mismatch".into()); }
         Ok(Some(inv))
