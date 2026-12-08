@@ -1,0 +1,37 @@
+name: Verified SSA slice host audit
+on:
+  pull_request:
+    paths:
+      - 'formal/scalar_cfg_checker.mjs'
+      - 'formal/ssa_dominance_model.mjs'
+      - 'tools/ssa-evidence-v1.mjs'
+      - 'tools/scalar-cfg-*.mjs'
+      - 'tools/scalar-division-bound.mjs'
+      - 'tools/ssa-value-slice-v1.mjs'
+      - 'tests/ssa-*.test.mjs'
+      - 'tests/scalar-cfg-*.test.mjs'
+      - '.github/workflows/ssa-slice-host-audit.yml'
+permissions:
+  contents: read
+jobs:
+  host-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Execute exact-head native Node SSA tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node --version
+          node formal/ssa_dominance_model.mjs
+          node tests/ssa-evidence-v1.test.mjs
+          node tests/scalar-cfg-ssa-bridge.test.mjs
+          node tests/scalar-cfg-byte-binding.test.mjs
+          node tests/ssa-value-slice-v1.test.mjs
+          echo HOST_SSA_REFERENCE_ONLY_NOT_COMPILER_PARITY

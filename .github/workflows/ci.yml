@@ -25,6 +25,7 @@ jobs:
           node tests/ssa-evidence-v1.test.mjs
           node tests/scalar-cfg-ssa-bridge.test.mjs
           node tests/scalar-cfg-byte-binding.test.mjs
+          node tests/ssa-value-slice-v1.test.mjs
       - name: Prove conditional scalar rewrite and interval admission
         run: |
           set -euo pipefail
