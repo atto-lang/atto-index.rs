@@ -19,7 +19,21 @@ fn config(db:&Connection)->Result<String>{
     Ok(crate::update::hex_sha256(value.ok_or("no compiler refresh identity; run update")?.as_bytes()))
 }
 fn load(db:&Connection)->Result<Option<Snapshot>>{
-    let meta:Option<(i64,String)>=db.query_row("SELECT fact_generation,config_sha256 FROM dep_snapshot_v1 WHERE singleton=1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
+    // Inspect every row, not only the expected singleton key. A writer
+    // with CHECK constraints disabled could otherwise hide corrupt metadata.
+    let mut metadata=db.prepare("SELECT singleton,fact_generation,config_sha256 FROM dep_snapshot_v1").map_err(err)?;
+    let mut rows=metadata.query([]).map_err(err)?;
+    let meta=if let Some(row)=rows.next().map_err(err)? {
+        let singleton:i64=row.get(0).map_err(err)?;
+        let generation:i64=row.get(1).map_err(err)?;
+        let digest:String=row.get(2).map_err(err)?;
+        if singleton!=1 || generation<0 || digest.len()!=64
+            || !digest.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+            || rows.next().map_err(err)?.is_some() {
+            return Err("invalid persisted dependency snapshot metadata".into());
+        }
+        Some((generation,digest))
+    } else {None};
     let mut manifest=Manifest::new();
     let mut st=db.prepare("SELECT id,interface_sha256,implementation_sha256,analysis_sha256 FROM dep_declaration_v1").map_err(err)?;
     let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,Fingerprints{interface:r.get(1)?,implementation:r.get(2)?,analysis:r.get(3)?}))).map_err(err)?;
@@ -43,6 +57,12 @@ fn inventory(db:&Connection,current_generation:i64)->Result<BTreeMap<String,i64>
         "SELECT EXISTS(SELECT 1 FROM units WHERE typeof(generation)!='integer' OR generation<0 OR generation>?1)",
         [current_generation],|r|r.get(0)).map_err(err)?;
     if invalid{return Err("invalid indexed unit generation".into());}
+    // Unit identity is required even if no function contributes to the manifest.
+    {
+        let mut stmt=db.prepare("SELECT path FROM units").map_err(err)?;
+        let paths=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(err)?;
+        for path in paths {crate::facts::validate_unit_path(&path.map_err(err)?)?;}
+    }
     // An inner join silently discards orphan functions. Reject them before
     // constructing the inventory, even if foreign keys were disabled by an
     // earlier writer.
@@ -77,7 +97,7 @@ fn inventory(db:&Connection,current_generation:i64)->Result<BTreeMap<String,i64>
         crate::facts::validate_unit_path(&path)?;
         let prefix=format!("{path}::");
         let local=key.strip_prefix(prefix.as_str()).ok_or("function key does not match owning unit")?;
-        if local.is_empty() || local.contains("::") {
+        if local.is_empty() || local.contains("::") || local.contains('\0') {
             return Err("invalid local function identity".into());
         }
         result.insert(key,generation);
@@ -372,6 +392,50 @@ mod persisted_inventory_generation_regressions {
             }
         }
         assert!(inventory(&store.conn,2).is_ok());
+    }
+
+
+    #[test]
+    fn corrupt_snapshot_metadata_cannot_be_ignored_or_replaced() {
+        let mut store=functionless_store();
+        let identity="test-config";
+        let digest=crate::update::hex_sha256(identity.as_bytes());
+        store.conn.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1',?1)",[identity]).unwrap();
+        publish(&mut store,1,&digest,&Manifest::new(),&BTreeSet::new()).unwrap();
+        store.conn.execute_batch("PRAGMA ignore_check_constraints=ON;").unwrap();
+        for mutation in [
+            "UPDATE dep_snapshot_v1 SET singleton=2",
+            "INSERT INTO dep_snapshot_v1 SELECT 2,fact_generation,config_sha256 FROM dep_snapshot_v1",
+            "UPDATE dep_snapshot_v1 SET fact_generation=-1",
+            "UPDATE dep_snapshot_v1 SET fact_generation=0.5",
+            "UPDATE dep_snapshot_v1 SET fact_generation='bad'",
+            "UPDATE dep_snapshot_v1 SET config_sha256='bad'",
+            "UPDATE dep_snapshot_v1 SET config_sha256=upper(config_sha256)",
+        ] {
+            store.conn.execute_batch("SAVEPOINT corrupt;").unwrap();
+            store.conn.execute_batch(mutation).unwrap();
+            assert!(load(&store.conn).is_err(),"{mutation}");
+            store.conn.execute_batch("ROLLBACK TO corrupt; RELEASE corrupt;").unwrap();
+        }
+        // Test public operations outside an enclosing transaction.
+        store.conn.execute_batch("UPDATE dep_snapshot_v1 SET singleton=2;").unwrap();
+        assert!(current(&store).is_err());
+        assert!(publish(&mut store,1,&digest,&Manifest::new(),&BTreeSet::new()).is_err());
+        let singleton:i64=store.conn.query_row("SELECT singleton FROM dep_snapshot_v1",[],|r|r.get(0)).unwrap();
+        assert_eq!(singleton,2);
+        store.conn.execute_batch("UPDATE dep_snapshot_v1 SET singleton=1; PRAGMA ignore_check_constraints=OFF;").unwrap();
+        assert!(current(&store).unwrap().is_some());
+    }
+
+    #[test]
+    fn invalid_functionless_unit_path_rejected() {
+        let store=functionless_store();
+        for path in ["", "../escape.atto", "a//b.atto", "a::b.atto", "a\\b.atto"] {
+            store.conn.execute("UPDATE units SET path=?1",[path]).unwrap();
+            assert!(inventory(&store.conn,1).is_err(),"{path}");
+        }
+        store.conn.execute("UPDATE units SET path='empty.atto'",[]).unwrap();
+        assert!(inventory(&store.conn,1).is_ok());
     }
 
 }
