@@ -865,3 +865,102 @@ mod exhaustive_channel_reference {
         assert_eq!(witness_checks,14502);
     }
 }
+
+
+/// Per-event structural history. The event ID is local to the path wire digest.
+/// It is not a nominal error type, an invocation or a discharged obligation.
+impl PartialPathInventory {
+    pub fn event_witnesses(&self, event_node: usize, max_nodes: usize) -> Result<Vec<ChannelOutcome>, String> {
+        if !(1..=128).contains(&max_nodes) {
+            return Err("path witness display budget".into());
+        }
+        if self.events.get(event_node).copied().flatten().is_none() {
+            return Err("unknown recoverable event node".into());
+        }
+        // Two bits: any recoverable event, selected event. The latter implies
+        // the former. A distinct event on the same channel cannot set bit 1.
+        let mut seen=vec![false;self.nodes.len()*4];
+        let mut predecessor=vec![None;seen.len()];
+        let mut queue=VecDeque::from([0usize]);
+        let mut emitted=std::collections::BTreeSet::new();
+        let mut out=Vec::new();
+        seen[0]=true;
+        while let Some(s)=queue.pop_front(){
+            let history=s%4;
+            let id=s/4;
+            let outcome=match &self.nodes[id]{
+                PathNode::Step{targets,..}=>{
+                    let next_history=history | usize::from(self.events[id].is_some())
+                        | if id==event_node{2}else{0};
+                    for &target in targets{
+                        let next=target*4+next_history;
+                        if !seen[next]{seen[next]=true;predecessor[next]=Some(s);queue.push_back(next);}
+                    }
+                    continue;
+                }
+                PathNode::Return if history&1!=0=>"RETURN_AFTER_FAILURE",
+                PathNode::Return=>"HAPPY_RETURN",
+                PathNode::ErrorResponse if history&1!=0=>"ERROR_RESPONSE",
+                PathNode::Propagate if history&1!=0 && self.boundary==BoundaryKind::Closed=>"FORBIDDEN_ESCAPE",
+                PathNode::Propagate if history&1!=0=>"PROPAGATED",
+                PathNode::Panic=>"PANIC",
+                PathNode::Cancelled=>"CANCELLED",
+                PathNode::Pending=>"PENDING",
+                _=>"GAP",
+            };
+            // Only paths which encounter the selected event are returned.
+            if history&2==0 || !emitted.insert(outcome){continue;}
+            let mut current=s;
+            let mut count=1;
+            let mut nodes=vec![id];
+            while let Some(prior)=predecessor[current]{
+                count+=1;
+                if count<=max_nodes{nodes.push(prior/4);}
+                current=prior;
+            }
+            let nodes=if count<=max_nodes{nodes.reverse();Some(nodes)}else{None};
+            let channel=match self.events[event_node]{
+                Some(RecoverableEvent::Throw)=>1,Some(RecoverableEvent::Raise)=>2,
+                Some(RecoverableEvent::Err)=>4,None=>unreachable!("validated event"),
+            };
+            out.push(ChannelOutcome{outcome,channels:channel,terminal_node:id,node_count:count,nodes});
+        }
+        out.sort_by_key(|w|w.outcome);
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod event_witness_tests {
+    use super::*;
+    #[test]
+    fn same_channel_events_have_distinct_outcomes(){
+        let inv=PartialPathInventory{
+            graph_sha256:String::new(),wire_sha256:String::new(),
+            root:crate::error_site_sidecar::SiteKey{snapshot:String::new(),module:0,declaration:0,node:0},
+            boundary:BoundaryKind::Closed,
+            nodes:vec![
+                PathNode::Step{recoverable_event:false,targets:vec![1,2,5]},
+                PathNode::Step{recoverable_event:true,targets:vec![3]},
+                PathNode::Step{recoverable_event:true,targets:vec![4]},
+                PathNode::Return,PathNode::Propagate,
+                PathNode::Return,
+                PathNode::Step{recoverable_event:true,targets:vec![4]},
+            ],
+            events:vec![None,Some(RecoverableEvent::Throw),Some(RecoverableEvent::Throw),
+                None,None,None,Some(RecoverableEvent::Throw)],
+        };
+        let a=inv.event_witnesses(1,128).unwrap();
+        assert_eq!(a.len(),1);
+        assert_eq!(a[0].outcome,"RETURN_AFTER_FAILURE");
+        assert_eq!(a[0].nodes,Some(vec![0,1,3]));
+        let b=inv.event_witnesses(2,128).unwrap();
+        assert_eq!(b.len(),1);
+        assert_eq!(b[0].outcome,"FORBIDDEN_ESCAPE");
+        assert_eq!(b[0].nodes,Some(vec![0,2,4]));
+        assert_eq!(inv.event_witnesses(2,2).unwrap()[0].nodes,None);
+        assert!(inv.event_witnesses(6,128).unwrap().is_empty());
+        assert!(inv.event_witnesses(0,128).is_err());
+        assert!(inv.event_witnesses(7,128).is_err());
+    }
+}
