@@ -101,6 +101,66 @@ mod tests {
         assert!(parse(Service::Coverage, &"x".repeat(MAX_QUERY + 1)).is_err());
         assert!(query_text(&serde_json::json!({"query":"call list_coverage_maps","extra":1})).is_err());
     }
+
+    #[test]
+    fn utf8_text_budget_matches_contract() {
+        for (s, admitted) in [
+            ("x".repeat(512), true), ("x".repeat(513), false),
+            ("é".repeat(256), true), ("é".repeat(257), false),
+            ("😀".repeat(128), true), ("😀".repeat(129), false),
+        ] {
+            let quoted = serde_json::to_string(&s).unwrap();
+            let q = format!("call atto_index_resolve\ntarget = {quoted}");
+            assert_eq!(parse(Service::Index, &q).is_ok(), admitted, "{} bytes", s.len());
+            let q = format!("call list_coverage_maps\nafter = {quoted}");
+            assert_eq!(parse(Service::Coverage, &q).is_ok(), admitted, "{} bytes", s.len());
+        }
+    }
+
+    #[test]
+    fn extended_index_queries_are_service_scoped_and_require_target() {
+        for (name, key) in [
+            ("atto_index_paths", "to"), ("atto_index_related", "target"),
+            ("atto_index_slice", "at"), ("atto_index_observed_slice", "at"),
+            ("atto_index_effects", "target"), ("atto_index_explain_non_execution", "at"),
+        ] {
+            let q = format!("call {name}\n{key} = \"main\"");
+            assert!(parse(Service::Index, &q).is_ok(), "{name}");
+            assert!(parse(Service::Coverage, &q).is_err(), "{name}");
+            assert!(parse(Service::Index, &format!("call {name}")).is_err(), "{name}");
+            assert!(parse(Service::Index, &format!("{q}\nunknown = 1")).is_err(), "{name}");
+        }
+        assert!(parse(Service::Index, "call atto_index_paths\nto = \"main\"\nmax_depth = 9").is_err());
+        assert!(parse(Service::Index, "call atto_index_paths\nto = \"main\"\nmax_paths = 101").is_err());
+    }
+
+    #[test]
+    fn raw_numeric_spellings_and_explicit_defaults() {
+        for (raw, accepted) in [
+            ("1", true), ("100", true), ("101", false), ("0", false),
+            ("1.0", false), ("1e0", false), ("1E+0", false),
+            ("100.0", false), ("01", false), ("+1", false),
+            ("18446744073709551616", false), ("true", false), ("\"1\"", false),
+        ] {
+            let input = format!("call list_coverage_maps\nlimit = {raw}");
+            assert_eq!(parse(Service::Coverage, &input).is_ok(), accepted, "{raw}");
+        }
+        for (raw, accepted) in [
+            ("-1", true), ("0", true), ("1000000", true),
+            ("-2", false), ("1000001", false), ("-1.0", false),
+            ("0e0", false), ("1000000.0", false), ("null", false),
+        ] {
+            let input = format!("call find_uncovered_sites\nmap_id = \"{}\"\nafter = {raw}", "a".repeat(64));
+            assert_eq!(parse(Service::Coverage, &input).is_ok(), accepted, "{raw}");
+        }
+        let q = parse(Service::Index, "call atto_index_callers\ntarget = \"f\"\nlimit = 1\ndepth = 8").unwrap();
+        assert_eq!(q.args["limit"], 1);
+        assert_eq!(q.args["depth"], 8);
+        let q = parse(Service::Index, "call atto_index_paths\nto = \"f\"").unwrap();
+        assert!(q.args.get("max_paths").is_none());
+        assert!(q.args.get("max_depth").is_none());
+    }
+
     #[test]
     fn finite_budget_boundary() {
         for n in 0..=150 {
