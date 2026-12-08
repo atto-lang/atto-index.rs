@@ -135,6 +135,33 @@ mod tests {
     }
 
     #[test]
+    fn raw_numeric_spellings_and_explicit_defaults() {
+        for (raw, accepted) in [
+            ("1", true), ("100", true), ("101", false), ("0", false),
+            ("1.0", false), ("1e0", false), ("1E+0", false),
+            ("100.0", false), ("01", false), ("+1", false),
+            ("18446744073709551616", false), ("true", false), ("\"1\"", false),
+        ] {
+            let input = format!("call list_coverage_maps\nlimit = {raw}");
+            assert_eq!(parse(Service::Coverage, &input).is_ok(), accepted, "{raw}");
+        }
+        for (raw, accepted) in [
+            ("-1", true), ("0", true), ("1000000", true),
+            ("-2", false), ("1000001", false), ("-1.0", false),
+            ("0e0", false), ("1000000.0", false), ("null", false),
+        ] {
+            let input = format!("call find_uncovered_sites\nmap_id = \"{}\"\nafter = {raw}", "a".repeat(64));
+            assert_eq!(parse(Service::Coverage, &input).is_ok(), accepted, "{raw}");
+        }
+        let q = parse(Service::Index, "call atto_index_callers\ntarget = \"f\"\nlimit = 1\ndepth = 8").unwrap();
+        assert_eq!(q.args["limit"], 1);
+        assert_eq!(q.args["depth"], 8);
+        let q = parse(Service::Index, "call atto_index_paths\nto = \"f\"").unwrap();
+        assert!(q.args.get("max_paths").is_none());
+        assert!(q.args.get("max_depth").is_none());
+    }
+
+    #[test]
     fn finite_budget_boundary() {
         for n in 0..=150 {
             let ok = parse(Service::Coverage, &format!("call list_coverage_maps\nlimit = {n}")).is_ok();
