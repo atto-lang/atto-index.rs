@@ -1,0 +1,31 @@
+name: Reaching definitions SMT transfer laws
+on:
+  pull_request:
+    paths:
+      - 'formal/reaching_definitions_transfer.smt2'
+      - 'formal/reaching_definitions_model.mjs'
+      - '.github/workflows/reaching-definitions-smt.yml'
+permissions:
+  contents: read
+jobs:
+  transfer-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Check exact-head SMT transfer obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/reaching_definitions_transfer.smt2 > "$RUNNER_TEMP/transfer-results"
+          printf '%s\n' sat unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/transfer-results"
+          cat "$RUNNER_TEMP/transfer-results"
+          echo TRANSFER_LAWS_ONLY_6_PROOFS_5_SAT_CONTROLS
