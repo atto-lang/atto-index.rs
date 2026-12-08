@@ -189,6 +189,9 @@ pub(crate) fn apply_refresh_in_tx(tx:&rusqlite::Transaction<'_>,base:i64,units:&
     for p in units {
         if !identity_changed && same_facts(tx,&p.unit,Some(&p.source))?{continue;}
         changed=true;
+        if identity.is_some() && !identity_changed {
+            if let Some(n)=retain_function_rows(tx,p,generation)?{rows+=n;continue;}
+        }
         rows += insert_unit(
             tx,
             &p.unit,
@@ -222,6 +225,90 @@ pub(crate) fn apply_refresh_in_tx(tx:&rusqlite::Transaction<'_>,base:i64,units:&
     Ok((rows, deleted, generation))
 }
 
+// Each digest includes all compiler-emitted rows owned by a function,
+// including positions and multiplicity. No source-text or prefix heuristic.
+// Reuse requires a full fresh compilation; this is storage retention only.
+fn function_receipts(unit:&Unit)->Result<Option<std::collections::BTreeMap<String,String>>>{
+    use std::collections::BTreeMap;
+    if unit.outcome!="accepted" || unit.diagnostic.is_some(){return Ok(None);}
+    let mut groups:BTreeMap<String,Vec<String>>=BTreeMap::new();
+    for v in &unit.records{
+        if st(v,"kind")=="function"{
+            let id=st(v,"id");
+            if id.is_empty() || id.starts_with("builtin:") || id.contains("::") ||
+                st(v,"coverage")!="full" || !v["gaps"].as_array().is_some_and(Vec::is_empty)
+                || !v["rejected"].is_null(){return Ok(None);}
+            if groups.insert(id.to_owned(),Vec::new()).is_some(){return Err("duplicate function identity".into());}
+        }
+    }
+    if groups.is_empty(){return Ok(None);}
+    for v in &unit.records{
+        let owner=if st(v,"kind")=="function"{st(v,"id")}else{st(v,"fn")};
+        groups.get_mut(owner).ok_or("fact lacks declared owner")?.push(serde_json::to_string(v).map_err(err)?);
+    }
+    let mut result=BTreeMap::new();
+    for (id,mut records) in groups{
+        records.sort();
+        let bytes=serde_json::to_vec(&("atto-function-facts-v1",&id,records)).map_err(err)?;
+        result.insert(qualify(&unit.path,&id),format!("{:x}",Sha256::digest(bytes)));
+    }
+    Ok(Some(result))
+}
+fn save_function_receipts(tx:&rusqlite::Transaction<'_>,uid:i64,receipts:&std::collections::BTreeMap<String,String>)->Result<()>{
+    for (key,digest) in receipts{
+        tx.execute("INSERT INTO function_fact_receipts_v1(unit_id,key,fact_sha256) VALUES(?1,?2,?3)",params![uid,key,digest]).map_err(err)?;
+    }
+    Ok(())
+}
+/// Try a granular update within the existing unit. None means fall back to
+/// full replacement (legacy/partial data, changed producer or missing receipt).
+fn retain_function_rows(tx:&rusqlite::Transaction<'_>,p:&PreparedUnit,generation:i64)->Result<Option<usize>>{
+    use std::collections::{BTreeMap,BTreeSet};
+    let unit=&p.unit;
+    let digest=fact_receipt(unit)?;
+    let Some(new)=function_receipts(unit)? else{return Ok(None)};
+    let uid:Option<i64>=tx.query_row(
+        "SELECT u.id FROM units u JOIN unit_fact_receipts r ON r.unit_id=u.id WHERE u.path=?1 AND u.compiler=?2 AND u.compiler_version=?3 AND u.compiler_git_sha IS ?4 AND u.schema=?5 AND u.outcome='accepted' AND u.diagnostic IS NULL",
+        params![unit.path,unit.compiler,unit.compiler_version,unit.compiler_git_sha,crate::facts::SCHEMA],|r|r.get(0)).optional().map_err(err)?;
+    let Some(uid)=uid else{return Ok(None)};
+    let old:BTreeMap<String,String>={
+        let mut st=tx.prepare("SELECT key,fact_sha256 FROM function_fact_receipts_v1 WHERE unit_id=?1").map_err(err)?;
+        let rows=st.query_map([uid],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)?
+    };
+    let keys:BTreeSet<String>={
+        let mut st=tx.prepare("SELECT key FROM functions WHERE unit_id=?1").map_err(err)?;
+        let rows=st.query_map([uid],|r|r.get(0)).map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)?
+    };
+    if old.is_empty() || !old.keys().eq(keys.iter()){return Ok(None);}
+    let changed:BTreeSet<String>=old.keys().chain(new.keys()).filter(|k|old.get(*k)!=new.get(*k)).cloned().collect();
+    // Remove all changed owners before inserting any, so a moved binding or
+    // site key cannot collide with its former owner. Constant table names.
+    for key in &changed{
+        for table in ["bindings","refs","field_refs","calls","flows","guards","sites","site_keys"]{
+            tx.execute(&format!("DELETE FROM {table} WHERE unit_id=?1 AND fn=?2"),params![uid,key]).map_err(err)?;
+        }
+        tx.execute("DELETE FROM functions WHERE unit_id=?1 AND key=?2",params![uid,key]).map_err(err)?;
+        tx.execute("DELETE FROM function_fact_receipts_v1 WHERE unit_id=?1 AND key=?2",params![uid,key]).map_err(err)?;
+    }
+    let mut delta=unit.clone();
+    delta.records.retain(|v|{
+        let owner=if st(v,"kind")=="function"{st(v,"id")}else{st(v,"fn")};
+        changed.contains(&qualify(&unit.path,owner))
+    });
+    let rows=insert_records(tx,&delta,uid)?;
+    for key in &changed{
+        if let Some(digest)=new.get(key){
+            tx.execute("INSERT INTO function_fact_receipts_v1(unit_id,key,fact_sha256) VALUES(?1,?2,?3)",params![uid,key,digest]).map_err(err)?;
+        }
+    }
+    tx.execute("UPDATE units SET sha256=?2,size=?3,mtime_ns=?4,lines=?5,source=?6,generation=?7 WHERE id=?1",
+        params![uid,unit.sha256,p.size,p.mtime_ns,unit.lines,p.source,generation]).map_err(err)?;
+    tx.execute("UPDATE unit_fact_receipts SET fact_sha256=?2 WHERE unit_id=?1",params![uid,digest]).map_err(err)?;
+    Ok(Some(rows))
+}
+
 fn insert_unit(
     tx: &rusqlite::Transaction<'_>,
     unit: &Unit,
@@ -241,6 +328,11 @@ fn insert_unit(
             source, generation]).map_err(err)?;
     let uid = tx.last_insert_rowid();
     tx.execute("INSERT INTO unit_fact_receipts(unit_id,fact_sha256) VALUES(?1,?2)",params![uid,fact_receipt(unit)?]).map_err(err)?;
+    if let Some(receipts)=function_receipts(unit)?{save_function_receipts(tx,uid,&receipts)?;}
+    insert_records(tx,unit,uid)
+}
+fn insert_records(tx:&rusqlite::Transaction<'_>,unit:&Unit,uid:i64)->Result<usize>{
+    let u=unit.path.as_str();
     let mut rows = 0usize;
     {
         let mut f_ins = tx.prepare("INSERT INTO functions(unit_id,key,qname,arity,owner,ret,suspends,line,col,end_line,coverage,gaps,rejected) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)").map_err(err)?;

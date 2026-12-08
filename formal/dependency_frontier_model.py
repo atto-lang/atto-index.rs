@@ -53,13 +53,17 @@ def main():
         graph = tuple(e for i, e in enumerate(EDGES) if mask & (1 << i))
         for replacement in product(OPTIONS, repeat=2):
             expected = reference(graph, replacement)
-            assert frontier(graph, replacement) == expected, (graph, replacement)
+            actual = frontier(graph, replacement)
+            if actual != expected:
+                raise AssertionError((graph, replacement, expected, actual))
             for mutant in ('reschedule_reviewed', 'ignore_delete', 'any_dimension'):
                 if mutant not in killed and frontier(graph, replacement, mutant) != expected:
                     killed.add(mutant)
             checks += 1
-    assert checks == 409600
-    assert killed == {'reschedule_reviewed', 'ignore_delete', 'any_dimension'}
+    if checks != 409600:
+        raise AssertionError(f"incomplete enumeration: {checks}")
+    if killed != {'reschedule_reviewed', 'ignore_delete', 'any_dimension'}:
+        raise AssertionError(f"missing mutant controls: {killed}")
     print(f'{checks}/{checks} finite dimension-frontier comparisons; {len(killed)}/3 mutant controls detected')
 
 

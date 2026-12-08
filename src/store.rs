@@ -39,6 +39,12 @@ CREATE TABLE IF NOT EXISTS unit_fact_receipts (
   unit_id INTEGER PRIMARY KEY REFERENCES units(id) ON DELETE CASCADE,
   fact_sha256 TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS function_fact_receipts_v1 (
+  unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  fact_sha256 TEXT NOT NULL,
+  PRIMARY KEY(unit_id,key)
+);
 CREATE TABLE IF NOT EXISTS functions (
   unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
   key TEXT NOT NULL PRIMARY KEY,
@@ -216,6 +222,7 @@ impl Store {
 
     fn migrate(&self) -> Result<()> {
         self.conn.execute_batch(DDL).map_err(err)?;
+        self.conn.execute_batch(include_str!("../schema/function_retention_indexes_v1.sql")).map_err(err)?;
         self.migrate_dependency_schema()?;
         let v: Option<String> = self
             .conn
