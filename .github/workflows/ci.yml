@@ -22,6 +22,7 @@ jobs:
           python3 formal/dependency_edges.py
           python3 -O formal/dependency_edges.py
           node tests/web_browser.test.js
+          node formal/borrow_forwarding_model.mjs
           node formal/source_bound_model.mjs
           node formal/straightline_scalar_cfg_semantics.mjs
       - run: cargo test --release --locked
