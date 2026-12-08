@@ -49,6 +49,67 @@ fn operator_publish_and_snapshot_pinned_cli_queries(){
     let page=result(run(&query));
     assert_eq!(page["data"]["next_offset"],1);
     assert_eq!(page["unknown_remainder"],true);
+
+    // The exact declaration key comes from the pinned parent inventory.
+    let root=page["data"]["items"][0]["key"].clone();
+    let wire_path=temp.0.join("path.tsv");
+    let graph=snap["graph_sha256"].as_str().unwrap();
+    let wire=format!("atto-path-outcomes-v1\t{graph}\t0\t0\tCLOSED\tPARTIAL\nN\t0\tSTEP\t1\t2\nN\t1\tRETURN\nN\t2\tTHROW\t1\t3\nN\t3\tPROPAGATE\nZ\t4\t4\n");
+    std::fs::write(&wire_path,&wire).unwrap();
+    let mut path_args=json!({"op":"path_snapshot","unit":path,"profile":"COMPATIBILITY",
+        "generation":snap["generation"],"graph_sha256":graph,"site":root,"boundary":"CLOSED"});
+    std::fs::write(req,path_args.to_string()).unwrap();
+    assert_eq!(result(run(&query))["status"],"MISSING");
+    let mut publication=path_args.clone();
+    publication.as_object_mut().unwrap().remove("op");
+    publication["prior_wire_sha256"]=Value::Null;
+    std::fs::write(req,publication.to_string()).unwrap();
+    let publish_path=["error-flow","publish-path",db,req,wire_path.to_str().unwrap()];
+    let attached=result(run(&publish_path));
+    assert_eq!(attached["wire_sha256"],hex_sha256(wire.as_bytes()));
+    assert_eq!(attached["proof_available"],false);
+    assert!(!run(&publish_path).status.success());
+    publication["prior_wire_sha256"]=attached["wire_sha256"].clone();
+    std::fs::write(req,publication.to_string()).unwrap();
+    assert_eq!(result(run(&publish_path))["changed"],false);
+    std::fs::write(req,path_args.to_string()).unwrap();
+    assert_eq!(result(run(&query))["wire_sha256"],attached["wire_sha256"]);
+    path_args["op"]=json!("path_summary");
+    path_args["wire_sha256"]=attached["wire_sha256"].clone();
+    std::fs::write(req,path_args.to_string()).unwrap();
+    let summary=result(run(&query));
+    for k in ["happy_return","return_after_failure","forbidden_escape","unknown_remainder"]{
+        assert_eq!(summary["data"][k],true,"{k}");
+    }
+    assert_eq!(summary["proof_available"],false);
+    let reader=Store::open_readonly(std::path::Path::new(db)).unwrap();
+    assert_eq!(atto_index::mcp::call_tool(&reader,None,atto_index::error_query::TOOL,&path_args).unwrap(),summary);
+    assert!(atto_index::mcp::call_tool(&reader,None,atto_index::error_query::TOOL,&publication).is_err());
+    drop(reader);
+    path_args["op"]=json!("path_witnesses");
+    path_args["max_nodes"]=json!(2);
+    std::fs::write(req,path_args.to_string()).unwrap();
+    let witnesses=result(run(&query));
+    assert_eq!(witnesses["data"]["exhaustive_paths"],false);
+    let items=witnesses["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(),3);
+    let long=items.iter().find(|v|v["outcome"]=="FORBIDDEN_ESCAPE").unwrap();
+    assert_eq!(long["nodes"],Value::Null);
+    assert_eq!(long["witness_omitted_for_budget"],true);
+    path_args["max_nodes"]=json!(128);
+    std::fs::write(req,path_args.to_string()).unwrap();
+    let witnesses=result(run(&query));
+    let items=witnesses["data"]["items"].as_array().unwrap();
+    let long=items.iter().find(|v|v["outcome"]=="FORBIDDEN_ESCAPE").unwrap();
+    assert_eq!(long["nodes"],json!([0,2,3]));
+    assert_eq!(long["recoverable_events"],json!([{"node":2,"channel":"THROW"}]));
+    path_args["wire_sha256"]=json!("0".repeat(64));
+    std::fs::write(req,path_args.to_string()).unwrap();
+    assert!(!run(&query).status.success());
+    path_args["wire_sha256"]=attached["wire_sha256"].clone();
+    path_args["max_nodes"]=json!(129);
+    std::fs::write(req,path_args.to_string()).unwrap();
+    assert!(!run(&query).status.success());
     args["graph_sha256"]=json!("0".repeat(64));
     std::fs::write(req,args.to_string()).unwrap();
     assert!(!run(&query).status.success());
