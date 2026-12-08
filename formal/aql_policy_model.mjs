@@ -8,13 +8,28 @@ function check(source) {
   };
   const extracted={Coverage:{},Index:{}};
   for(const m of source.matchAll(/\(Service::(Coverage|Index), (.*?)\) => &\[(.*?)\],/g)){
-    const fields=Object.fromEntries([...m[3].matchAll(/\("(\w+)", (\w+), (true|false)\)/g)].map(x=>[x[1],x[2]+(x[3]==="true"?"!":"?")]));
+    const fields=Object.create(null);
+    // Consume the entire field list and reject duplicate declarations.
+    const tuple=/\("([A-Za-z_][A-Za-z0-9_]*)", (Text|Cursor|Digest|Limit|Depth|Ordinal), (true|false)\)/y;
+    let pos=0;
+    while(pos<m[3].length){
+      tuple.lastIndex=pos;
+      const x=tuple.exec(m[3]);
+      if(!x)throw Error("unparsed source field at offset "+pos);
+      if(Object.hasOwn(fields,x[1]))throw Error("duplicate source field: "+x[1]);
+      fields[x[1]]=x[2]+(x[3]==="true"?"!":"?");
+      pos=tuple.lastIndex;
+      if(pos===m[3].length)break;
+      if(m[3].slice(pos,pos+2)!==", ")throw Error("unparsed source field separator");
+      pos+=2;
+      if(pos===m[3].length)throw Error("trailing source field separator");
+    }
     for(const name of [...m[2].matchAll(/"(\w+)"/g)].map(x=>x[1])){
       if(Object.hasOwn(extracted[m[1]],name))throw Error("duplicate source dispatch entry: "+name);
       extracted[m[1]][name]=fields;
     }
   }
-  const canon=x=>JSON.stringify(Object.fromEntries(Object.entries(x).sort().map(([k,v])=>[k,typeof v==="object"?JSON.parse(canon(v)):v])));
+  const canon=x=>JSON.stringify(Object.fromEntries(Object.entries(x).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>[k,typeof v==="object"?JSON.parse(canon(v)):v])));
   if(canon(extracted)!==canon(expected))throw Error("source dispatch table differs from independent contract");
   const good={Text:"x",Cursor:"",Digest:"a".repeat(64),Limit:50,Depth:3,Ordinal:-1};
   const samples=[null,false,true,0,1,8,9,100,101,-1,-2,1.5,1000000,1000001,"","f","a".repeat(64),"A".repeat(64),"\u0000","x".repeat(512),"x".repeat(513),"é".repeat(256),"é".repeat(257),"😀".repeat(128),"😀".repeat(129),[],{}];
@@ -42,4 +57,22 @@ function check(source) {
   for(const m of ["unknown","duplicate","range","required"]){mutants[m]=tests.filter(([s,n,a,want])=>accept(s,n,a,m)!==want).length;if(!mutants[m])throw Error("undetected mutant "+m);}
   return {cases:tests.length,mutants,tools:Object.values(extracted).reduce((n,x)=>n+Object.keys(x).length,0)};
 }
-console.log(JSON.stringify(check(readFileSync("src/aql.rs","utf8"))));
+const source=readFileSync("src/aql.rs","utf8");
+const baseline=check(source);
+let schemaMutations=0;
+for(const row of source.matchAll(/\(Service::(Coverage|Index), (.*?)\) => &\[(.*?)\],/g)){
+  for(const field of row[3].matchAll(/\("([A-Za-z_][A-Za-z0-9_]*)", (\w+), (true|false)\)/g)){
+    for(const mutation of [
+      row[0].replace(field[0],field[0]+", "+field[0]),
+      row[0].replace(field[0],field[0]+", /* unexpected field-list text */"),
+      row[0].replace(field[0],field[0].replace(field[2],"UnknownKind"))
+    ]){
+      let denied=false;
+      try{check(source.replace(row[0],mutation));}catch{denied=true;}
+      if(!denied)throw Error("undetected dispatch schema mutation: "+field[1]);
+      schemaMutations++;
+    }
+  }
+}
+if(schemaMutations===0)throw Error("no dispatch schema mutations executed");
+console.log(JSON.stringify({...baseline,schemaMutations}));
