@@ -14,6 +14,7 @@ pub mod dependencies;
 pub mod dependency_store;
 pub mod proof_reference;
 pub mod proof_receipts;
+pub mod escape_reference;
 pub mod facts;
 pub mod ingest;
 pub mod mcp;
