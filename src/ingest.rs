@@ -131,7 +131,7 @@ fn next_generation(tx: &rusqlite::Transaction<'_>, base: i64) -> Result<i64> {
             r.get(0)
         })
         .map_err(err)?;
-    if g.parse::<i64>().map_err(err)? != base {
+    if Store::parse_generation(&g)? != base {
         return Err("index changed during refresh; retry".into());
     }
     base.checked_add(1)
@@ -436,4 +436,26 @@ pub fn ingest_file(
     let text = std::fs::read_to_string(facts).map_err(|e| format!("{}: {e}", facts.display()))?;
     let unit = crate::facts::parse(&text)?;
     replace_unit(store, &unit, source, size, mtime_ns)
+}
+
+
+#[cfg(test)]
+mod canonical_refresh_generation_regressions {
+    use super::*;
+
+    #[test]
+    fn refresh_rejects_noncanonical_generation_even_when_numeric_value_matches() {
+        let mut store = Store::open_memory().unwrap();
+        for (raw, expected) in [("01", 1), ("+1", 1), ("-0", 0), ("-1", -1)] {
+            store.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'", [raw]).unwrap();
+            assert!(apply_refresh(&mut store, expected, &[], &[]).is_err(), "{raw}");
+            let persisted: String = store.conn.query_row(
+                "SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)
+            ).unwrap();
+            assert_eq!(persisted, raw);
+        }
+        store.conn.execute("UPDATE meta SET value='1' WHERE key='generation'", []).unwrap();
+        assert_eq!(apply_refresh(&mut store, 1, &[], &[]).unwrap(), (0, 0, 1));
+        assert!(apply_refresh(&mut store, 0, &[], &[]).is_err());
+    }
 }
