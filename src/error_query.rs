@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 const MAX_RESPONSE: usize = 256 * 1024;
 pub const TOOL: &str = "atto_index_error_flow";
 
-const OPS: [&str; 15] = ["snapshot","sites","origins","call_origins","selected_call",
-    "callers","origin_calls","destinations","sources","handlers","witness","path_snapshot","path_summary","path_witnesses","path_channel_witnesses"];
+const OPS: [&str; 16] = ["snapshot","sites","origins","call_origins","selected_call",
+    "callers","origin_calls","destinations","sources","handlers","witness","path_snapshot","path_summary","path_witnesses","path_channel_witnesses","path_event_witnesses"];
 const BASE_FIELDS: [&str; 3] = ["op","unit","profile"];
 
 fn fields_for(op:&str)->Result<&'static [&'static str]>{
@@ -20,6 +20,7 @@ fn fields_for(op:&str)->Result<&'static [&'static str]>{
         "witness"=>Ok(&["generation","graph_sha256","site","origin"]),
         "path_snapshot"=>Ok(&["generation","graph_sha256","site","boundary"]),
         "path_summary"=>Ok(&["generation","graph_sha256","site","boundary","wire_sha256"]),
+        "path_event_witnesses"=>Ok(&["generation","graph_sha256","site","boundary","wire_sha256","event_node","max_nodes"]),
         "path_witnesses"|"path_channel_witnesses"=>Ok(&["generation","graph_sha256","site","boundary","wire_sha256","max_nodes"]),
         _=>Err("unknown error flow operation".into()),
     }
@@ -29,8 +30,9 @@ fn required_for(op:&str)->Vec<&'static str>{
     if op!="snapshot"{keys.extend(["generation","graph_sha256"]);}
     if !matches!(op,"snapshot"|"sites"){keys.push("site");}
     if op=="witness"{keys.push("origin");}
-    if matches!(op,"path_snapshot"|"path_summary"|"path_witnesses"|"path_channel_witnesses"){keys.push("boundary");}
-    if matches!(op,"path_summary"|"path_witnesses"|"path_channel_witnesses"){keys.push("wire_sha256");}
+    if matches!(op,"path_snapshot"|"path_summary"|"path_witnesses"|"path_channel_witnesses"|"path_event_witnesses"){keys.push("boundary");}
+    if matches!(op,"path_summary"|"path_witnesses"|"path_channel_witnesses"|"path_event_witnesses"){keys.push("wire_sha256");}
+    if op=="path_event_witnesses"{keys.push("event_node");}
     keys
 }
 fn schema_branches()->Vec<Value>{
@@ -46,7 +48,7 @@ fn schema_branches()->Vec<Value>{
 }
 
 pub fn tool() -> Value {
-    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); witness requires call site and origin. Path_snapshot discovers a declaration/boundary path digest under the parent graph pin; path_summary, path_witnesses and path_channel_witnesses require that digest. Channel witnesses preserve distinct sets of THROW, RAISE and ERR, not event order or discharge. Witnesses are shortest structural candidates, not exhaustive paths or feasible traces. Candidates are not actual execution, coverage or recovery proofs.",
+    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); witness requires call site and origin. Path_snapshot discovers a declaration/boundary path digest under the parent graph pin; path_summary, path_witnesses and path_channel_witnesses require that digest. Channel witnesses preserve distinct sets of THROW, RAISE and ERR, not event order or discharge. Path_event_witnesses selects a wire-local event_node discovered in path_snapshot; requires the same wire digest. Witnesses are shortest structural candidates, not exhaustive paths or feasible traces. Candidates are not actual execution, coverage or recovery proofs.",
       "inputSchema":{"type":"object","additionalProperties":false,
         "properties":{
           "op":{"type":"string","enum":OPS},
@@ -55,6 +57,7 @@ pub fn tool() -> Value {
           "site":site_schema(),"origin":site_schema(),
           "boundary":{"type":"string","enum":["CALLABLE","CLOSED"]},
           "wire_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "event_node":{"type":"integer","minimum":0,"maximum":4095},
           "max_nodes":{"type":"integer","minimum":1,"maximum":128},
           "offset":{"type":"integer","minimum":0,"maximum":4096},
           "limit":{"type":"integer","minimum":1,"maximum":100},
@@ -139,7 +142,7 @@ pub fn query(store:&Store,a:&Value)->Result<Value>{
     let generation=if op=="snapshot"{store.generation()?}
         else{int(a,"generation",0,i64::MAX as u64,None)? as i64};
     let expected=if op=="snapshot"{None}else{Some(digest(text(a,"graph_sha256")?)?)};
-    if matches!(op,"path_snapshot"|"path_summary"|"path_witnesses"|"path_channel_witnesses") {
+    if matches!(op,"path_snapshot"|"path_summary"|"path_witnesses"|"path_channel_witnesses"|"path_event_witnesses") {
         return path_query(store,a,op,unit,p,generation,expected.ok_or("missing parent graph digest")?);
     }
     let Some(stored)=error_inventory_store::current(store,unit,p,generation)? else{
@@ -346,7 +349,12 @@ fn path_query(store:&Store,a:&Value,op:&str,unit:&str,p:Profile,generation:i64,g
             "complete":false,"proof_available":false,"unknown_remainder":true}));
     };
     let data=match op{
-        "path_snapshot"=>json!({"node_count":inv.events().len()}),
+        "path_snapshot"=>json!({"node_count":inv.events().len(),
+            "event_nodes":inv.events().iter().enumerate().filter_map(|(node,e)|{
+                use crate::error_flow_reference::RecoverableEvent;
+                e.map(|e|json!({"node":node,"channel":match e{
+                    RecoverableEvent::Throw=>"THROW",RecoverableEvent::Raise=>"RAISE",RecoverableEvent::Err=>"ERR"}}))
+            }).collect::<Vec<_>>() }),
         "path_summary"=>{
             let c=inv.candidates()?;
             json!({"happy_return":c.happy_return,"return_after_failure":c.return_after_failure,
@@ -354,6 +362,19 @@ fn path_query(store:&Store,a:&Value,op:&str,unit:&str,p:Profile,generation:i64,g
                 "cancelled":c.cancelled,"forbidden_escape":c.forbidden_escape,
                 "possible_cycle":c.possible_cycle,"unknown_remainder":c.unknown_remainder,
                 "classification":"STRUCTURAL_CANDIDATES_ONLY"})
+        }
+        "path_event_witnesses"=>{
+            let event=int(a,"event_node",0,4095,None)? as usize;
+            let limit=int(a,"max_nodes",1,128,Some(64))? as usize;
+            let items:Vec<_>=inv.event_witnesses(event,limit)?.iter().map(|w|{
+                json!({"outcome":w.outcome,"terminal_node":w.terminal_node,
+                    "node_count":w.node_count,"nodes":w.nodes,
+                    "witness_omitted_for_budget":w.nodes.is_none()})
+            }).collect();
+            json!({"event_node":event,"items":items,
+                "selection":"ONE_SHORTEST_STRUCTURAL_WITNESS_PER_OUTCOME_CONTAINING_SELECTED_EVENT",
+                "identity":"WIRE_LOCAL_EVENT_NODE","exhaustive_paths":false,
+                "feasibility":"UNKNOWN","discharge":"UNKNOWN"})
         }
         "path_channel_witnesses"=>{
             let limit=int(a,"max_nodes",1,128,Some(64))? as usize;
