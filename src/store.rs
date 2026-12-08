@@ -272,11 +272,41 @@ impl Store {
         }
         tx.execute_batch(DDL).map_err(err)?;
         tx.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
+        Self::validate_managed_schema(&tx)?;
         if !has_meta {
             tx.execute("INSERT INTO meta(key,value) VALUES('schema_version',?1),('generation','0')",
                 params![SCHEMA_VERSION.to_string()]).map_err(err)?;
         }
         tx.commit().map_err(err)?;
+        Ok(())
+    }
+
+    // Deliberately conservative schema admission: compare the managed
+    // catalog to the schema produced by this build of SQLite. This is not
+    // semantic SQL equivalence, data integrity checking, or authentication.
+    fn validate_managed_schema(conn: &Connection) -> Result<()> {
+        use std::collections::BTreeSet;
+        type CatalogRow = (String, String, String, Option<String>);
+        fn catalog(conn: &Connection) -> Result<BTreeSet<CatalogRow>> {
+            let mut stmt = conn.prepare(
+                "SELECT type,name,tbl_name,sql FROM main.sqlite_schema"
+            ).map_err(err)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(err)?;
+            rows.collect::<rusqlite::Result<BTreeSet<_>>>().map_err(err)
+        }
+
+        let reference = Connection::open_in_memory().map_err(err)?;
+        reference.execute_batch(DDL).map_err(err)?;
+        reference.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
+        let expected = catalog(&reference)?;
+        let managed: BTreeSet<String> = expected.iter()
+            .filter(|row| row.0 == "table")
+            .map(|row| row.2.to_ascii_lowercase()).collect();
+        let actual: BTreeSet<_> = catalog(conn)?.into_iter()
+            .filter(|row| managed.contains(&row.2.to_ascii_lowercase())).collect();
+        if actual != expected {
+            return Err("incompatible managed index schema; rebuild the index explicitly".into());
+        }
         Ok(())
     }
 
@@ -608,5 +638,51 @@ mod wal_startup_regressions {
         assert_eq!(integrity, "ok");
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+
+#[cfg(test)]
+mod managed_schema_catalog_regressions {
+    use super::*;
+
+    #[test]
+    fn canonical_schema_allows_unrelated_extension_tables() {
+        let mut store = Store::open_memory().unwrap();
+        store.conn.execute_batch("CREATE TABLE extension_data(x TEXT);").unwrap();
+        store.migrate().unwrap();
+        assert_eq!(store.generation().unwrap(), 0);
+    }
+
+    #[test]
+    fn incompatible_managed_definition_rolls_back_additive_ddl() {
+        let mut store = Store { conn: Connection::open_in_memory().unwrap() };
+        // Use the canonical metadata definition, but omit required UNIQUE
+        // from units.path. The later DDL is otherwise valid.
+        store.conn.execute_batch(DDL.split("CREATE TABLE IF NOT EXISTS unit_fact_receipts").next().unwrap()
+            .replace("path TEXT NOT NULL UNIQUE", "path TEXT NOT NULL").as_str()).unwrap();
+        store.conn.execute_batch("INSERT INTO meta VALUES('schema_version','1'),('generation','0');").unwrap();
+        let before: i64 = store.conn.query_row("SELECT COUNT(*) FROM main.sqlite_schema", [], |r| r.get(0)).unwrap();
+        assert!(store.migrate().is_err());
+        let after: i64 = store.conn.query_row("SELECT COUNT(*) FROM main.sqlite_schema", [], |r| r.get(0)).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(store.generation().unwrap(), 0);
+    }
+
+    #[test]
+    fn unexpected_managed_trigger_or_index_rejected() {
+        for sql in [
+            "CREATE TRIGGER extra AFTER INSERT ON units BEGIN DELETE FROM units; END;",
+            "CREATE UNIQUE INDEX extra ON units(sha256);",
+            "CREATE INDEX extra ON units(sha256);",
+        ] {
+            let mut store = Store::open_memory().unwrap();
+            store.conn.execute_batch(sql).unwrap();
+            assert!(store.migrate().is_err());
+            let exists: bool = store.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='extra')", [], |r| r.get(0)
+            ).unwrap();
+            assert!(exists);
+        }
     }
 }
