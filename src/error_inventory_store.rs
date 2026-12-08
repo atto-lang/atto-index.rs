@@ -280,6 +280,13 @@ mod tests {
 use crate::error_flow_reference::{BoundaryKind, PartialPathInventory};
 use crate::error_site_sidecar::SiteKey;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathPublication {
+    pub generation: i64,
+    pub wire_sha256: String,
+    pub changed: bool,
+}
+
 fn boundary_label(b: BoundaryKind) -> &'static str {
     match b { BoundaryKind::Callable => "CALLABLE", BoundaryKind::Closed => "CLOSED" }
 }
@@ -306,7 +313,7 @@ fn saved_path(db: &Connection, id: i64, root: &SiteKey, boundary: BoundaryKind)
 /// sidecar storage per unit; no generation changes for derived attachments.
 pub fn publish_path(store: &mut Store, unit: &str, profile: Profile, generation: i64,
     expected_graph: &str, root: &SiteKey, boundary: BoundaryKind,
-    expected_prior: Option<&str>, wire: &[u8]) -> Result<Publication> {
+    expected_prior: Option<&str>, wire: &[u8]) -> Result<PathPublication> {
     let tx = store.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
     let (binding, graph) = path_parent(&tx, unit, profile, generation, expected_graph)?;
     let inv = PartialPathInventory::decode(wire, &graph, root, boundary)?;
@@ -322,7 +329,7 @@ pub fn publish_path(store: &mut Store, unit: &str, profile: Profile, generation:
         if old_digest == &digest {
             if old_wire.as_slice() != wire { return Err("divergent path bytes".into()); }
             tx.commit().map_err(err)?;
-            return Ok(Publication { generation, graph_sha256: digest, changed: false });
+            return Ok(PathPublication { generation, wire_sha256: digest, changed: false });
         }
     }
     let (count, bytes): (i64, i64) = tx.query_row(
@@ -341,7 +348,7 @@ pub fn publish_path(store: &mut Store, unit: &str, profile: Profile, generation:
         params![binding.unit_id,root.module as i64,root.declaration as i64,boundary_label(boundary),
             expected_graph,digest,wire]).map_err(err)?;
     tx.commit().map_err(err)?;
-    Ok(Publication { generation, graph_sha256: digest, changed: true })
+    Ok(PathPublication { generation, wire_sha256: digest, changed: true })
 }
 /// Independently decode the stored path, parent and exact source together.
 pub fn current_path(store: &Store, unit: &str, profile: Profile, generation: i64,
@@ -384,18 +391,18 @@ mod path_store_tests {
         let a = publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,None,wire.as_bytes()).unwrap();
         assert!(a.changed);
         assert!(publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,None,wire.as_bytes()).is_err());
-        assert!(!publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,Some(&a.graph_sha256),wire.as_bytes()).unwrap().changed);
-        let inv = current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&a.graph_sha256).unwrap().unwrap();
+        assert!(!publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,Some(&a.wire_sha256),wire.as_bytes()).unwrap().changed);
+        let inv = current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&a.wire_sha256).unwrap().unwrap();
         assert!(inv.candidates().unwrap().happy_return && !inv.complete());
         assert!(current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&"0".repeat(64)).is_err());
-        assert!(publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,Some(&a.graph_sha256),b"bad").is_err());
-        assert!(current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&a.graph_sha256).unwrap().is_some());
+        assert!(publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,Some(&a.wire_sha256),b"bad").is_err());
+        assert!(current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&a.wire_sha256).unwrap().is_some());
         let changed=std::str::from_utf8(calls).unwrap()
             .replace("C\t0\t0\t2\t0\t2\tTRAP\n","").replace("Z\t3","Z\t2");
         let next=publish(&mut s,unit,profile,gen,Some(&p.graph_sha256),sites,changed.as_bytes()).unwrap();
         assert_ne!(p.graph_sha256,next.graph_sha256);
-        assert!(current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&a.graph_sha256).is_err());
-        assert!(current_path(&s,unit,profile,gen,&next.graph_sha256,&root,b,&a.graph_sha256).unwrap().is_none());
+        assert!(current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&a.wire_sha256).is_err());
+        assert!(current_path(&s,unit,profile,gen,&next.graph_sha256,&root,b,&a.wire_sha256).unwrap().is_none());
         let count:i64=s.conn.query_row("SELECT count(*) FROM error_path_inventory_v1",[],|r|r.get(0)).unwrap();
         assert_eq!(count,0);
     }
