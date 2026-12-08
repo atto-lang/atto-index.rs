@@ -115,6 +115,23 @@ fn operator_publish_and_snapshot_pinned_cli_queries(){
     let reader=Store::open_readonly(std::path::Path::new(db)).unwrap();
     assert_eq!(atto_index::mcp::call_tool(&reader,None,atto_index::error_query::TOOL,&path_args).unwrap(),channel);
     drop(reader);
+    path_args["op"]=json!("path_event_witnesses");
+    path_args["event_node"]=json!(2);
+    std::fs::write(req,path_args.to_string()).unwrap();
+    let event=result(run(&query));
+    assert_eq!(event["data"]["identity"],"WIRE_LOCAL_EVENT_NODE");
+    assert_eq!(event["data"]["discharge"],"UNKNOWN");
+    let items=event["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(),2);
+    assert!(items.iter().any(|v|v["outcome"]=="FORBIDDEN_ESCAPE"));
+    assert!(items.iter().any(|v|v["outcome"]=="RETURN_AFTER_FAILURE"));
+    let reader=Store::open_readonly(std::path::Path::new(db)).unwrap();
+    assert_eq!(atto_index::mcp::call_tool(&reader,None,atto_index::error_query::TOOL,&path_args).unwrap(),event);
+    drop(reader);
+    path_args["event_node"]=json!(1);
+    std::fs::write(req,path_args.to_string()).unwrap();
+    assert!(!run(&query).status.success()); // terminal is not an error origin
+    path_args["event_node"]=json!(2);
     path_args["wire_sha256"]=json!("0".repeat(64));
     std::fs::write(req,path_args.to_string()).unwrap();
     assert!(!run(&query).status.success());
