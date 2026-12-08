@@ -7,6 +7,8 @@ on:
       - 'formal/resource_cfg_cancellation_v2*.mjs'
       - 'formal/resource_cfg_suspension_census_test.mjs'
       - 'formal/resource_early_drop_candidate*.mjs'
+      - 'formal/resource_future_use*.mjs'
+      - 'formal/resource_checked_early_drop*.mjs'
       - '.github/workflows/resource-cfg-cancellation-v2.yml'
 permissions:
   contents: read
@@ -29,3 +31,5 @@ jobs:
           node formal/resource_cfg_cancellation_v2_test.mjs | grep -Fx '{"cases":9261,"accepted":8,"denied":9253,"negative_controls":7}'
           node formal/resource_cfg_suspension_census_test.mjs | grep -Fx '{"cases":256,"retained":1024,"missing_cleanup_rejected":255}'
           node formal/resource_early_drop_candidate_test.mjs | grep -Fx '{"cases":1728,"candidates":96,"unchanged":1632,"moved":114,"negative_controls":7}'
+          node formal/resource_future_use_test.mjs | grep -Fx '{"cases":1000,"used":992,"dropOnly":8}'
+          node formal/resource_checked_early_drop_test.mjs | grep -Fx '{"cases":256,"candidates":4,"unchanged":252,"moved":7}'
