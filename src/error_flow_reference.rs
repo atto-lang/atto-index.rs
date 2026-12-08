@@ -682,3 +682,107 @@ mod path_witness_tests {
         assert!(inv.witnesses(0).is_err() && inv.witnesses(129).is_err());
     }
 }
+
+/// Bounded structural outcome with the set of recoverable channels encountered.
+/// A set does not encode event order, multiplicity or discharge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelOutcome {
+    pub outcome: &'static str,
+    pub channels: u8,
+    pub terminal_node: usize,
+    pub node_count: usize,
+    pub nodes: Option<Vec<usize>>,
+}
+
+impl PartialPathInventory {
+    /// Preserve all reachable channel-set/outcome combinations, independently
+    /// of the existing coarse failure-history witness API. Eight states per
+    /// node, bounded by the already validated wire limits.
+    pub fn channel_witnesses(&self, max_nodes: usize) -> Result<Vec<ChannelOutcome>, String> {
+        if !(1..=128).contains(&max_nodes) {
+            return Err("path witness display budget".into());
+        }
+        let mut predecessor = vec![None; self.nodes.len()*8];
+        let mut seen = vec![false; predecessor.len()];
+        let mut queue = VecDeque::from([0usize]);
+        let mut emitted = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        seen[0] = true;
+        while let Some(s) = queue.pop_front() {
+            let mask = (s%8) as u8;
+            let id = s/8;
+            let outcome = match &self.nodes[id] {
+                PathNode::Step { targets, .. } => {
+                    let bit = match self.events[id] {
+                        None => 0, Some(RecoverableEvent::Throw) => 1,
+                        Some(RecoverableEvent::Raise) => 2, Some(RecoverableEvent::Err) => 4,
+                    };
+                    for &target in targets {
+                        let next = target*8+usize::from(mask|bit);
+                        if !seen[next] {
+                            seen[next]=true;
+                            predecessor[next]=Some(s);
+                            queue.push_back(next);
+                        }
+                    }
+                    continue;
+                }
+                PathNode::Return if mask!=0 => "RETURN_AFTER_FAILURE",
+                PathNode::Return => "HAPPY_RETURN",
+                PathNode::ErrorResponse if mask!=0 => "ERROR_RESPONSE",
+                PathNode::Propagate if mask!=0 && self.boundary==BoundaryKind::Closed => "FORBIDDEN_ESCAPE",
+                PathNode::Propagate if mask!=0 => "PROPAGATED",
+                PathNode::Panic => "PANIC",
+                PathNode::Cancelled => "CANCELLED",
+                PathNode::Pending => "PENDING",
+                _ => "GAP",
+            };
+            if !emitted.insert((outcome,mask)){continue;}
+            let mut current=s;
+            let mut count=1;
+            let mut nodes=vec![id];
+            while let Some(prior)=predecessor[current] {
+                count+=1;
+                if count<=max_nodes{nodes.push(prior/8);}
+                current=prior;
+            }
+            let nodes=if count<=max_nodes{nodes.reverse();Some(nodes)}else{None};
+            out.push(ChannelOutcome{outcome,channels:mask,terminal_node:id,node_count:count,nodes});
+        }
+        out.sort_by_key(|w|(w.outcome,w.channels));
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod channel_witness_tests {
+    use super::*;
+    #[test]
+    fn distinguish_channels_at_shared_terminal_and_keep_combined_history() {
+        let inv=PartialPathInventory {
+            graph_sha256:String::new(),wire_sha256:String::new(),
+            root:crate::error_site_sidecar::SiteKey{snapshot:String::new(),module:0,declaration:0,node:0},
+            boundary:BoundaryKind::Closed,
+            nodes:vec![PathNode::Step{recoverable_event:false,targets:vec![1,2,3,4]},
+                PathNode::Return,
+                PathNode::Step{recoverable_event:true,targets:vec![1,3]},
+                PathNode::Step{recoverable_event:true,targets:vec![1,4]},
+                PathNode::Step{recoverable_event:true,targets:vec![1,2]}],
+            events:vec![None,None,Some(RecoverableEvent::Throw),Some(RecoverableEvent::Raise),Some(RecoverableEvent::Err)],
+        };
+        let w=inv.channel_witnesses(128).unwrap();
+        assert_eq!(w.len(),8);
+        for mask in 0..8 {
+            let item=w.iter().find(|x|x.channels==mask).unwrap();
+            assert_eq!(item.terminal_node,1);
+            assert_eq!(item.outcome,if mask==0{"HAPPY_RETURN"}else{"RETURN_AFTER_FAILURE"});
+            let nodes=item.nodes.as_ref().unwrap();
+            let observed=nodes.iter().fold(0,|m,&n|m|match inv.events[n]{
+                None=>0,Some(RecoverableEvent::Throw)=>1,Some(RecoverableEvent::Raise)=>2,Some(RecoverableEvent::Err)=>4});
+            assert_eq!(observed,mask);
+        }
+        let short=inv.channel_witnesses(2).unwrap();
+        assert!(short.iter().filter(|x|x.channels!=0).all(|x|x.nodes.is_none()));
+        assert!(inv.channel_witnesses(0).is_err());
+    }
+}
