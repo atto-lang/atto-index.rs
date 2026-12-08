@@ -1,6 +1,6 @@
 import {checkResourceCfg} from "./resource_cfg_checker.mjs";
 // Strict host reference; not a complete compiler IR or liveness certificate.
-export function checkCancellationCfg(g, checkV1=checkResourceCfg) {
+export function checkCancellationCfg(g) {
  const need=(b,m)=>{if(!b)throw Error(m)};
  const exact=(x,ks)=>x&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k));
  need(exact(g,["schema","resources","owners","loans","entry","blocks"])&&g.schema==="atto-resource-cfg-reference-v2","schema");
@@ -29,7 +29,7 @@ export function checkCancellationCfg(g, checkV1=checkResourceCfg) {
   need(es.every(([x])=>map.has(x)),"dangling edge");
   edges.set(b.id,es);blocks.push({id:b.id,ops,term:lowered});
  }
- const result=checkV1({...g,schema:"atto-resource-cfg-reference-v1",blocks});
+ const result=checkResourceCfg({...g,schema:"atto-resource-cfg-reference-v1",blocks});
  if(result.verdict!=="accept")return result;
  const pending=[[g.entry,false]],seen=new Set(),exits={return:0,throw:0,raise:0,cancel:0},exitKeys=new Set();
  for(let at=0;at<pending.length;at++){
