@@ -97,6 +97,8 @@ pub fn publish(store: &mut Store, unit: &str, profile: Profile, expected_generat
             return Ok(Publication { generation: expected_generation, graph_sha256, changed: false });
         }
     }
+    // Any changed parent attachment invalidates all dependent path graphs.
+    tx.execute("DELETE FROM error_path_inventory_v1 WHERE unit_id=?1", [binding.unit_id]).map_err(err)?;
     tx.execute(
         "INSERT INTO error_inventory_v1(unit_id,fact_generation,unit_generation,fact_sha256,refresh_identity,profile,graph_sha256,sites_wire,calls_wire)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
@@ -271,4 +273,130 @@ mod tests {
                    next.graph_sha256);
     }
 
+}
+
+// Path attachments share the exact parent fact/graph snapshot. No additional
+// schema in facts-v1; no read can mint compiler/proof authority.
+use crate::error_flow_reference::{BoundaryKind, PartialPathInventory};
+use crate::error_site_sidecar::SiteKey;
+
+fn boundary_label(b: BoundaryKind) -> &'static str {
+    match b { BoundaryKind::Callable => "CALLABLE", BoundaryKind::Closed => "CLOSED" }
+}
+fn path_parent(db: &Connection, unit: &str, profile: Profile, generation: i64,
+    expected_graph: &str) -> Result<(FactBinding, CallInventory)> {
+    let (binding, source) = bind(db, unit, generation)?;
+    let row = saved(db, binding.unit_id)?.ok_or("missing parent error inventory")?;
+    if row.binding != binding || row.profile != label(profile) || row.graph_sha256 != expected_graph {
+        return Err("stale path parent; discover current inventory".into());
+    }
+    let graph = CallInventory::decode(&row.sites, &row.calls, source.as_bytes(), unit, profile)?;
+    if graph.graph_sha256() != expected_graph { return Err("parent graph digest mismatch".into()); }
+    Ok((binding, graph))
+}
+fn saved_path(db: &Connection, id: i64, root: &SiteKey, boundary: BoundaryKind)
+    -> Result<Option<(String, String, Vec<u8>)>> {
+    db.query_row("SELECT graph_sha256,wire_sha256,
+        CASE WHEN length(wire)<=524288 THEN wire ELSE NULL END
+        FROM error_path_inventory_v1 WHERE unit_id=?1 AND module_id=?2 AND declaration_id=?3 AND boundary=?4",
+        params![id,root.module as i64,root.declaration as i64,boundary_label(boundary)],
+        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(err)
+}
+/// Exact parent and prior path CAS, in one immediate transaction. Limit total
+/// sidecar storage per unit; no generation changes for derived attachments.
+pub fn publish_path(store: &mut Store, unit: &str, profile: Profile, generation: i64,
+    expected_graph: &str, root: &SiteKey, boundary: BoundaryKind,
+    expected_prior: Option<&str>, wire: &[u8]) -> Result<Publication> {
+    let tx = store.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+    let (binding, graph) = path_parent(&tx, unit, profile, generation, expected_graph)?;
+    let inv = PartialPathInventory::decode(wire, &graph, root, boundary)?;
+    let digest = inv.wire_sha256().to_owned();
+    let prior = saved_path(&tx, binding.unit_id, root, boundary)?;
+    if prior.as_ref().map(|p| p.1.as_str()) != expected_prior {
+        return Err("path inventory changed; retry".into());
+    }
+    if let Some((parent, old_digest, old_wire)) = prior.as_ref() {
+        if parent != expected_graph || crate::update::hex_sha256(old_wire) != *old_digest {
+            return Err("stored path identity mismatch".into());
+        }
+        if old_digest == &digest {
+            if old_wire.as_slice() != wire { return Err("divergent path bytes".into()); }
+            tx.commit().map_err(err)?;
+            return Ok(Publication { generation, graph_sha256: digest, changed: false });
+        }
+    }
+    let (count, bytes): (i64, i64) = tx.query_row(
+        "SELECT count(*),coalesce(sum(length(wire)),0) FROM error_path_inventory_v1
+         WHERE unit_id=?1 AND NOT (module_id=?2 AND declaration_id=?3 AND boundary=?4)",
+        params![binding.unit_id,root.module as i64,root.declaration as i64,boundary_label(boundary)],
+        |r| Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+    if count >= 256 || bytes < 0 || bytes > 16*1024*1024 - wire.len() as i64 {
+        return Err("unit path inventory budget".into());
+    }
+    tx.execute("INSERT INTO error_path_inventory_v1
+        (unit_id,module_id,declaration_id,boundary,graph_sha256,wire_sha256,wire)
+        VALUES(?1,?2,?3,?4,?5,?6,?7)
+        ON CONFLICT(unit_id,module_id,declaration_id,boundary) DO UPDATE SET
+        graph_sha256=excluded.graph_sha256,wire_sha256=excluded.wire_sha256,wire=excluded.wire",
+        params![binding.unit_id,root.module as i64,root.declaration as i64,boundary_label(boundary),
+            expected_graph,digest,wire]).map_err(err)?;
+    tx.commit().map_err(err)?;
+    Ok(Publication { generation, graph_sha256: digest, changed: true })
+}
+/// Independently decode the stored path, parent and exact source together.
+pub fn current_path(store: &Store, unit: &str, profile: Profile, generation: i64,
+    expected_graph: &str, root: &SiteKey, boundary: BoundaryKind,
+    expected_path: &str) -> Result<Option<PartialPathInventory>> {
+    store.read_snapshot(|s| {
+        let (binding, graph) = path_parent(&s.conn,unit,profile,generation,expected_graph)?;
+        graph.may_origins(root, expected_graph)?;
+        let Some((parent,digest,wire)) = saved_path(&s.conn,binding.unit_id,root,boundary)? else {
+            return Ok(None);
+        };
+        if parent != expected_graph || digest != expected_path { return Err("stale path digest".into()); }
+        let inv = PartialPathInventory::decode(&wire,&graph,root,boundary)?;
+        if inv.wire_sha256() != digest { return Err("stored path digest mismatch".into()); }
+        Ok(Some(inv))
+    })
+}
+
+#[cfg(test)]
+mod path_store_tests {
+    use super::*;
+    use crate::{facts::Unit, ingest::replace_unit};
+    #[test]
+    fn path_publish_read_cas_and_parent_replacement() {
+        let unit = "src/calls.atto";
+        let source = "fixture\n";
+        let profile = Profile::Compatibility;
+        let mut s = Store::open_memory().unwrap();
+        let facts = Unit { path:unit.into(),sha256:crate::update::hex_sha256(source.as_bytes()),
+            compiler:"test".into(),compiler_version:"1".into(),compiler_git_sha:None,
+            outcome:"accepted".into(),diagnostic:None,lines:1,records:vec![] };
+        replace_unit(&mut s,&facts,Some(source),8,0).unwrap();
+        let gen = s.generation().unwrap();
+        let sites = include_bytes!("../tests/fixtures/error-calls-sites-v1.tsv");
+        let calls = include_bytes!("../tests/fixtures/error-calls-v1.tsv");
+        let p = publish(&mut s,unit,profile,gen,None,sites,calls).unwrap();
+        let root = current(&s,unit,profile,gen).unwrap().unwrap().graph.lexical().sites()[0].key.clone();
+        let wire = format!("atto-path-outcomes-v1\t{}\t0\t0\tCLOSED\tPARTIAL\nN\t0\tRETURN\nZ\t1\t0\n",p.graph_sha256);
+        let b = BoundaryKind::Closed;
+        let a = publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,None,wire.as_bytes()).unwrap();
+        assert!(a.changed);
+        assert!(publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,None,wire.as_bytes()).is_err());
+        assert!(!publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,Some(&a.graph_sha256),wire.as_bytes()).unwrap().changed);
+        let inv = current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&a.graph_sha256).unwrap().unwrap();
+        assert!(inv.candidates().unwrap().happy_return && !inv.complete());
+        assert!(current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&"0".repeat(64)).is_err());
+        assert!(publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,Some(&a.graph_sha256),b"bad").is_err());
+        assert!(current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&a.graph_sha256).unwrap().is_some());
+        let changed=std::str::from_utf8(calls).unwrap()
+            .replace("C\t0\t0\t2\t0\t2\tTRAP\n","").replace("Z\t3","Z\t2");
+        let next=publish(&mut s,unit,profile,gen,Some(&p.graph_sha256),sites,changed.as_bytes()).unwrap();
+        assert_ne!(p.graph_sha256,next.graph_sha256);
+        assert!(current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&a.graph_sha256).is_err());
+        assert!(current_path(&s,unit,profile,gen,&next.graph_sha256,&root,b,&a.graph_sha256).unwrap().is_none());
+        let count:i64=s.conn.query_row("SELECT count(*) FROM error_path_inventory_v1",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,0);
+    }
 }
