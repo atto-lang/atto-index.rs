@@ -27,3 +27,9 @@ Rust unit and actual CLI/MCP tests are authored on this branch; not executed loc
 ## Release discipline
 
 No backend is qualified merely because it emits similar facts. Separate claimed feature coverage, exact compiler identity and executed conformance evidence. No negative reachability or safety conclusion from partial inventories. No auto-merge, secret export or remote sync authorization inferred from an index result. Run Rust-native exact-head tests and record actual steps; zero-step/no-runner remains NOT_EXECUTED.
+
+## Selected recoverable event witnesses
+
+The path snapshot now enumerates wire-local recoverable event nodes and channels. `path_event_witnesses` selects one such node under the same generation, declaration, boundary, graph and wire digest pins. It preserves separate same-channel origins, emits one shortest structural witness per reachable terminal outcome containing that event, rejects non-event and out-of-range nodes, and omits witnesses exceeding the display budget. The event identity is not a nominal error type, lexical source site, dynamic invocation, proof of feasibility or discharge. An empty candidate list is not evidence of absence. Next: source-bound typed error identities, handler matching and obligation-conservation verification.
+
+The independent source-free model `formal/selected_event_witness_reference.mjs` ran under native Node v22.16.0. Its Git blob `a7f33e461397559d8da453455d55a54cad4c7172` matches the executed local file. Compared product-state BFS against Floyd-Warshall distances through the selected event: 16,000 graph/boundary cases, 16,800 selected-event queries, 3,240 shortest witnesses, 1,344 witnesses longer than two nodes, 13,680 queries with no candidate terminal, zero disagreements. This does not execute the Rust implementation, storage or MCP. Rust tests authored, no local cargo/rustc. No private source transfer.
