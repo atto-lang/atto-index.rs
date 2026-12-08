@@ -138,13 +138,39 @@ impl Store {
             }
         }
         let conn = Connection::open(path).map_err(err)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(err)?;
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;",
+            "PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;",
         )
         .map_err(err)?;
         let mut s = Store { conn };
         s.migrate()?;
+        // journal_mode is persistent and cannot be changed in the schema
+        // transaction. Admit the database first, then verify the actual mode.
+        Self::enable_wal(&s.conn)?;
         Ok(s)
+    }
+
+    fn enable_wal(conn: &Connection) -> Result<()> {
+        use std::time::{Duration, Instant};
+        conn.busy_timeout(Duration::from_millis(250)).map_err(err)?;
+        let started = Instant::now();
+        let outcome = loop {
+            let result = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0));
+            match result {
+                Ok(mode) if mode.eq_ignore_ascii_case("wal") => break Ok(()),
+                Ok(mode) => break Err(format!("expected WAL journal mode, got {mode}")),
+                Err(rusqlite::Error::SqliteFailure(ref failure, _))
+                    if matches!(failure.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                        && started.elapsed() < Duration::from_secs(5) =>
+                {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => break Err(err(e)),
+            }
+        };
+        conn.busy_timeout(Duration::from_secs(5)).map_err(err)?;
+        outcome
     }
 
     /// Read-only handle for query servers (`PRAGMA query_only`).
@@ -517,5 +543,70 @@ mod atomic_migration_regressions {
         assert!(store.migrate().is_err());
         assert_eq!(schema(&store), before);
         assert_eq!(store.generation().unwrap(), 0);
+    }
+}
+
+
+#[cfg(test)]
+mod wal_startup_regressions {
+    use super::*;
+
+    fn directory() -> std::path::PathBuf {
+        static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("atto-wal-startup-{}-{}", std::process::id(),
+            ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn unsupported_database_is_not_switched_to_wal() {
+        let dir = directory();
+        let path = dir.join("index.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+            INSERT INTO meta VALUES('schema_version','2'),('generation','0');").unwrap();
+        drop(conn);
+        assert!(Store::open(&path).is_err());
+        let conn = Connection::open(&path).unwrap();
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "delete");
+        drop(conn);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn non_wal_result_is_not_accepted() {
+        let conn = Connection::open_in_memory().unwrap();
+        assert!(Store::enable_wal(&conn).is_err());
+        let timeout: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        assert_eq!(timeout, 5000);
+    }
+
+    #[test]
+    fn concurrent_opens_initialize_once_and_all_use_wal() {
+        let dir = directory();
+        let path = dir.join("index.sqlite");
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let path = &path;
+                let barrier = &barrier;
+                handles.push(scope.spawn(move || {
+                    barrier.wait();
+                    let store = Store::open(path).unwrap();
+                    assert_eq!(store.generation().unwrap(), 0);
+                    let mode: String = store.conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+                    assert_eq!(mode, "wal");
+                }));
+            }
+            for handle in handles { handle.join().unwrap(); }
+        });
+        let store = Store::open(&path).unwrap();
+        let integrity: String = store.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
