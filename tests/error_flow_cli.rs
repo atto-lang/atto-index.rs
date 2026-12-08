@@ -103,6 +103,18 @@ fn operator_publish_and_snapshot_pinned_cli_queries(){
     let long=items.iter().find(|v|v["outcome"]=="FORBIDDEN_ESCAPE").unwrap();
     assert_eq!(long["nodes"],json!([0,2,3]));
     assert_eq!(long["recoverable_events"],json!([{"node":2,"channel":"THROW"}]));
+    path_args["op"]=json!("path_channel_witnesses");
+    std::fs::write(req,path_args.to_string()).unwrap();
+    let channel=result(run(&query));
+    assert_eq!(channel["data"]["discharge"],"UNKNOWN");
+    let items=channel["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(),3);
+    let escape=items.iter().find(|v|v["outcome"]=="FORBIDDEN_ESCAPE").unwrap();
+    assert_eq!(escape["channels"],json!(["THROW"]));
+    assert_eq!(escape["nodes"],json!([0,2,3]));
+    let reader=Store::open_readonly(std::path::Path::new(db)).unwrap();
+    assert_eq!(atto_index::mcp::call_tool(&reader,None,atto_index::error_query::TOOL,&path_args).unwrap(),channel);
+    drop(reader);
     path_args["wire_sha256"]=json!("0".repeat(64));
     std::fs::write(req,path_args.to_string()).unwrap();
     assert!(!run(&query).status.success());
