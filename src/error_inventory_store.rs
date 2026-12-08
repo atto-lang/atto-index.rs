@@ -35,8 +35,10 @@ fn label(profile: Profile) -> &'static str {
 fn bind(db: &Connection, unit: &str, expected: i64) -> Result<(FactBinding, String)> {
     crate::facts::validate_unit_path(unit)?;
     let generation: String = db.query_row("SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)).map_err(err)?;
-    if generation.parse::<i64>().map_err(err)? != expected || expected < 0 {
-        return Err("fact generation changed; retry".into());
+    // Compare the canonical decimal spelling, not merely its parsed number.
+    // A malformed generation must never bind an otherwise valid evidence row.
+    if expected < 0 || generation != expected.to_string() {
+        return Err("invalid or changed fact generation; retry".into());
     }
     let refresh_identity: Option<String> = db.query_row(
         "SELECT value FROM meta WHERE key='refresh_identity_v1'", [], |r| r.get(0)
@@ -174,6 +176,25 @@ mod tests {
         let root=snapshot.graph.lexical().sites()[0].key.clone();
         assert!(snapshot.graph.may_origins(&root,&p.graph_sha256).is_err());
     }
+    #[test]
+    fn noncanonical_generation_cannot_bind_or_publish_inventory() {
+        let mut s=setup();
+        let g=s.generation().unwrap();
+        let p=attach(&mut s,g);
+        let canonical=g.to_string();
+        for malformed in [format!("0{g}"), format!("+{g}"), "-0".into(),
+                          "-1".into(), "9223372036854775808".into(),
+                          format!("{g} "), String::new()] {
+            s.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'", [&malformed]).unwrap();
+            assert!(current(&s,UNIT,PROFILE,g).is_err(), "{malformed:?}");
+            assert!(publish(&mut s,UNIT,PROFILE,g,Some(&p.graph_sha256),SITES,CALLS).is_err());
+            let actual: String=s.conn.query_row("SELECT graph_sha256 FROM error_inventory_v1",[],|r|r.get(0)).unwrap();
+            assert_eq!(actual,p.graph_sha256);
+        }
+        s.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'", [&canonical]).unwrap();
+        assert_eq!(current(&s,UNIT,PROFILE,g).unwrap().unwrap().graph.graph_sha256(),p.graph_sha256);
+    }
+
     #[test]
     fn generation_change_and_cascade_invalidate() {
         let mut s=setup();
