@@ -1,6 +1,9 @@
 // Reference checker for explicit resource operations. Not a compiler certificate
 // authenticator: the caller must eventually bind an independently complete IR census.
-export function checkResourceCfg(g) {
+export function checkResourceCfg(g) { return checkResourceCfgInner(g,false); }
+export function checkResourceCfgWithSuspension(g) { return checkResourceCfgInner(g,true); }
+function checkResourceCfgInner(g,collect) {
+ const suspensions=[];
  const need=(x,m)=>{if(!x)throw Error(m)};
  const keys=(x,ks)=>{need(x&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k)),"shape")};
  const names=(v,max)=>Array.isArray(v)&&v.length<=max&&new Set(v).size===v.length&&v.every(x=>typeof x==="string"&&/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(x));
@@ -67,7 +70,8 @@ export function checkResourceCfg(g) {
     const a=ix("owners",o.owner),r=s.owners[a];
     if(r<0||active(r).length)err="invalid_drop";else{s.owners[a]=-1;s.resources[r]=2}
    }else if(k==="suspend"){
-    if(s.loans.some(Boolean))err="unqualified_loan_across_suspend"
+    if(s.loans.some(Boolean))err="unqualified_loan_across_suspend";
+    else if(collect)suspensions.push({block:id,operation:i,retained:s.owners.flatMap((r,a)=>r<0?[]:[{resource:g.resources[r],owner:g.owners[a]}])});
    }
    if(err)return reject(err,id,i);
    // Independent resource conservation at every admitted instruction.
@@ -90,5 +94,5 @@ export function checkResourceCfg(g) {
  }
  if(entries.size!==map.size)return {verdict:"reject",reason:"unreachable_block"};
  if(normal+exceptional===0)return {verdict:"inconclusive",reason:"no_exit"};
- return {verdict:"accept",scope:"explicit_single_generation_resource_events",blocks:entries.size,transfers,normal_exits:normal,exceptional_exits:exceptional};
+ return {verdict:"accept",scope:"explicit_single_generation_resource_events",blocks:entries.size,transfers,normal_exits:normal,exceptional_exits:exceptional,...(collect?{suspensions}:{})};
 }
