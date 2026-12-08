@@ -158,3 +158,41 @@ fn stale_and_incomplete_refreshes_preserve_clean_equivalence() {
         previous = (pay, actors);
     }
 }
+
+#[test]
+fn rejected_refresh_preserves_every_fact_and_unaffected_unit_is_not_rewritten() {
+    let mut s = Store::open_memory().unwrap();
+    apply_refresh_with_identity(&mut s, 0, &snapshot(1, true), &[], Some("a")).unwrap();
+    let before = projection(&s);
+    let unchanged: (i64, i64) = s.conn.query_row(
+        "SELECT id,generation FROM units WHERE path='src/actors.atto'", [], |r| Ok((r.get(0)?, r.get(1)?))
+    ).unwrap();
+    // Make accidental rewriting of an unrelated unit observable even if a
+    // delete/reinsert were to receive the same SQLite rowid.
+    s.conn.execute_batch("CREATE TRIGGER forbid_unaffected_delete BEFORE DELETE ON units
+        WHEN OLD.path='src/actors.atto' BEGIN SELECT RAISE(ABORT,'unaffected unit deleted'); END;
+        CREATE TRIGGER forbid_unaffected_update BEFORE UPDATE ON units
+        WHEN OLD.path='src/actors.atto' BEGIN SELECT RAISE(ABORT,'unaffected unit updated'); END;").unwrap();
+    let mut forged = fixture("pay_v2.jsonl", "pay_v2.atto");
+    forged.source.push(' ');
+    assert!(apply_refresh_with_identity(&mut s, 1, &[forged], &[], Some("a")).unwrap_err().contains("source hash mismatch"));
+    assert!(apply_refresh_with_identity(&mut s, 1, &snapshot(2, false), &["src/pay.atto".into()], Some("a")).unwrap_err().contains("duplicate refresh deletion"));
+    assert!(apply_refresh_with_identity(&mut s, 1,
+        &[fixture("pay_v2.jsonl", "pay_v2.atto"), fixture("pay_v2.jsonl", "pay_v2.atto")], &[], Some("a"))
+        .unwrap_err().contains("duplicate refresh unit"));
+    // Failure occurs after the changed unit has been inserted inside the
+    // write transaction; checking all fact tables detects partial rollback.
+    assert!(apply_refresh_with_identity(&mut s, 1, &snapshot(2, false), &["missing.atto".into()], Some("a"))
+        .unwrap_err().contains("refresh deletion missing"));
+    assert_eq!(s.generation().unwrap(), 1);
+    assert_eq!(projection(&s), before);
+    let (_, _, generation) = apply_refresh_with_identity(&mut s, 1, &snapshot(2, true), &[], Some("a")).unwrap();
+    assert_eq!(generation, 2);
+    let retained: (i64, i64) = s.conn.query_row(
+        "SELECT id,generation FROM units WHERE path='src/actors.atto'", [], |r| Ok((r.get(0)?, r.get(1)?))
+    ).unwrap();
+    assert_eq!(retained, unchanged);
+    let mut clean = Store::open_memory().unwrap();
+    apply_refresh_with_identity(&mut clean, 0, &snapshot(2, true), &[], Some("a")).unwrap();
+    assert_eq!(projection(&s), projection(&clean));
+}
