@@ -36,7 +36,20 @@ fn load(db:&Connection)->Result<Option<Snapshot>>{
         None=>Err("orphan dependency manifest".into())
     }
 }
-fn inventory(db:&Connection)->Result<BTreeMap<String,i64>>{
+fn inventory(db:&Connection,current_generation:i64)->Result<BTreeMap<String,i64>>{
+    // Check every unit, including units that declare no functions.
+    // SQLite INTEGER affinity alone does not guarantee integer storage.
+    let invalid:bool=db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM units WHERE typeof(generation)!='integer' OR generation<0 OR generation>?1)",
+        [current_generation],|r|r.get(0)).map_err(err)?;
+    if invalid{return Err("invalid indexed unit generation".into());}
+    // An inner join silently discards orphan functions. Reject them before
+    // constructing the inventory, even if foreign keys were disabled by an
+    // earlier writer.
+    let orphan:bool=db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM functions f LEFT JOIN units u ON u.id=f.unit_id WHERE u.id IS NULL)",
+        [],|r|r.get(0)).map_err(err)?;
+    if orphan{return Err("orphan indexed function".into());}
     let bad:i64=db.query_row("SELECT COUNT(*) FROM units WHERE outcome!='accepted' OR diagnostic IS NOT NULL",[],|r|r.get(0)).map_err(err)?;
     if bad!=0{return Err("dependency snapshot requires accepted units".into());}
     let bad:i64=db.query_row("SELECT COUNT(*) FROM functions WHERE coverage!='full' OR gaps!='[]' OR rejected IS NOT NULL",[],|r|r.get(0)).map_err(err)?;
@@ -86,7 +99,7 @@ pub fn current(store:&Store)->Result<Option<Snapshot>>{
         if snap.generation!=s.generation()? || snap.config_sha256!=config(&s.conn)?{
             return Err("dependency manifest stale; republish after analysis".into());
         }
-        check_inventory(&snap.manifest,&inventory(&s.conn)?)?;
+        check_inventory(&snap.manifest,&inventory(&s.conn,snap.generation)?)?;
         check_known_calls(&s.conn,&snap.manifest)?;
         Ok(Some(snap))
     })
@@ -102,7 +115,7 @@ pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,new:&Manifest,re
     if Store::parse_generation(&generation)?!=expected || config(&tx)?!=config_sha256{
         return Err("facts/configuration changed; retry".into());
     }
-    let inv=inventory(&tx)?;
+    let inv=inventory(&tx,expected)?;
     check_inventory(new,&inv)?;
     check_known_calls(&tx,new)?;
     if reanalyzed.iter().any(|k|!new.contains_key(k)){return Err("receipt names unknown function".into());}
@@ -179,5 +192,54 @@ mod canonical_manifest_generation_regressions {
         assert_eq!(p.generation, 1);
         assert_eq!(current(&store).unwrap().unwrap().generation, 1);
         assert!(publish(&mut store, 0, &digest, &Manifest::new(), &BTreeSet::new()).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod persisted_inventory_generation_regressions {
+    use super::*;
+
+    fn seeded() -> Store {
+        let mut store = Store::open_memory().unwrap();
+        let unit = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        crate::ingest::replace_unit(&mut store, &unit, None, 0, 0).unwrap();
+        store
+    }
+
+    #[test]
+    fn generation_bounds_cover_units_with_no_functions() {
+        let mut store = seeded();
+        store.conn.execute_batch("DELETE FROM calls; DELETE FROM functions;").unwrap();
+        let identity = "test-config";
+        let digest = crate::update::hex_sha256(identity.as_bytes());
+        store.conn.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1',?1)", [identity]).unwrap();
+        publish(&mut store, 1, &digest, &Manifest::new(), &BTreeSet::new()).unwrap();
+        assert!(current(&store).unwrap().is_some());
+        for value in [
+            rusqlite::types::Value::Integer(-1),
+            rusqlite::types::Value::Integer(2),
+            rusqlite::types::Value::Integer(i64::MAX),
+            rusqlite::types::Value::Real(1.5),
+            rusqlite::types::Value::Text("bad".into()),
+            rusqlite::types::Value::Blob(vec![49]),
+        ] {
+            store.conn.execute("UPDATE units SET generation=?1", [value]).unwrap();
+            assert_eq!(current(&store).unwrap_err(), "invalid indexed unit generation");
+            assert_eq!(publish(&mut store, 1, &digest, &Manifest::new(), &BTreeSet::new()).unwrap_err(), "invalid indexed unit generation");
+            let persisted: i64 = store.conn.query_row("SELECT fact_generation FROM dep_snapshot_v1", [], |r| r.get(0)).unwrap();
+            assert_eq!(persisted, 1);
+        }
+        store.conn.execute("UPDATE units SET generation=1", []).unwrap();
+        assert!(current(&store).unwrap().is_some());
+    }
+
+    #[test]
+    fn orphan_function_is_not_silently_omitted() {
+        let store = seeded();
+        store.conn.execute_batch("PRAGMA foreign_keys=OFF; UPDATE functions SET unit_id=-1; PRAGMA foreign_keys=ON;").unwrap();
+        let count: i64 = store.conn.query_row("SELECT COUNT(*) FROM functions", [], |r| r.get(0)).unwrap();
+        assert!(count > 0);
+        assert_eq!(inventory(&store.conn, 1).unwrap_err(), "orphan indexed function");
     }
 }
