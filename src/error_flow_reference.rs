@@ -786,3 +786,82 @@ mod channel_witness_tests {
         assert!(inv.channel_witnesses(0).is_err());
     }
 }
+
+#[cfg(test)]
+mod exhaustive_channel_reference {
+    use super::*;
+    #[test]
+    fn all_three_node_graphs_match_independent_distance_relaxation() {
+        use std::collections::BTreeMap;
+        let mut choices=Vec::new();
+        for event in [None,Some(RecoverableEvent::Throw),Some(RecoverableEvent::Raise),Some(RecoverableEvent::Err)] {
+            for bits in 1..8 {
+                choices.push((PathNode::Step{recoverable_event:event.is_some(),
+                    targets:(0..3).filter(|i|bits&(1<<i)!=0).collect()},event));
+            }
+        }
+        for terminal in [PathNode::Return,PathNode::Propagate,PathNode::Panic]{
+            choices.push((terminal,None));
+        }
+        let mut graphs=0;
+        let mut witness_checks=0;
+        for a in &choices {for b in &choices {for c in &choices {
+            for boundary in [BoundaryKind::Callable,BoundaryKind::Closed] {
+                let inv=PartialPathInventory{graph_sha256:String::new(),wire_sha256:String::new(),
+                    root:crate::error_site_sidecar::SiteKey{snapshot:String::new(),module:0,declaration:0,node:0},
+                    boundary,nodes:vec![a.0.clone(),b.0.clone(),c.0.clone()],events:vec![a.1,b.1,c.1]};
+                let mut dist=[usize::MAX;24];dist[0]=1;
+                // Independent fixed-point relaxation, not a BFS or predecessor walk.
+                for _ in 0..24 {
+                    let mut changed=false;
+                    for (id,node) in inv.nodes.iter().enumerate() {
+                        let PathNode::Step{targets,..}=node else{continue;};
+                        let bit=match inv.events[id]{None=>0,Some(RecoverableEvent::Throw)=>1,
+                            Some(RecoverableEvent::Raise)=>2,Some(RecoverableEvent::Err)=>4};
+                        for mask in 0..8 {
+                            let d=dist[id*8+mask];
+                            if d==usize::MAX{continue;}
+                            for &target in targets {
+                                let t=target*8+(mask|bit);
+                                if d+1<dist[t]{dist[t]=d+1;changed=true;}
+                            }
+                        }
+                    }
+                    if !changed{break;}
+                }
+                let mut expected=BTreeMap::new();
+                for (id,node) in inv.nodes.iter().enumerate(){for mask in 0..8 {
+                    let d=dist[id*8+mask];if d==usize::MAX{continue;}
+                    let label=match node {
+                        PathNode::Step{..}=>continue,
+                        PathNode::Return=>if mask==0{"HAPPY_RETURN"}else{"RETURN_AFTER_FAILURE"},
+                        PathNode::Propagate=>if mask==0{"GAP"}else if boundary==BoundaryKind::Closed{"FORBIDDEN_ESCAPE"}else{"PROPAGATED"},
+                        PathNode::Panic=>"PANIC",_=>unreachable!(),
+                    };
+                    let entry=expected.entry((label,mask as u8)).or_insert(usize::MAX);
+                    *entry=(*entry).min(d);
+                }}
+                let observed=inv.channel_witnesses(128).unwrap();
+                assert_eq!(observed.len(),expected.len());
+                for w in observed{
+                    assert_eq!(Some(&w.node_count),expected.get(&(w.outcome,w.channels)));
+                    let path=w.nodes.unwrap();
+                    assert_eq!(path.first(),Some(&0));
+                    assert_eq!(path.last(),Some(&w.terminal_node));
+                    let mut mask=0u8;
+                    for edge in path.windows(2){
+                        let PathNode::Step{targets,..}=&inv.nodes[edge[0]] else{panic!("nonterminal witness edge");};
+                        assert!(targets.contains(&edge[1]));
+                        mask|=match inv.events[edge[0]]{None=>0,Some(RecoverableEvent::Throw)=>1,
+                            Some(RecoverableEvent::Raise)=>2,Some(RecoverableEvent::Err)=>4};
+                    }
+                    assert_eq!(mask,w.channels);
+                    witness_checks+=1;
+                }
+                graphs+=1;
+            }
+        }}}
+        assert_eq!(graphs,59582);
+        assert_eq!(witness_checks,14502);
+    }
+}
