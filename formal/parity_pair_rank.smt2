@@ -1,4 +1,4 @@
-; Canonical lexicographic pair ranks for 3..8 independent producers.
+; Canonical lexicographic pair ranks for 3..9 producer labels.
 ; Abstract integer model of itertools.combinations ordering, not attestation.
 (set-logic QF_LIA)
 (declare-const n Int)
@@ -7,21 +7,21 @@
 (declare-const u Int)
 (declare-const v Int)
 (declare-const k Int)
-(assert (<= 3 n 8))
+(assert (<= 3 n 9))
 (define-fun total ((n Int)) Int
   (ite (= n 3) 3 (ite (= n 4) 6 (ite (= n 5) 10
-  (ite (= n 6) 15 (ite (= n 7) 21 28))))))
+  (ite (= n 6) 15 (ite (= n 7) 21 (ite (= n 8) 28 36)))))))
 (define-fun valid ((n Int) (a Int) (b Int)) Bool
   (and (<= 0 a) (< a b) (< b n)))
 (define-fun rank ((n Int) (a Int) (b Int)) Int
   (ite (= a 0) (- b 1) (ite (= a 1) (- (+ n b) 3)
   (ite (= a 2) (- (+ (* 2 n) b) 6) (ite (= a 3) (- (+ (* 3 n) b) 10)
   (ite (= a 4) (- (+ (* 4 n) b) 15) (ite (= a 5) (- (+ (* 5 n) b) 21)
-  (- (+ (* 6 n) b) 28))))))))
+  (ite (= a 6) (- (+ (* 6 n) b) 28) (- (+ (* 7 n) b) 36)))))))))
 (define-fun inv-a ((n Int) (r Int)) Int
   (ite (< r (- n 1)) 0 (ite (< r (- (* 2 n) 3)) 1
   (ite (< r (- (* 3 n) 6)) 2 (ite (< r (- (* 4 n) 10)) 3
-  (ite (< r (- (* 5 n) 15)) 4 (ite (< r (- (* 6 n) 21)) 5 6)))))))
+  (ite (< r (- (* 5 n) 15)) 4 (ite (< r (- (* 6 n) 21)) 5 (ite (< r (- (* 7 n) 28)) 6 7))))))))
 (define-fun inv-b ((n Int) (r Int)) Int
   (let ((a (inv-a n r))) (+ a 1 (- r (rank n a (+ a 1))))))
 ; All admitted ranks are in range.

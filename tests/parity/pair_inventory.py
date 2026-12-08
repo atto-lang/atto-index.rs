@@ -5,7 +5,7 @@ import hashlib
 def pair_inventory(producers, declarations, receipts):
     # Labels identify producers, not targets or authenticated artifacts.
     if (not isinstance(producers, (tuple, list)) or
-            len(producers) not in (3, 4, 5, 6, 7, 8) or
+            len(producers) not in (3, 4, 5, 6, 7, 8, 9) or
             any(type(p) is not str or not p or
                 any(c.isspace() or not c.isprintable() for c in p) for p in producers) or
             len(set(producers)) != len(producers)):
@@ -203,9 +203,9 @@ def selftest():
         def test_declaration_digest_mutation_subsets(self):
             # Multi-producer changes must update exactly the endpoint digests,
             # without changing the independently bound comparison reports.
-            names = ("rs", "java", "llvm", "js", "net", "cranelift", "forge", "wasm")
+            names = ("rs", "java", "llvm", "js", "net", "cranelift", "forge", "wasm", "wasmtime")
             worlds = rows = 0
-            for n in range(3, 9):
+            for n in range(3, 10):
                 producers = names[:n]
                 declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()}
                                 for p in producers}
@@ -225,7 +225,7 @@ def selftest():
                         self.assertEqual(after, expected)
                         rows += 1
                     worlds += 1
-            self.assertEqual((worlds, rows), (504, 11256))
+            self.assertEqual((worlds, rows), (1016, 29688))
         def test_malformed_inventory_containers(self):
             producers = ("rs", "java", "llvm")
             declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()}
@@ -250,9 +250,9 @@ def selftest():
         def test_report_digest_independence(self):
             # A mutation of one opaque comparison report changes exactly one
             # receipt digest, never its declaration endpoint digests.
-            names = ("rs", "java", "llvm", "js", "net", "cranelift", "forge", "wasm")
+            names = ("rs", "java", "llvm", "js", "net", "cranelift", "forge", "wasm", "wasmtime")
             cases = 0
-            for n in range(3, 9):
+            for n in range(3, 10):
                 producers = names[:n]
                 declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()}
                                 for p in producers}
@@ -269,14 +269,14 @@ def selftest():
                     self.assertEqual(actual, expected)
                     self.assertNotEqual(actual[i], baseline[i])
                     cases += 1
-            self.assertEqual(cases, 83)
+            self.assertEqual(cases, 119)
 
         def test_same_cardinality_missing_and_duplicate_pair(self):
             # A correct pair count is insufficient: replace one required
             # edge with a duplicate of a different edge, preserving length.
-            names = ("rs", "java", "llvm", "js", "net", "cranelift", "forge", "wasm")
+            names = ("rs", "java", "llvm", "js", "net", "cranelift", "forge", "wasm", "wasmtime")
             rejected = 0
-            for n in range(3, 9):
+            for n in range(3, 10):
                 producers = names[:n]
                 declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()}
                                 for p in producers}
@@ -288,7 +288,28 @@ def selftest():
                     with self.assertRaisesRegex(ValueError, "^missing, duplicate or invalid pair receipt$"):
                         pair_inventory(producers, declarations, mutated)
                     rejected += 1
-            self.assertEqual(rejected, 1512)
+            self.assertEqual(rejected, 2772)
+        def test_nine_producer_synthetic_inventory(self):
+            # Labels only: no independent Wasm/Wasmtime producer or guest claim.
+            producers = ("rs", "java", "llvm", "js", "net", "cranelift", "forge", "wasm", "wasmtime")
+            declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()} for p in producers}
+            pairs = [(a, b, (a + ":" + b).encode()) for a, b in itertools.combinations(producers, 2)]
+            full = pair_inventory(producers, declarations, pairs)
+            self.assertEqual(len(full), 36)
+            for i, (a, b, raw) in enumerate(pairs):
+                without = pairs[:i] + pairs[i+1:]
+                for bad in (without, pairs + [pairs[i]], without + [(b, a, raw)],
+                            without + [(a, b, b"")]):
+                    with self.assertRaises(ValueError):
+                        pair_inventory(producers, declarations, bad)
+                rotated = pairs[i:] + pairs[:i]
+                self.assertEqual(pair_inventory(producers, declarations, rotated), full)
+                self.assertEqual(pair_inventory(producers, declarations, list(reversed(rotated))), full)
+            for p in producers:
+                with self.assertRaises(ValueError):
+                    pair_inventory(producers, {k: v for k, v in declarations.items() if k != p}, pairs)
+            with self.assertRaisesRegex(ValueError, "^invalid producer inventory$"):
+                pair_inventory(producers + ("extra",), declarations, pairs)
     result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Cases))
     if not result.wasSuccessful(): raise SystemExit(1)
 

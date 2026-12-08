@@ -10,7 +10,7 @@ class PairDigest(unittest.TestCase):
         malformed = [None, 1, True, b'a' * 64, '', 'a' * 63, 'a' * 65,
                      'A' * 64, 'g' * 64, 'a' * 63 + '\n', 'é' * 64,
                      '０' * 64, [], {}, '0' * 63 + '\x00']
-        for n in (3, 4, 5, 6, 7):
+        for n in (3, 4, 5, 6, 7, 8, 9):
             producers = tuple('p' + str(i) for i in range(n))
             valid = {p: {'fact_sha256': hashlib.sha256(p.encode()).hexdigest()} for p in producers}
             pairs = [(a, b, (a + ':' + b).encode()) for a, b in itertools.combinations(producers, 2)]
