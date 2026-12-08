@@ -582,3 +582,103 @@ mod path_inventory_tests {
         }
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathWitness {
+    pub outcome: &'static str,
+    pub terminal_node: usize,
+    pub failure_seen: bool,
+    pub node_count: usize,
+    /// None if the shortest structural witness exceeds the display budget.
+    pub nodes: Option<Vec<usize>>,
+}
+
+impl PartialPathInventory {
+    /// One shortest structural witness per (terminal outcome, failure history).
+    /// No path feasibility, liveness or error-discharge claim. The product
+    /// state, not just the node, determines visited identity. Never return a
+    /// truncated prefix as if it reached the reported terminal.
+    pub fn witnesses(&self, max_nodes: usize) -> Result<Vec<PathWitness>, String> {
+        if !(1..=128).contains(&max_nodes) {
+            return Err("path witness display budget".into());
+        }
+        let mut predecessor = vec![None; self.nodes.len() * 2];
+        let mut seen = vec![false; predecessor.len()];
+        let mut queue = VecDeque::from([0usize]);
+        let mut emitted = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        seen[0] = true;
+        while let Some(s) = queue.pop_front() {
+            let failed = s % 2 != 0;
+            let id = s / 2;
+            let label = match &self.nodes[id] {
+                PathNode::Step { recoverable_event, targets } => {
+                    let history = usize::from(failed || *recoverable_event);
+                    for &target in targets {
+                        let next = target * 2 + history;
+                        if !seen[next] {
+                            seen[next] = true;
+                            predecessor[next] = Some(s);
+                            queue.push_back(next);
+                        }
+                    }
+                    continue;
+                }
+                PathNode::Return if failed => "RETURN_AFTER_FAILURE",
+                PathNode::Return => "HAPPY_RETURN",
+                PathNode::ErrorResponse if failed => "ERROR_RESPONSE",
+                PathNode::Propagate if failed && self.boundary == BoundaryKind::Closed =>
+                    "FORBIDDEN_ESCAPE",
+                PathNode::Propagate if failed => "PROPAGATED",
+                PathNode::Panic => "PANIC",
+                PathNode::Cancelled => "CANCELLED",
+                PathNode::Pending => "PENDING",
+                _ => "GAP",
+            };
+            if !emitted.insert((label, failed)) { continue; }
+            let mut current = s;
+            let mut count = 1;
+            let mut nodes = vec![id];
+            while let Some(prior) = predecessor[current] {
+                count += 1;
+                if count <= max_nodes { nodes.push(prior / 2); }
+                current = prior;
+            }
+            let nodes = if count <= max_nodes {
+                nodes.reverse();
+                Some(nodes)
+            } else { None };
+            out.push(PathWitness { outcome: label, terminal_node: id,
+                failure_seen: failed, node_count: count, nodes });
+        }
+        out.sort_by_key(|w| (w.outcome,w.failure_seen));
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod path_witness_tests {
+    use super::*;
+    #[test]
+    fn witnesses_keep_histories_and_do_not_fake_truncated_completion() {
+        let inv = PartialPathInventory {
+            graph_sha256: String::new(), wire_sha256: String::new(),
+            root: crate::error_site_sidecar::SiteKey {
+                snapshot:String::new(),module:0,declaration:0,node:0 },
+            boundary:BoundaryKind::Closed,
+            nodes:vec![PathNode::Step{recoverable_event:false,targets:vec![1,2]},
+                PathNode::Return, PathNode::Step{recoverable_event:true,targets:vec![1,3]},
+                PathNode::Propagate],
+            events:vec![None,None,Some(RecoverableEvent::Throw),None],
+        };
+        let w = inv.witnesses(128).unwrap();
+        assert_eq!(w.len(),3);
+        assert_eq!(w.iter().find(|w|w.outcome=="HAPPY_RETURN").unwrap().nodes,Some(vec![0,1]));
+        assert_eq!(w.iter().find(|w|w.outcome=="RETURN_AFTER_FAILURE").unwrap().nodes,Some(vec![0,2,1]));
+        assert_eq!(w.iter().find(|w|w.outcome=="FORBIDDEN_ESCAPE").unwrap().nodes,Some(vec![0,2,3]));
+        let w = inv.witnesses(2).unwrap();
+        assert_eq!(w.iter().find(|w|w.outcome=="RETURN_AFTER_FAILURE").unwrap().nodes,None);
+        assert_eq!(w.iter().find(|w|w.outcome=="RETURN_AFTER_FAILURE").unwrap().node_count,3);
+        assert!(inv.witnesses(0).is_err() && inv.witnesses(129).is_err());
+    }
+}
