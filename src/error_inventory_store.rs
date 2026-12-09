@@ -340,6 +340,11 @@ pub fn publish_path(store: &mut Store, unit: &str, profile: Profile, generation:
     if count >= 256 || bytes < 0 || bytes > 16*1024*1024 - wire.len() as i64 {
         return Err("unit path inventory budget".into());
     }
+    // A changed path invalidates the annotation child atomically. The earlier
+    // byte-identical no-op return intentionally preserves it.
+    tx.execute("DELETE FROM error_obligation_inventory_v1
+        WHERE unit_id=?1 AND module_id=?2 AND declaration_id=?3 AND boundary=?4",
+        params![binding.unit_id,root.module as i64,root.declaration as i64,boundary_label(boundary)]).map_err(err)?;
     tx.execute("INSERT INTO error_path_inventory_v1
         (unit_id,module_id,declaration_id,boundary,graph_sha256,wire_sha256,wire)
         VALUES(?1,?2,?3,?4,?5,?6,?7)
@@ -420,4 +425,92 @@ mod path_store_tests {
         let count:i64=s.conn.query_row("SELECT count(*) FROM error_path_inventory_v1",[],|r|r.get(0)).unwrap();
         assert_eq!(count,0);
     }
+}
+
+
+// Obligation children inherit the exact source, fact generation, refresh
+// identity, declaration and boundary validated by the parent chain.
+use crate::error_obligation_sidecar::Inventory as ObligationInventory;
+
+fn obligation_parent(db:&Connection,unit:&str,profile:Profile,generation:i64,
+    expected_graph:&str,root:&SiteKey,boundary:BoundaryKind,expected_path:&str)
+    ->Result<(FactBinding,PartialPathInventory)>{
+    let (binding,graph)=path_parent(db,unit,profile,generation,expected_graph)?;
+    graph.may_origins(root,expected_graph)?;
+    let (parent,digest,wire)=saved_path(db,binding.unit_id,root,boundary)?
+        .ok_or("missing obligation path parent")?;
+    if parent!=expected_graph||digest!=expected_path{return Err("stale obligation path parent".into());}
+    let path=PartialPathInventory::decode(&wire,&graph,root,boundary)?;
+    if path.wire_sha256()!=digest{return Err("stored path digest mismatch".into());}
+    Ok((binding,path))
+}
+fn saved_obligation(db:&Connection,id:i64,root:&SiteKey,boundary:BoundaryKind)
+    ->Result<Option<(String,String,Vec<u8>)>>{
+    db.query_row("SELECT path_sha256,wire_sha256,
+        CASE WHEN length(wire)<=65536 THEN wire ELSE NULL END
+        FROM error_obligation_inventory_v1
+        WHERE unit_id=?1 AND module_id=?2 AND declaration_id=?3 AND boundary=?4",
+        params![id,root.module as i64,root.declaration as i64,boundary_label(boundary)],
+        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(err)
+}
+
+/// Operator-local publication only. No proof authority. Exact parent and
+/// prior child CAS; the derived attachment never advances fact generation.
+pub fn publish_obligations(store:&mut Store,unit:&str,profile:Profile,generation:i64,
+    expected_graph:&str,root:&SiteKey,boundary:BoundaryKind,expected_path:&str,
+    expected_prior:Option<&str>,wire:&[u8])->Result<PathPublication>{
+    let tx=store.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+    let (binding,path)=obligation_parent(&tx,unit,profile,generation,expected_graph,root,boundary,expected_path)?;
+    let inv=ObligationInventory::decode(wire,&path)?;
+    let digest=inv.wire_sha256().to_owned();
+    let prior=saved_obligation(&tx,binding.unit_id,root,boundary)?;
+    if prior.as_ref().map(|p|p.1.as_str())!=expected_prior{
+        return Err("obligation inventory changed; retry".into());
+    }
+    if let Some((parent,old_digest,old_wire))=prior.as_ref(){
+        if parent!=expected_path||crate::update::hex_sha256(old_wire)!=*old_digest{
+            return Err("stored obligation identity mismatch".into());
+        }
+        // Validate old bytes too, including topology and action admission.
+        ObligationInventory::decode(old_wire,&path)?;
+        if old_digest==&digest{
+            if old_wire.as_slice()!=wire{return Err("divergent obligation bytes".into());}
+            tx.commit().map_err(err)?;
+            return Ok(PathPublication{generation,wire_sha256:digest,changed:false});
+        }
+    }
+    let (count,bytes):(i64,i64)=tx.query_row(
+        "SELECT count(*),coalesce(sum(length(wire)),0) FROM error_obligation_inventory_v1
+         WHERE unit_id=?1 AND NOT(module_id=?2 AND declaration_id=?3 AND boundary=?4)",
+        params![binding.unit_id,root.module as i64,root.declaration as i64,boundary_label(boundary)],
+        |r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+    if count>=256||bytes<0||bytes>4*1024*1024-wire.len() as i64{
+        return Err("unit obligation inventory budget".into());
+    }
+    tx.execute("INSERT INTO error_obligation_inventory_v1
+        (unit_id,module_id,declaration_id,boundary,path_sha256,wire_sha256,wire)
+        VALUES(?1,?2,?3,?4,?5,?6,?7)
+        ON CONFLICT(unit_id,module_id,declaration_id,boundary) DO UPDATE SET
+        path_sha256=excluded.path_sha256,wire_sha256=excluded.wire_sha256,wire=excluded.wire",
+        params![binding.unit_id,root.module as i64,root.declaration as i64,boundary_label(boundary),
+            expected_path,digest,wire]).map_err(err)?;
+    tx.commit().map_err(err)?;
+    Ok(PathPublication{generation,wire_sha256:digest,changed:true})
+}
+
+/// Discover or read an exact pinned child within one read transaction.
+/// None is absence, never evidence that no obligations exist.
+pub fn read_obligations(store:&Store,unit:&str,profile:Profile,generation:i64,
+    expected_graph:&str,root:&SiteKey,boundary:BoundaryKind,expected_path:&str,
+    expected_wire:Option<&str>)->Result<Option<ObligationInventory>>{
+    store.read_snapshot(|s|{
+        let (binding,path)=obligation_parent(&s.conn,unit,profile,generation,expected_graph,root,boundary,expected_path)?;
+        let Some((parent,digest,wire))=saved_obligation(&s.conn,binding.unit_id,root,boundary)? else{return Ok(None)};
+        if parent!=expected_path||expected_wire.is_some_and(|w|w!=digest.as_str()){
+            return Err("stale obligation digest".into());
+        }
+        let inv=ObligationInventory::decode(&wire,&path)?;
+        if inv.wire_sha256()!=digest{return Err("stored obligation digest mismatch".into());}
+        Ok(Some(inv))
+    })
 }
