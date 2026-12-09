@@ -18,6 +18,8 @@ pub struct Obligation {
 pub enum Action {
     Pass,
     Issue(usize),
+    /// Convert a pending ordinary throw to Err without changing its identity or owner.
+    Trap(usize),
     Claim { slot: usize, channel: RecoverableEvent, nominal: String },
     Discharge(usize),
 }
@@ -37,6 +39,11 @@ fn state(bits: usize, slot: usize) -> State {
 fn set(bits: usize, slot: usize, next: State) -> usize {
     (bits & !(3<<(slot*2))) | ((next as usize)<<(slot*2))
 }
+// Conversion provenance is separate from the original nominal identity and state.
+fn converted(bits:usize,slots:usize,slot:usize)->bool { bits & (1usize << (2*slots+slot)) != 0 }
+fn effective_channel(bits:usize,inventory:&[Obligation],slot:usize)->RecoverableEvent {
+    if converted(bits,inventory.len(),slot){RecoverableEvent::Err}else{inventory[slot].channel}
+}
 fn live(s: State) -> bool { matches!(s, State::Pending|State::Claimed) }
 fn digest(s: &str)->bool {
     s.len()==64 && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
@@ -45,6 +52,7 @@ fn digest(s: &str)->bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Finding {
     Reissued, ClaimNotPending, ClaimIdentityMismatch, DischargeNotClaimed,
+    TrapNotPending, TrapWrongChannel,
     OutstandingAtReturn, OutstandingAtResponse, TransferNotLive,
     ClosedTransfer, OtherOutstandingAtTransfer, PanicCleanupUnknown,
     CancelCleanupUnknown, Gap,
@@ -61,6 +69,8 @@ pub struct FindingWitness {
     pub node: usize,
     pub pending_slots: Vec<usize>,
     pub claimed_slots: Vec<usize>,
+    /// Slots whose original throw has been converted to Err, including discharged slots.
+    pub converted_slots: Vec<usize>,
     pub node_count: usize,
     pub nodes: Option<Vec<usize>>,
 }
@@ -80,10 +90,17 @@ fn advance(bits:usize, action:&Action, inventory:&[Obligation])->Result<usize,Fi
         Action::Issue(slot)=>if state(bits,*slot)==State::Fresh{
             Ok(set(bits,*slot,State::Pending))
         }else{Err(Finding::Reissued)},
+        Action::Trap(slot)=>{
+            if state(bits,*slot)!=State::Pending{return Err(Finding::TrapNotPending);}
+            if effective_channel(bits,inventory,*slot)!=RecoverableEvent::Throw{
+                return Err(Finding::TrapWrongChannel);
+            }
+            Ok(bits | (1usize << (2*inventory.len()+*slot)))
+        },
         Action::Claim{slot,channel,nominal}=>{
             if state(bits,*slot)!=State::Pending{return Err(Finding::ClaimNotPending);}
             let expected=&inventory[*slot];
-            if expected.channel!=*channel||expected.nominal!=*nominal{return Err(Finding::ClaimIdentityMismatch);}
+            if effective_channel(bits,inventory,*slot)!=*channel||expected.nominal!=*nominal{return Err(Finding::ClaimIdentityMismatch);}
             Ok(set(bits,*slot,State::Claimed))
         }
         Action::Discharge(slot)=>if state(bits,*slot)==State::Claimed{
@@ -111,6 +128,7 @@ fn record(
     witnesses.insert((finding,slot),FindingWitness{finding,slot,node:s/width,
         pending_slots:(0..slots).filter(|&i|state(bits,i)==State::Pending).collect(),
         claimed_slots:(0..slots).filter(|&i|state(bits,i)==State::Claimed).collect(),
+        converted_slots:(0..slots).filter(|&i|converted(bits,slots,i)).collect(),
         node_count,nodes});
 }
 
@@ -130,6 +148,7 @@ pub fn analyze_with_witness_budget(inventory:&[Obligation], nodes:&[Node], bound
     }
     if inventory.iter().any(|o|!digest(&o.nominal)){return Err("invalid nominal identity".into());}
     let mut edge_count=0usize;
+    let mut has_trap=false;
     for node in nodes{
         match node{
             Node::Step{action,targets}=>{
@@ -142,6 +161,7 @@ pub fn analyze_with_witness_budget(inventory:&[Obligation], nodes:&[Node], bound
                 match action{
                     Action::Pass=>{},
                     Action::Issue(s)|Action::Discharge(s) if *s<inventory.len()=>{},
+                    Action::Trap(s) if *s<inventory.len()=>{has_trap=true;},
                     Action::Claim{slot,nominal,..} if *slot<inventory.len()&&digest(nominal)=>{},
                     _=>return Err("invalid obligation action".into()),
                 }
@@ -150,7 +170,13 @@ pub fn analyze_with_witness_budget(inventory:&[Obligation], nodes:&[Node], bound
             _=>{},
         }
     }
-    let width=1usize<<(inventory.len()*2);
+    // Preserve the old product budget when no conversion is present. A trap
+    // introduces one sticky provenance bit per slot. Bound allocation/work
+    // before exploration, even when the large subgraph is unreachable.
+    let width=1usize<<(inventory.len()*if has_trap{3}else{2});
+    if nodes.len()*width>262144 || edge_count*width>1048576 {
+        return Err("obligation product budget".into());
+    }
     let mut seen=vec![false;nodes.len()*width];
     let mut indegree=vec![0usize;seen.len()];
     let mut predecessor=vec![None;seen.len()];
@@ -165,7 +191,7 @@ pub fn analyze_with_witness_budget(inventory:&[Obligation], nodes:&[Node], bound
         match &nodes[id]{
             Node::Step{action,targets}=>match advance(bits,action,inventory){
                 Err(f)=>{
-                    let slot=match action{Action::Issue(i)|Action::Discharge(i)=>Some(*i),
+                    let slot=match action{Action::Issue(i)|Action::Discharge(i)|Action::Trap(i)=>Some(*i),
                         Action::Claim{slot,..}=>Some(*slot),Action::Pass=>None};
                     emit(f,slot);
                 },
@@ -362,6 +388,7 @@ mod tests{
                                     Node::Step { action, targets } => {
                                         let transition = match action {
                                             Action::Pass => Ok(label),
+                                            Action::Trap(_) => unreachable!("legacy oracle has no trap action"),
                                             Action::Issue(_) if label == 0 => Ok(1),
                                             Action::Issue(_) => Err(Finding::Reissued),
                                             Action::Claim { .. } if label != 1 => Err(Finding::ClaimNotPending),
@@ -455,6 +482,57 @@ mod tests{
             }
         }
         assert_eq!(configurations, 38 * 38 * 6 * 2);
+    }
+
+    #[test]
+    fn trap_preserves_pending_identity_and_requires_err_claim() {
+        let a=obligation(RecoverableEvent::Throw,'a');
+        let g=[step(Action::Issue(0),&[1]),step(Action::Trap(0),&[2,3,4,5]),
+            Node::Exit(Exit::Return),step(claim(0,&a),&[6]),
+            step(Action::Claim{slot:0,channel:RecoverableEvent::Err,nominal:a.nominal.clone()},&[7]),
+            step(Action::Trap(0),&[6]),Node::Exit(Exit::Gap),
+            step(Action::Discharge(0),&[8]),Node::Exit(Exit::Return)];
+        let r=analyze(&[a],&g,BoundaryKind::Closed).unwrap();
+        assert_eq!(r.findings,BTreeSet::from([Finding::OutstandingAtReturn,
+            Finding::ClaimIdentityMismatch,Finding::TrapWrongChannel,Finding::ReturnWithoutLive]));
+        for w in &r.witnesses{
+            assert_eq!(w.converted_slots,vec![0]);
+            if w.finding!=Finding::ReturnWithoutLive{assert_eq!(w.pending_slots,vec![0]);}
+        }
+    }
+
+    #[test]
+    fn trap_cannot_convert_raise_err_fresh_or_claimed() {
+        for channel in [RecoverableEvent::Raise,RecoverableEvent::Err]{
+            let a=obligation(channel,'a');
+            let g=[step(Action::Issue(0),&[1]),step(Action::Trap(0),&[2]),Node::Exit(Exit::Return)];
+            assert_eq!(analyze(&[a],&g,BoundaryKind::Closed).unwrap().findings,
+                BTreeSet::from([Finding::TrapWrongChannel]));
+        }
+        let a=obligation(RecoverableEvent::Throw,'a');
+        let g=[step(Action::Pass,&[1,2]),step(Action::Trap(0),&[4]),
+            step(Action::Issue(0),&[3]),step(claim(0,&a),&[1]),Node::Exit(Exit::Return)];
+        let r=analyze(&[a],&g,BoundaryKind::Closed).unwrap();
+        assert_eq!(r.findings,BTreeSet::from([Finding::TrapNotPending]));
+        assert!(r.witnesses[0].converted_slots.is_empty());
+    }
+
+    #[test]
+    fn trap_does_not_discharge_another_origin_or_permit_closed_transfer(){
+        let a=obligation(RecoverableEvent::Throw,'a');
+        let g=[step(Action::Issue(0),&[1]),step(Action::Issue(1),&[2]),
+            step(Action::Trap(0),&[3]),Node::Exit(Exit::Transfer(0))];
+        let r=analyze(&[a.clone(),a],&g,BoundaryKind::Closed).unwrap();
+        assert_eq!(r.findings,BTreeSet::from([Finding::ClosedTransfer,Finding::OtherOutstandingAtTransfer]));
+        for w in &r.witnesses{assert_eq!(w.pending_slots,vec![0,1]);assert_eq!(w.converted_slots,vec![0]);}
+    }
+
+    #[test]
+    fn trap_product_budget_rejects_before_exploration(){
+        let a=obligation(RecoverableEvent::Throw,'a');
+        let mut g=vec![Node::Exit(Exit::Return);65];
+        g[64]=step(Action::Trap(0),&[0]);
+        assert!(analyze(&vec![a;4],&g,BoundaryKind::Closed).is_err());
     }
 
 }
