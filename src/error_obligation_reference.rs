@@ -741,4 +741,55 @@ mod path_obligation_wire_tests {
         }
     }
 
+
+    #[test]
+    fn every_parent_edge_survives_annotation_and_digest_binds_topology() {
+        use crate::error_flow_reference::PathNode;
+        let g=CallInventory::decode(include_bytes!("../tests/fixtures/error-calls-sites-v1.tsv"),
+            include_bytes!("../tests/fixtures/error-calls-v1.tsv"),b"fixture\n","src/calls.atto",Profile::Compatibility).unwrap();
+        let root=g.lexical().sites()[0].key.clone();
+        let d="a".repeat(64);
+        let mut configurations=0;
+        // A fixed event origin and three acyclic nodes; every nonempty
+        // ascending successor subset is enumerated, including bypass edges.
+        for mask0 in 1..8usize {
+            for mask1 in 1..4usize {
+                let t0:Vec<usize>=(1..4).filter(|i|mask0 & (1 << (i-1))!=0).collect();
+                let t1:Vec<usize>=(2..4).filter(|i|mask1 & (1 << (i-2))!=0).collect();
+                let tabs=|ts:&[usize]| ts.iter().map(|v|format!("\t{v}")).collect::<Vec<_>>().join("");
+                let edges=t0.len()+t1.len()+1;
+                let parent_wire=format!("atto-path-outcomes-v1\t{}\t0\t0\tCLOSED\tPARTIAL\nN\t0\tTHROW{}\nN\t1\tSTEP{}\nN\t2\tSTEP\t3\nN\t3\tRETURN\nZ\t4\t{edges}\n",
+                    g.graph_sha256(),tabs(&t0),tabs(&t1));
+                let p=PartialPathInventory::decode(parent_wire.as_bytes(),&g,&root,BoundaryKind::Closed).unwrap();
+                let wire=format!("atto-path-obligations-v1\t{}\tPARTIAL\nO\t0\t0\tTHROW\t{d}\nN\t0\tISSUE\t0\nN\t1\tCLAIM\t0\tTHROW\t{d}\nN\t2\tDISCHARGE\t0\nN\t3\tRETURN\nZ\t1\t4\n",p.wire_sha256());
+                let a=PathObligations::decode(wire.as_bytes(),&p).unwrap();
+                assert_eq!(a.nodes.len(),p.path_nodes().len());
+                for (source,annotated) in p.path_nodes().iter().zip(&a.nodes) {
+                    match (source,annotated) {
+                        (PathNode::Step{targets:left,..},Node::Step{targets:right,..})=>assert_eq!(left,right),
+                        (PathNode::Return,Node::Exit(Exit::Return))=>{},
+                        _=>panic!("parent topology changed"),
+                    }
+                }
+                // A direct bypass reaches the terminal with live responsibility,
+                // even if another route claims and discharges that obligation.
+                let r=a.report(128).unwrap();
+                assert_eq!(r.findings.contains(&Finding::OutstandingAtReturn),
+                    t0.contains(&3)||(t0.contains(&1)&&t1.contains(&3)));
+                assert_eq!(r.findings.contains(&Finding::ReturnWithoutLive),
+                    t0.contains(&1)&&t1.contains(&2));
+                let changed=parent_wire.replace(&format!("N\t0\tTHROW{}",tabs(&t0)),
+                    &format!("N\t0\tTHROW{}",if mask0==1{"\t2"}else{"\t1"}));
+                // Correct the footer for the replacement graph before decoding.
+                let changed=changed.replace(&format!("Z\t4\t{edges}\n"),&format!("Z\t4\t{}\n",t1.len()+2));
+                let other=PartialPathInventory::decode(changed.as_bytes(),&g,&root,BoundaryKind::Closed).unwrap();
+                assert_ne!(p.wire_sha256(),other.wire_sha256());
+                assert!(PathObligations::decode(wire.as_bytes(),&other).is_err());
+                assert!(!r.complete&&!r.proof_available);
+                configurations+=1;
+            }
+        }
+        assert_eq!(configurations,21);
+    }
+
 }
