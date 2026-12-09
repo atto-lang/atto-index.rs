@@ -773,8 +773,8 @@ mod path_obligation_wire_tests {
                 let p=PartialPathInventory::decode(parent_wire.as_bytes(),&g,&root,BoundaryKind::Closed).unwrap();
                 let wire=format!("atto-path-obligations-v1\t{}\tPARTIAL\nO\t0\t0\tTHROW\t{d}\nN\t0\tISSUE\t0\nN\t1\tCLAIM\t0\tTHROW\t{d}\nN\t2\tDISCHARGE\t0\nN\t3\tRETURN\nZ\t1\t4\n",p.wire_sha256());
                 let a=PathObligations::decode(wire.as_bytes(),&p).unwrap();
-                assert_eq!(a.nodes.len(),p.path_nodes().len());
-                for (source,annotated) in p.path_nodes().iter().zip(&a.nodes) {
+                assert_eq!(a.nodes.len(),p.nodes().len());
+                for (source,annotated) in p.nodes().iter().zip(&a.nodes) {
                     match (source,annotated) {
                         (PathNode::Step{targets:left,..},Node::Step{targets:right,..})=>assert_eq!(left,right),
                         (PathNode::Return,Node::Exit(Exit::Return))=>{},
