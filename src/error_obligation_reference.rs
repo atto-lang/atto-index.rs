@@ -322,4 +322,139 @@ mod tests{
             }
         }}
     }
+
+    // Independent, unpacked one-slot product-graph oracle. Compute shortest
+    // distances by repeated relaxation and nonempty cycles by transitive
+    // closure, rather than reusing the implementation's BFS/Kahn routines.
+    #[test]
+    fn exhaustive_small_graph_obligation_witnesses_match_relaxation_oracle() {
+        let o = obligation(RecoverableEvent::Throw, 'a');
+        let mut choices = Vec::new();
+        for action in [
+            Action::Pass,
+            Action::Issue(0),
+            claim(0, &o),
+            Action::Claim { slot: 0, channel: RecoverableEvent::Raise, nominal: o.nominal.clone() },
+            Action::Discharge(0),
+        ] {
+            for mask in 1..8usize {
+                let targets: Vec<usize> = (0..3).filter(|i| mask & (1 << i) != 0).collect();
+                choices.push(step(action.clone(), &targets));
+            }
+        }
+        choices.extend([Node::Exit(Exit::Return), Node::Exit(Exit::Transfer(0)), Node::Exit(Exit::Cancel)]);
+        let mut configurations = 0;
+        for first in &choices {
+            for second in &choices {
+                for terminal in [Exit::Return, Exit::ErrorResponse, Exit::Transfer(0), Exit::Panic, Exit::Cancel, Exit::Gap] {
+                    let graph = [first.clone(), second.clone(), Node::Exit(terminal)];
+                    for boundary in [BoundaryKind::Closed, BoundaryKind::Callable] {
+                        configurations += 1;
+                        // State labels: 0 fresh, 1 pending, 2 claimed, 3 discharged.
+                        // These tables do not invoke advance(), state(), set(), or live().
+                        let mut edges = [[false; 12]; 12];
+                        let mut events = vec![Vec::<(Finding, Option<usize>)>::new(); 12];
+                        for (node, item) in graph.iter().enumerate() {
+                            for label in 0..4 {
+                                let id = node * 4 + label;
+                                let outstanding = label == 1 || label == 2;
+                                match item {
+                                    Node::Step { action, targets } => {
+                                        let transition = match action {
+                                            Action::Pass => Ok(label),
+                                            Action::Issue(_) if label == 0 => Ok(1),
+                                            Action::Issue(_) => Err(Finding::Reissued),
+                                            Action::Claim { .. } if label != 1 => Err(Finding::ClaimNotPending),
+                                            Action::Claim { channel, nominal, .. }
+                                                if *channel != RecoverableEvent::Throw || nominal != &o.nominal =>
+                                                Err(Finding::ClaimIdentityMismatch),
+                                            Action::Claim { .. } => Ok(2),
+                                            Action::Discharge(_) if label == 2 => Ok(3),
+                                            Action::Discharge(_) => Err(Finding::DischargeNotClaimed),
+                                        };
+                                        match transition {
+                                            Ok(next) => for &target in targets {
+                                                edges[id][target * 4 + next] = true;
+                                            },
+                                            Err(f) => events[id].push((f, Some(0))),
+                                        }
+                                    }
+                                    Node::Exit(exit) => match exit {
+                                        Exit::Return => events[id].push(if outstanding {
+                                            (Finding::OutstandingAtReturn, Some(0))
+                                        } else { (Finding::ReturnWithoutLive, None) }),
+                                        Exit::ErrorResponse => events[id].push(if outstanding {
+                                            (Finding::OutstandingAtResponse, Some(0))
+                                        } else { (Finding::ResponseWithoutLive, None) }),
+                                        Exit::Transfer(_) => {
+                                            if !outstanding { events[id].push((Finding::TransferNotLive, Some(0))); }
+                                            if boundary == BoundaryKind::Closed {
+                                                events[id].push((Finding::ClosedTransfer, Some(0)));
+                                            } else if outstanding {
+                                                events[id].push((Finding::CallableTransferCandidate, Some(0)));
+                                            }
+                                        }
+                                        Exit::Panic => events[id].push((Finding::PanicCleanupUnknown, None)),
+                                        Exit::Cancel => events[id].push((Finding::CancelCleanupUnknown, None)),
+                                        Exit::Gap => events[id].push((Finding::Gap, None)),
+                                    },
+                                }
+                            }
+                        }
+                        let mut distance = [usize::MAX; 12];
+                        distance[0] = 1;
+                        for _ in 0..12 {
+                            for a in 0..12 {
+                                if distance[a] == usize::MAX { continue; }
+                                for b in 0..12 {
+                                    if edges[a][b] { distance[b] = distance[b].min(distance[a] + 1); }
+                                }
+                            }
+                        }
+                        let mut closure = edges;
+                        for k in 0..12 {
+                            for i in 0..12 {
+                                for j in 0..12 {
+                                    if closure[i][k] && closure[k][j] { closure[i][j] = true; }
+                                }
+                            }
+                        }
+                        let mut expected = BTreeMap::<(Finding, Option<usize>), usize>::new();
+                        for id in 0..12 {
+                            if distance[id] == usize::MAX { continue; }
+                            for &key in &events[id] {
+                                expected.entry(key).and_modify(|n| *n = (*n).min(distance[id])).or_insert(distance[id]);
+                            }
+                        }
+                        let report = analyze_with_witness_budget(std::slice::from_ref(&o), &graph, boundary, 128).unwrap();
+                        assert_eq!(report.reachable_states, distance.iter().filter(|&&d| d != usize::MAX).count());
+                        assert_eq!(report.possible_cycle, (0..12).any(|i| distance[i] != usize::MAX && closure[i][i]));
+                        assert_eq!(report.findings, expected.keys().map(|(f, _)| *f).collect());
+                        assert_eq!(report.witnesses.len(), expected.len());
+                        for w in &report.witnesses {
+                            assert_eq!(Some(&w.node_count), expected.get(&(w.finding, w.slot)));
+                            let nodes = w.nodes.as_ref().unwrap();
+                            assert_eq!(nodes.len(), w.node_count);
+                            assert_eq!(nodes.first(), Some(&0));
+                            assert_eq!(nodes.last(), Some(&w.node));
+                            // Replay the reported node sequence through the oracle.
+                            let mut id = 0;
+                            for &node in &nodes[1..] {
+                                let candidates: Vec<_> = (0..4).map(|s| node * 4 + s)
+                                    .filter(|&next| edges[id][next]).collect();
+                                assert_eq!(candidates.len(), 1);
+                                id = candidates[0];
+                            }
+                            assert!(events[id].contains(&(w.finding, w.slot)));
+                            assert_eq!(w.pending_slots, if id % 4 == 1 { vec![0] } else { vec![] });
+                            assert_eq!(w.claimed_slots, if id % 4 == 2 { vec![0] } else { vec![] });
+                        }
+                        assert!(!report.complete && !report.proof_available);
+                    }
+                }
+            }
+        }
+        assert_eq!(configurations, 38 * 38 * 6 * 2);
+    }
+
 }
