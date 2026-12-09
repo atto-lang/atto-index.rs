@@ -22,3 +22,27 @@ CREATE TABLE IF NOT EXISTS error_path_inventory_v1 (
   wire BLOB NOT NULL CHECK(typeof(wire)='blob' AND length(wire)<=524288),
   PRIMARY KEY(unit_id,module_id,declaration_id,boundary)
 );
+
+-- Exactly one partial obligation attachment per declaration/boundary path.
+CREATE TABLE IF NOT EXISTS error_path_obligation_v1 (
+  unit_id INTEGER NOT NULL,
+  module_id INTEGER NOT NULL,
+  declaration_id INTEGER NOT NULL,
+  boundary TEXT NOT NULL,
+  path_sha256 TEXT NOT NULL CHECK(length(path_sha256)=64),
+  obligation_sha256 TEXT NOT NULL CHECK(length(obligation_sha256)=64),
+  wire BLOB NOT NULL CHECK(typeof(wire)='blob' AND length(wire)<=65536),
+  PRIMARY KEY(unit_id,module_id,declaration_id,boundary),
+  FOREIGN KEY(unit_id,module_id,declaration_id,boundary)
+    REFERENCES error_path_inventory_v1(unit_id,module_id,declaration_id,boundary) ON DELETE CASCADE
+);
+-- A same-key parent rewrite must never revive a prior attachment (A -> B -> A).
+CREATE TRIGGER IF NOT EXISTS error_path_obligation_invalidate_v1
+AFTER UPDATE OF wire_sha256,graph_sha256,wire ON error_path_inventory_v1
+WHEN OLD.wire_sha256 IS NOT NEW.wire_sha256
+  OR OLD.graph_sha256 IS NOT NEW.graph_sha256 OR OLD.wire IS NOT NEW.wire
+BEGIN
+  DELETE FROM error_path_obligation_v1
+  WHERE unit_id=OLD.unit_id AND module_id=OLD.module_id
+    AND declaration_id=OLD.declaration_id AND boundary=OLD.boundary;
+END;
