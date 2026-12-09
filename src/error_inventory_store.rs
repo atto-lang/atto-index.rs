@@ -549,6 +549,24 @@ mod obligation_store_tests{
         assert!(publish_obligations(&mut s,unit,profile,generation,graph,&root,b,path,Some(digest),b"bad").is_err());
         let inv=current_obligations(&s,unit,profile,generation,graph,&root,b,path,Some(digest)).unwrap().unwrap();
         assert!(inv.report(64).unwrap().findings.contains(&crate::error_obligation_reference::Finding::OutstandingAtReturn));
+        // A byte-identical parent publication must not invalidate its child.
+        let unchanged=publish_path(&mut s,unit,profile,generation,graph,&root,b,Some(path),a.as_bytes()).unwrap();
+        assert!(!unchanged.changed);
+        assert_eq!(current_obligations(&s,unit,profile,generation,graph,&root,b,path,Some(digest)).unwrap().unwrap().wire_sha256(),digest.as_str());
+        // Competing writers with one stale CAS token must not overwrite a
+        // replacement; failed publications must leave its exact bytes visible.
+        let replacement=wire.replace(&nominal,&"b".repeat(64));
+        let newer=publish_obligations(&mut s,unit,profile,generation,graph,&root,b,path,Some(digest),replacement.as_bytes()).unwrap();
+        assert!(newer.changed);
+        assert_ne!(&newer.obligation_sha256,digest);
+        assert!(current_obligations(&s,unit,profile,generation,graph,&root,b,path,Some(digest)).is_err());
+        assert!(publish_obligations(&mut s,unit,profile,generation,graph,&root,b,path,Some(digest),wire.as_bytes()).is_err());
+        assert_eq!(current_obligations(&s,unit,profile,generation,graph,&root,b,path,Some(&newer.obligation_sha256)).unwrap().unwrap().wire_sha256(),newer.obligation_sha256.as_str());
+        // Restore the original content by an explicitly authorized CAS;
+        // this is content identity, not a monotonic publication epoch.
+        let restored=publish_obligations(&mut s,unit,profile,generation,graph,&root,b,path,Some(&newer.obligation_sha256),wire.as_bytes()).unwrap();
+        assert!(restored.changed);
+        assert_eq!(&restored.obligation_sha256,digest);
         let other=a.replace("RETURN","GAP");
         let q=publish_path(&mut s,unit,profile,generation,graph,&root,b,Some(path),other.as_bytes()).unwrap();
         assert!(current_obligations(&s,unit,profile,generation,graph,&root,b,path,Some(digest)).is_err());
