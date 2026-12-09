@@ -128,10 +128,23 @@ pub mod occurrence {
         pub fn sequence(&self) -> u64 { self.sequence }
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Refusal { InvalidPath, InvalidPrimary, PrimaryNotLive, InvalidOrigin, Capacity, SequenceExhausted }
+
+    /// Unadmitted origin returned to the producer, not silently consumed.
+    /// This is not an accepted claim or a runtime fallback receipt.
+    #[must_use]
+    #[derive(Debug)]
+    pub struct Unadmitted {
+        pub reason: Refusal,
+        pub origin: Obligation,
+    }
+
     struct Entry {
         sequence: u64,
         origin: Obligation,
         bits: usize,
+        primary: Option<Token>,
     }
 
     /// Reuse the existing one-slot transition rules, not an alternate checker.
@@ -159,16 +172,58 @@ pub mod occurrence {
             self.slots.iter().flatten().filter(|e| live(state(e.bits, 0))).count()
         }
         pub fn issue(&mut self, path: &str, origin: Obligation) -> Option<Token> {
-            if self.path != path || self.issued == self.limit || !digest(&origin.nominal) {
-                return None;
+            self.try_issue(path, origin).ok()
+        }
+        /// Preferred admission interface: rejected origin stays with caller.
+        pub fn try_issue(&mut self, path: &str, origin: Obligation) -> Result<Token, Unadmitted> {
+            self.issue_inner(path, origin, None)
+        }
+        /// A secondary failure adds a distinct live claim linked to a live primary.
+        /// A refusal preserves the original primary and returns the secondary origin.
+        pub fn issue_cleanup(&mut self, path: &str, primary: &Token, origin: Obligation) -> Result<Token, Unadmitted> {
+            if self.path != path {
+                return Err(Unadmitted { reason: Refusal::InvalidPath, origin });
             }
-            let slot = self.slots[..self.capacity].iter().position(Option::is_none)?;
-            let sequence = self.issued.checked_add(1)?;
-            let bits = advance(0, &Action::Issue(0), std::slice::from_ref(&origin)).ok()?;
+            let Some(slot) = self.resolve(path, primary) else {
+                return Err(Unadmitted { reason: Refusal::InvalidPrimary, origin });
+            };
+            let Some(entry) = self.slots[slot].as_ref() else {
+                return Err(Unadmitted { reason: Refusal::InvalidPrimary, origin });
+            };
+            if !live(state(entry.bits, 0)) {
+                return Err(Unadmitted { reason: Refusal::PrimaryNotLive, origin });
+            }
+            self.issue_inner(path, origin, Some(primary.clone()))
+        }
+        fn issue_inner(&mut self, path: &str, origin: Obligation, primary: Option<Token>) -> Result<Token, Unadmitted> {
+            if self.path != path {
+                return Err(Unadmitted { reason: Refusal::InvalidPath, origin });
+            }
+            if !digest(&origin.nominal) {
+                return Err(Unadmitted { reason: Refusal::InvalidOrigin, origin });
+            }
+            if self.issued == self.limit {
+                return Err(Unadmitted { reason: Refusal::SequenceExhausted, origin });
+            }
+            let Some(slot) = self.slots[..self.capacity].iter().position(Option::is_none) else {
+                return Err(Unadmitted { reason: Refusal::Capacity, origin });
+            };
+            let Some(sequence) = self.issued.checked_add(1) else {
+                return Err(Unadmitted { reason: Refusal::SequenceExhausted, origin });
+            };
+            let Ok(bits) = advance(0, &Action::Issue(0), std::slice::from_ref(&origin)) else {
+                return Err(Unadmitted { reason: Refusal::InvalidOrigin, origin });
+            };
             let token = Token { owner: Rc::clone(&self.owner), slot, sequence };
-            self.slots[slot] = Some(Entry { sequence, origin, bits });
+            self.slots[slot] = Some(Entry { sequence, origin, bits, primary });
             self.issued = sequence;
-            Some(token)
+            Ok(token)
+        }
+        pub fn primary(&self, path: &str, token: &Token) -> Option<Token> {
+            self.slots[self.resolve(path, token)?].as_ref()?.primary.clone()
+        }
+        pub fn origin(&self, path: &str, token: &Token) -> Option<&Obligation> {
+            Some(&self.slots[self.resolve(path, token)?].as_ref()?.origin)
         }
         fn resolve(&self, path: &str, token: &Token) -> Option<usize> {
             if self.path != path || !Rc::ptr_eq(&self.owner, &token.owner) || token.slot >= self.capacity {
@@ -202,6 +257,11 @@ pub mod occurrence {
         pub fn retire(&mut self, path: &str, token: &Token) -> bool {
             let Some(slot) = self.resolve(path, token) else { return false; };
             if self.slots[slot].as_ref().map(|e| state(e.bits, 0)) != Some(State::Discharged) {
+                return false;
+            }
+            if self.slots.iter().flatten().any(|entry|
+                entry.primary.as_ref().is_some_and(|p| Rc::ptr_eq(&p.owner, &token.owner)
+                    && p.slot == token.slot && p.sequence == token.sequence)) {
                 return false;
             }
             self.slots[slot] = None;
@@ -276,6 +336,86 @@ pub mod occurrence {
             assert_eq!(ledger.outstanding(), 0);
             assert!(ledger.issue(&path, origin()).is_none());
         }
+        #[test]
+        fn cleanup_preserves_primary_and_returns_unadmitted_origin() {
+            let path = "b".repeat(64);
+            let stale = "c".repeat(64);
+            let mut cases = 0;
+            for primary_channel in [RecoverableEvent::Throw, RecoverableEvent::Raise, RecoverableEvent::Err] {
+                for secondary_channel in [RecoverableEvent::Throw, RecoverableEvent::Raise, RecoverableEvent::Err] {
+                    for convert in [false, true] {
+                        if convert && primary_channel != RecoverableEvent::Throw { continue; }
+                        for claimed in [false, true] {
+                            for _ in 0..100 {
+                                let original = Obligation { channel: primary_channel, nominal: "a".repeat(64) };
+                                let secondary = Obligation { channel: secondary_channel, nominal: "d".repeat(64) };
+                                let mut l = Ledger::new(path.clone(), 3, 4).unwrap();
+                                let primary = l.try_issue(&path, original.clone()).unwrap();
+                                let mut foreign = Ledger::new(path.clone(), 3, 1).unwrap();
+                                let other = foreign.try_issue(&path, original.clone()).unwrap();
+                                let e = l.issue_cleanup(&path, &other, secondary.clone()).unwrap_err();
+                                assert_eq!(e.reason, Refusal::InvalidPrimary);
+                                assert_eq!(e.origin, secondary);
+                                let e = l.issue_cleanup(&stale, &primary, secondary.clone()).unwrap_err();
+                                assert_eq!(e.reason, Refusal::InvalidPath);
+                                assert_eq!(e.origin, secondary);
+                                if convert { assert!(l.trap(&path, &primary)); }
+                                let effective = if convert { RecoverableEvent::Err } else { primary_channel };
+                                if claimed { assert!(l.claim(&path, &primary, effective, original.nominal.clone())); }
+                                let child = l.issue_cleanup(&path, &primary, secondary.clone()).unwrap();
+                                assert_eq!(l.primary(&path, &child).unwrap().sequence(), primary.sequence());
+                                assert_eq!(l.origin(&path, &primary), Some(&original));
+                                assert_eq!(l.origin(&path, &child), Some(&secondary));
+                                assert_eq!(l.effective_channel(&path, &primary), Some(effective));
+                                let nested = l.issue_cleanup(&path, &child, secondary.clone()).unwrap();
+                                assert_eq!(l.primary(&path, &nested).unwrap().sequence(), child.sequence());
+                                let e = l.issue_cleanup(&path, &primary, secondary.clone()).unwrap_err();
+                                assert_eq!(e.reason, Refusal::Capacity);
+                                assert_eq!(e.origin, secondary);
+                                assert_eq!(l.issued(), 3);
+                                assert_eq!(l.outstanding(), 3);
+                                if !claimed { assert!(l.claim(&path, &primary, effective, original.nominal.clone())); }
+                                assert!(l.discharge(&path, &primary));
+                                assert_eq!(l.outstanding(), 2);
+                                assert!(!l.retire(&path, &primary));
+                                assert!(l.claim(&path, &child, secondary_channel, secondary.nominal.clone()));
+                                assert!(l.discharge(&path, &child));
+                                assert!(!l.retire(&path, &child));
+                                assert!(l.claim(&path, &nested, secondary_channel, secondary.nominal.clone()));
+                                assert!(l.discharge(&path, &nested));
+                                assert_eq!(l.outstanding(), 0);
+                                assert!(l.retire(&path, &nested));
+                                // Free capacity and unused sequence: isolate the liveness guard.
+                                for discharged in [&primary, &child] {
+                                    let e = l.issue_cleanup(&path, discharged, secondary.clone()).unwrap_err();
+                                    assert_eq!(e.reason, Refusal::PrimaryNotLive);
+                                    assert_eq!(e.origin, secondary);
+                                    assert_eq!(l.issued(), 3);
+                                }
+                                assert!(l.retire(&path, &child));
+                                assert!(l.retire(&path, &primary));
+                                let next = l.try_issue(&path, original.clone()).unwrap();
+                                assert_eq!(next.slot(), primary.slot());
+                                assert_eq!(next.sequence(), 4);
+                                let e = l.issue_cleanup(&path, &primary, secondary.clone()).unwrap_err();
+                                assert_eq!(e.reason, Refusal::InvalidPrimary);
+                                assert_eq!(e.origin, secondary);
+                                let e = l.issue_cleanup(&path, &next, secondary.clone()).unwrap_err();
+                                assert_eq!(e.reason, Refusal::SequenceExhausted);
+                                assert_eq!(e.origin, secondary);
+                                assert_eq!(l.issued(), 4);
+                                assert_eq!(l.outstanding(), 1);
+                                assert_eq!(l.origin(&path, &next), Some(&original));
+                                assert!(l.primary(&path, &next).is_none());
+                                cases += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(cases, 2400);
+        }
+
         #[test]
         fn malformed_origin_and_bounds_do_not_issue() {
             let p = "b".repeat(64);
