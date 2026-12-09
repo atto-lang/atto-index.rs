@@ -353,13 +353,15 @@ mod tests{
     // distances by repeated relaxation and nonempty cycles by transitive
     // closure, rather than reusing the implementation's BFS/Kahn routines.
     #[test]
-    fn exhaustive_small_graph_obligation_witnesses_match_relaxation_oracle() {
+    fn exhaustive_small_graph_trap_witnesses_match_relaxation_oracle() {
         let o = obligation(RecoverableEvent::Throw, 'a');
         let mut choices = Vec::new();
         for action in [
             Action::Pass,
             Action::Issue(0),
+            Action::Trap(0),
             claim(0, &o),
+            Action::Claim { slot: 0, channel: RecoverableEvent::Err, nominal: o.nominal.clone() },
             Action::Claim { slot: 0, channel: RecoverableEvent::Raise, nominal: o.nominal.clone() },
             Action::Discharge(0),
         ] {
@@ -376,32 +378,38 @@ mod tests{
                     let graph = [first.clone(), second.clone(), Node::Exit(terminal)];
                     for boundary in [BoundaryKind::Closed, BoundaryKind::Callable] {
                         configurations += 1;
-                        // State labels: 0 fresh, 1 pending, 2 claimed, 3 discharged.
+                        // Independent state labels: 0 fresh, 1 pending, 2 claimed, 3 discharged;
+                        // 4..7 carry conversion provenance. Converted fresh is unreachable.
                         // These tables do not invoke advance(), state(), set(), or live().
-                        let mut edges = [[false; 12]; 12];
-                        let mut events = vec![Vec::<(Finding, Option<usize>)>::new(); 12];
+                        let mut edges = [[false; 24]; 24];
+                        let mut events = vec![Vec::<(Finding, Option<usize>)>::new(); 24];
                         for (node, item) in graph.iter().enumerate() {
-                            for label in 0..4 {
-                                let id = node * 4 + label;
-                                let outstanding = label == 1 || label == 2;
+                            for label in 0..8 {
+                                let id = node * 8 + label;
+                                let phase = label % 4;
+                                let provenance = label >= 4;
+                                let channel_now = if provenance { RecoverableEvent::Err } else { RecoverableEvent::Throw };
+                                let outstanding = phase == 1 || phase == 2;
                                 match item {
                                     Node::Step { action, targets } => {
                                         let transition = match action {
                                             Action::Pass => Ok(label),
-                                            Action::Trap(_) => unreachable!("legacy oracle has no trap action"),
-                                            Action::Issue(_) if label == 0 => Ok(1),
+                                            Action::Trap(_) if phase != 1 => Err(Finding::TrapNotPending),
+                                            Action::Trap(_) if channel_now != RecoverableEvent::Throw => Err(Finding::TrapWrongChannel),
+                                            Action::Trap(_) => Ok(5),
+                                            Action::Issue(_) if phase == 0 => Ok(label + 1),
                                             Action::Issue(_) => Err(Finding::Reissued),
-                                            Action::Claim { .. } if label != 1 => Err(Finding::ClaimNotPending),
+                                            Action::Claim { .. } if phase != 1 => Err(Finding::ClaimNotPending),
                                             Action::Claim { channel, nominal, .. }
-                                                if *channel != RecoverableEvent::Throw || nominal != &o.nominal =>
+                                                if *channel != channel_now || nominal != &o.nominal =>
                                                 Err(Finding::ClaimIdentityMismatch),
-                                            Action::Claim { .. } => Ok(2),
-                                            Action::Discharge(_) if label == 2 => Ok(3),
+                                            Action::Claim { .. } => Ok(label + 1),
+                                            Action::Discharge(_) if phase == 2 => Ok(label + 1),
                                             Action::Discharge(_) => Err(Finding::DischargeNotClaimed),
                                         };
                                         match transition {
                                             Ok(next) => for &target in targets {
-                                                edges[id][target * 4 + next] = true;
+                                                edges[id][target * 8 + next] = true;
                                             },
                                             Err(f) => events[id].push((f, Some(0))),
                                         }
@@ -428,26 +436,27 @@ mod tests{
                                 }
                             }
                         }
-                        let mut distance = [usize::MAX; 12];
+                        let mut distance = [usize::MAX; 24];
                         distance[0] = 1;
-                        for _ in 0..12 {
-                            for a in 0..12 {
+                        for _ in 0..24 {
+                            for a in 0..24 {
                                 if distance[a] == usize::MAX { continue; }
-                                for b in 0..12 {
+                                for b in 0..24 {
                                     if edges[a][b] { distance[b] = distance[b].min(distance[a] + 1); }
                                 }
                             }
                         }
                         let mut closure = edges;
-                        for k in 0..12 {
-                            for i in 0..12 {
-                                for j in 0..12 {
-                                    if closure[i][k] && closure[k][j] { closure[i][j] = true; }
+                        for k in 0..24 {
+                            for i in 0..24 {
+                                if !closure[i][k] { continue; }
+                                for j in 0..24 {
+                                    if closure[k][j] { closure[i][j] = true; }
                                 }
                             }
                         }
                         let mut expected = BTreeMap::<(Finding, Option<usize>), usize>::new();
-                        for id in 0..12 {
+                        for id in 0..24 {
                             if distance[id] == usize::MAX { continue; }
                             for &key in &events[id] {
                                 expected.entry(key).and_modify(|n| *n = (*n).min(distance[id])).or_insert(distance[id]);
@@ -455,7 +464,7 @@ mod tests{
                         }
                         let report = analyze_with_witness_budget(std::slice::from_ref(&o), &graph, boundary, 128).unwrap();
                         assert_eq!(report.reachable_states, distance.iter().filter(|&&d| d != usize::MAX).count());
-                        assert_eq!(report.possible_cycle, (0..12).any(|i| distance[i] != usize::MAX && closure[i][i]));
+                        assert_eq!(report.possible_cycle, (0..24).any(|i| distance[i] != usize::MAX && closure[i][i]));
                         assert_eq!(report.findings, expected.keys().map(|(f, _)| *f).collect());
                         assert_eq!(report.witnesses.len(), expected.len());
                         for w in &report.witnesses {
@@ -467,7 +476,7 @@ mod tests{
                             // Replay the reported node sequence through the oracle.
                             let mut id = 0;
                             for &node in &nodes[1..] {
-                                let candidates: Vec<_> = (0..4).map(|s| node * 4 + s)
+                                let candidates: Vec<_> = (0..8).map(|s| node * 8 + s)
                                     .filter(|&next| edges[id][next]).collect();
                                 assert_eq!(candidates.len(), 1);
                                 id = candidates[0];
@@ -475,13 +484,14 @@ mod tests{
                             assert!(events[id].contains(&(w.finding, w.slot)));
                             assert_eq!(w.pending_slots, if id % 4 == 1 { vec![0] } else { vec![] });
                             assert_eq!(w.claimed_slots, if id % 4 == 2 { vec![0] } else { vec![] });
+                            assert_eq!(w.converted_slots, if id % 8 >= 4 { vec![0] } else { vec![] });
                         }
                         assert!(!report.complete && !report.proof_available);
                     }
                 }
             }
         }
-        assert_eq!(configurations, 38 * 38 * 6 * 2);
+        assert_eq!(configurations, 52 * 52 * 6 * 2);
     }
 
     #[test]
@@ -579,7 +589,7 @@ impl PathObligations {
     pub fn decode(wire:&[u8],parent:&crate::error_flow_reference::PartialPathInventory)
         ->Result<Self,String>{
         use crate::error_flow_reference::PathNode;
-        if wire.len()>65536||!wire.is_ascii()||parent.path_nodes().len()>MAX_NODES{
+        if wire.len()>65536||!wire.is_ascii()||parent.nodes().len()>MAX_NODES{
             return Err("obligation wire or parent budget".into());
         }
         let text=std::str::from_utf8(wire).map_err(|_|"invalid obligation wire".to_string())?;
@@ -602,7 +612,7 @@ impl PathObligations {
             }
         }
         let mut nodes=Vec::new();
-        for (id,node) in parent.path_nodes().iter().enumerate(){
+        for (id,node) in parent.nodes().iter().enumerate(){
             let line=lines.next().ok_or("missing obligation annotation")?;
             if line.len()>256{return Err("obligation line budget".into());}
             let fields:Vec<_>=line.split('\t').collect();
@@ -763,8 +773,8 @@ mod path_obligation_wire_tests {
                 let p=PartialPathInventory::decode(parent_wire.as_bytes(),&g,&root,BoundaryKind::Closed).unwrap();
                 let wire=format!("atto-path-obligations-v1\t{}\tPARTIAL\nO\t0\t0\tTHROW\t{d}\nN\t0\tISSUE\t0\nN\t1\tCLAIM\t0\tTHROW\t{d}\nN\t2\tDISCHARGE\t0\nN\t3\tRETURN\nZ\t1\t4\n",p.wire_sha256());
                 let a=PathObligations::decode(wire.as_bytes(),&p).unwrap();
-                assert_eq!(a.nodes.len(),p.path_nodes().len());
-                for (source,annotated) in p.path_nodes().iter().zip(&a.nodes) {
+                assert_eq!(a.nodes.len(),p.nodes().len());
+                for (source,annotated) in p.nodes().iter().zip(&a.nodes) {
                     match (source,annotated) {
                         (PathNode::Step{targets:left,..},Node::Step{targets:right,..})=>assert_eq!(left,right),
                         (PathNode::Return,Node::Exit(Exit::Return))=>{},
