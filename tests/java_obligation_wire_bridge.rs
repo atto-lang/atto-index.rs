@@ -41,3 +41,52 @@ fn java_emitted_wire_preserves_pending_error_and_unknown_branch(){
         assert!(PathObligations::decode(bad.as_bytes(),&parent).is_err());
     }
 }
+
+#[test]
+fn java_bridge_preserves_all_findings_under_witness_budgets_and_rejects_wrong_origin() {
+    let calls=CallInventory::decode(
+        include_bytes!("fixtures/error-calls-sites-v1.tsv"),
+        include_bytes!("fixtures/error-calls-v1.tsv"),
+        b"fixture\n","src/calls.atto",Profile::Compatibility).unwrap();
+    let root=calls.lexical().sites()[0].key.clone();
+    let parent=PartialPathInventory::decode(PATH.as_bytes(),&calls,&root,BoundaryKind::Closed).unwrap();
+    let inv=PathObligations::decode(OBLIGATIONS.as_bytes(),&parent).unwrap();
+    let full=inv.report(128).unwrap();
+    for budget in 1..=128 {
+        let limited=inv.report(budget).unwrap();
+        assert_eq!(limited.findings,full.findings);
+        assert_eq!(limited.reachable_states,full.reachable_states);
+        assert_eq!(limited.possible_cycle,full.possible_cycle);
+        assert_eq!(limited.witnesses.len(),full.witnesses.len());
+        for (actual,expected) in limited.witnesses.iter().zip(&full.witnesses) {
+            assert_eq!(actual.finding,expected.finding);
+            assert_eq!(actual.slot,expected.slot);
+            assert_eq!(actual.node,expected.node);
+            assert_eq!(actual.node_count,expected.node_count);
+            assert_eq!(actual.pending_slots,expected.pending_slots);
+            assert_eq!(actual.claimed_slots,expected.claimed_slots);
+            assert_eq!(actual.converted_slots,expected.converted_slots);
+            if expected.node_count<=budget {
+                assert_eq!(actual.nodes,expected.nodes);
+            } else {
+                assert!(actual.nodes.is_none());
+            }
+        }
+        assert!(!limited.complete&&!limited.proof_available);
+    }
+    assert!(inv.report(0).is_err());
+    assert!(inv.report(129).is_err());
+    for bad in [
+        OBLIGATIONS.replace("O\t0\t2\tTHROW","O\t0\t2\tRAISE"),
+        OBLIGATIONS.replace("O\t0\t2\tTHROW","O\t0\t1\tTHROW"),
+        OBLIGATIONS.replace("N\t2\tISSUE\t0","N\t2\tISSUE\t1"),
+        OBLIGATIONS.replace("N\t0\tPASS","N\t0\tISSUE\t0"),
+        OBLIGATIONS.replace("N\t4\tGAP","N\t4\tRETURN"),
+        OBLIGATIONS.replace("Z\t1\t5","Z\t0\t5"),
+        OBLIGATIONS.replace("PARTIAL","COMPLETE"),
+        OBLIGATIONS.replace('\n',"\r\n"),
+    ] {
+        assert!(PathObligations::decode(bad.as_bytes(),&parent).is_err());
+    }
+    assert!(PartialPathInventory::decode(PATH.as_bytes(),&calls,&root,BoundaryKind::Callable).is_err());
+}
