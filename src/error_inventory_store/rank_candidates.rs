@@ -107,3 +107,53 @@ pub fn publish(store:&mut Store,p:&RankParent<'_>,expected_epoch:i64,mir:&str,wi
     tx.commit().map_err(err)?;
     Ok(candidate)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{facts::Unit,ingest::replace_unit};
+
+    #[test]
+    fn rank_publication_exact_pins_and_immutable_retries() {
+        let unit="src/calls.atto";let source="fixture\n";let profile=Profile::Compatibility;
+        let mut s=Store::open_memory().unwrap();
+        let facts=Unit{path:unit.into(),sha256:crate::update::hex_sha256(source.as_bytes()),
+            compiler:"test".into(),compiler_version:"1".into(),compiler_git_sha:None,outcome:"accepted".into(),
+            diagnostic:None,lines:1,records:vec![]};
+        replace_unit(&mut s,&facts,Some(source),8,0).unwrap();
+        let generation=s.generation().unwrap();
+        let g=super::super::publish(&mut s,unit,profile,generation,None,
+            include_bytes!("../../tests/fixtures/error-calls-sites-v1.tsv"),
+            include_bytes!("../../tests/fixtures/error-calls-v1.tsv")).unwrap();
+        let root=current(&s,unit,profile,generation).unwrap().unwrap().graph.lexical().sites()[0].key.clone();
+        let graph=&g.graph_sha256;let boundary=BoundaryKind::Closed;
+        let path_wire=format!("atto-path-outcomes-v1\t{graph}\t0\t0\tCLOSED\tPARTIAL\nN\t0\tTHROW\t1\nN\t1\tRETURN\nZ\t2\t1\n");
+        let p=publish_path(&mut s,unit,profile,generation,graph,&root,boundary,None,path_wire.as_bytes()).unwrap();
+        let path=&p.wire_sha256;let nominal="a".repeat(64);
+        let wire=format!("atto-path-obligations-v1\t{path}\tPARTIAL\nO\t0\t0\tTHROW\t{nominal}\nN\t0\tISSUE\t0\nN\t1\tRETURN\nZ\t1\t2\n");
+        let o=publish_obligations(&mut s,unit,profile,generation,graph,&root,boundary,path,None,wire.as_bytes()).unwrap();
+        let obligations=&o.obligation_sha256;
+        let pin=RankParent{unit,profile,generation,graph,root:&root,boundary,path,obligations};
+        let epoch=discover_epoch(&s,&pin).unwrap();
+        assert!(read(&s,&pin,epoch).unwrap().is_none());
+        assert!(publish(&mut s,&pin,epoch,&nominal,b"").is_err());
+        assert!(publish(&mut s,&pin,epoch,"invalid",b"rank").is_err());
+        let c=publish(&mut s,&pin,epoch,&nominal,b"rank").unwrap();
+        assert!(!c.proof_available());
+        assert_eq!(c.status(),"UNVERIFIED");
+        assert_eq!(c,publish(&mut s,&pin,epoch,&nominal,b"rank").unwrap());
+        assert!(publish(&mut s,&pin,epoch,&nominal,b"different").is_err());
+        assert_eq!(read(&s,&pin,epoch).unwrap().unwrap(),c);
+        let replacement=wire.replace(&nominal,&"b".repeat(64));
+        let newer=publish_obligations(&mut s,unit,profile,generation,graph,&root,boundary,path,Some(obligations),replacement.as_bytes()).unwrap();
+        assert!(read(&s,&pin,epoch).is_err());
+        publish_obligations(&mut s,unit,profile,generation,graph,&root,boundary,path,Some(&newer.obligation_sha256),wire.as_bytes()).unwrap();
+        let fresh=discover_epoch(&s,&pin).unwrap();
+        assert!(fresh>epoch);
+        assert!(read(&s,&pin,epoch).is_err());
+        assert!(publish(&mut s,&pin,epoch,&nominal,b"rank").is_err());
+        assert!(read(&s,&pin,fresh).unwrap().is_none());
+        assert_eq!(publish(&mut s,&pin,fresh,&nominal,b"rank").unwrap().epoch,fresh);
+        assert_eq!(s.generation().unwrap(),generation);
+    }
+}
