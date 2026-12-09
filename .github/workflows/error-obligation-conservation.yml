@@ -6,6 +6,8 @@ on:
       - 'formal/error_obligation_witness_reference.mjs'
       - 'formal/error_obligation_conservation.smt2'
       - 'src/error_obligation_reference.rs'
+      - 'src/error_obligation_sidecar.rs'
+      - 'src/error_flow_reference.rs'
       - '.github/workflows/error-obligation-conservation.yml'
 permissions:
   contents: read
@@ -61,5 +63,6 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --lib error_obligation_reference
+          cargo test --locked --lib error_obligation_sidecar
           cargo test --locked --test error_flow_cli
           echo ABSTRACT_OBLIGATIONS_AND_BOUNDED_RUST_REFERENCE_ONLY
