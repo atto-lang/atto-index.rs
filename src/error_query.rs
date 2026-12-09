@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 const MAX_RESPONSE: usize = 256 * 1024;
 pub const TOOL: &str = "atto_index_error_flow";
 
-const OPS: [&str; 18] = ["snapshot","sites","origins","call_origins","selected_call",
-    "callers","origin_calls","destinations","sources","handlers","witness","path_snapshot","path_summary","path_witnesses","path_channel_witnesses","path_event_witnesses","obligation_snapshot","obligation_findings"];
+const OPS: [&str; 20] = ["snapshot","sites","origins","call_origins","selected_call",
+    "callers","origin_calls","destinations","sources","handlers","witness","path_snapshot","path_summary","path_witnesses","path_channel_witnesses","path_event_witnesses","sparse_obligation_snapshot","sparse_obligation_witnesses","obligation_snapshot","obligation_findings"];
 const BASE_FIELDS: [&str; 3] = ["op","unit","profile"];
 
 fn fields_for(op:&str)->Result<&'static [&'static str]>{
@@ -18,12 +18,14 @@ fn fields_for(op:&str)->Result<&'static [&'static str]>{
             Ok(&["generation","graph_sha256","site","offset","limit"]),
         "handlers"=>Ok(&["generation","graph_sha256","site","depth","paths"]),
         "witness"=>Ok(&["generation","graph_sha256","site","origin"]),
+        "obligation_snapshot"=>Ok(&["generation","graph_sha256","site","boundary","wire_sha256"]),
+        "obligation_findings"=>Ok(&["generation","graph_sha256","site","boundary","wire_sha256","obligation_sha256","max_nodes","offset","limit"]),
+        "sparse_obligation_snapshot"=>Ok(&["generation","graph_sha256","site","boundary","path_sha256"]),
+        "sparse_obligation_witnesses"=>Ok(&["generation","graph_sha256","site","boundary","path_sha256","wire_sha256","max_nodes"]),
         "path_snapshot"=>Ok(&["generation","graph_sha256","site","boundary"]),
         "path_summary"=>Ok(&["generation","graph_sha256","site","boundary","wire_sha256"]),
         "path_event_witnesses"=>Ok(&["generation","graph_sha256","site","boundary","wire_sha256","event_node","max_nodes"]),
         "path_witnesses"|"path_channel_witnesses"=>Ok(&["generation","graph_sha256","site","boundary","wire_sha256","max_nodes"]),
-        "obligation_snapshot"=>Ok(&["generation","graph_sha256","site","boundary","wire_sha256"]),
-        "obligation_findings"=>Ok(&["generation","graph_sha256","site","boundary","wire_sha256","obligation_sha256","max_nodes","offset","limit"]),
         _=>Err("unknown error flow operation".into()),
     }
 }
@@ -34,9 +36,11 @@ fn required_for(op:&str)->Vec<&'static str>{
     if op=="witness"{keys.push("origin");}
     if matches!(op,"path_snapshot"|"path_summary"|"path_witnesses"|"path_channel_witnesses"|"path_event_witnesses"){keys.push("boundary");}
     if matches!(op,"path_summary"|"path_witnesses"|"path_channel_witnesses"|"path_event_witnesses"){keys.push("wire_sha256");}
-    if op=="path_event_witnesses"{keys.push("event_node");}
+    if matches!(op,"sparse_obligation_snapshot"|"sparse_obligation_witnesses"){keys.extend(["boundary","path_sha256"]);}
+    if op=="sparse_obligation_witnesses"{keys.push("wire_sha256");}
     if matches!(op,"obligation_snapshot"|"obligation_findings"){keys.extend(["boundary","wire_sha256"]);}
     if op=="obligation_findings"{keys.push("obligation_sha256");}
+    if op=="path_event_witnesses"{keys.push("event_node");}
     keys
 }
 fn schema_branches()->Vec<Value>{
@@ -52,7 +56,7 @@ fn schema_branches()->Vec<Value>{
 }
 
 pub fn tool() -> Value {
-    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); witness requires call site and origin. Path_snapshot discovers a declaration/boundary path digest under the parent graph pin; path_summary, path_witnesses and path_channel_witnesses require that digest. Channel witnesses preserve distinct sets of THROW, RAISE and ERR, not event order or discharge. Path_event_witnesses selects a wire-local event_node discovered in path_snapshot; requires the same wire digest. Witnesses are shortest structural candidates, not exhaustive paths or feasible traces. Obligation_snapshot discovers a partial attachment under the exact path pin; obligation_findings requires its digest and returns bounded per-slot structural diagnostic witnesses. A clean candidate or absent attachment is not proof. Candidates are not actual execution, coverage or recovery proofs.",
+    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); witness requires call site and origin. Path_snapshot discovers a declaration/boundary path digest under the parent graph pin; path_summary, path_witnesses and path_channel_witnesses require that digest. Channel witnesses preserve distinct sets of THROW, RAISE and ERR, not event order or discharge. Path_event_witnesses selects a wire-local event_node discovered in path_snapshot; requires the same wire digest. Sparse_obligation_snapshot discovers the sparse child under path_sha256; sparse_obligation_witnesses requires the child wire_sha256. Obligation_snapshot discovers the dense child under wire_sha256; obligation_findings requires obligation_sha256. Distinct schemas, never interchangeable. Witnesses are shortest structural candidates, not exhaustive paths or feasible traces. Candidates are not actual execution, coverage or recovery proofs.",
       "inputSchema":{"type":"object","additionalProperties":false,
         "properties":{
           "op":{"type":"string","enum":OPS},
@@ -60,8 +64,9 @@ pub fn tool() -> Value {
           "generation":{"type":"integer","minimum":0},"graph_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
           "site":site_schema(),"origin":site_schema(),
           "boundary":{"type":"string","enum":["CALLABLE","CLOSED"]},
-          "wire_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "path_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
           "obligation_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "wire_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
           "event_node":{"type":"integer","minimum":0,"maximum":4095},
           "max_nodes":{"type":"integer","minimum":1,"maximum":128},
           "offset":{"type":"integer","minimum":0,"maximum":4096},
@@ -147,11 +152,14 @@ pub fn query(store:&Store,a:&Value)->Result<Value>{
     let generation=if op=="snapshot"{store.generation()?}
         else{int(a,"generation",0,i64::MAX as u64,None)? as i64};
     let expected=if op=="snapshot"{None}else{Some(digest(text(a,"graph_sha256")?)?)};
-    if matches!(op,"path_snapshot"|"path_summary"|"path_witnesses"|"path_channel_witnesses"|"path_event_witnesses") {
-        return path_query(store,a,op,unit,p,generation,expected.ok_or("missing parent graph digest")?);
+    if matches!(op,"sparse_obligation_snapshot"|"sparse_obligation_witnesses"){
+        return sparse_obligation_query(store,a,op,unit,p,generation,expected.ok_or("missing parent graph digest")?);
     }
     if matches!(op,"obligation_snapshot"|"obligation_findings"){
         return obligation_query(store,a,op,unit,p,generation,expected.ok_or("missing parent graph digest")?);
+    }
+    if matches!(op,"path_snapshot"|"path_summary"|"path_witnesses"|"path_channel_witnesses"|"path_event_witnesses") {
+        return path_query(store,a,op,unit,p,generation,expected.ok_or("missing parent graph digest")?);
     }
     let Some(stored)=error_inventory_store::current(store,unit,p,generation)? else{
         if op!="snapshot"{return Err("error inventory absent; publish and discover snapshot".into());}
@@ -441,6 +449,67 @@ pub fn publish_path_local(store:&mut Store,a:&Value,wire:&[u8])->Result<Value>{
     let r=error_inventory_store::publish_path(store,unit,p,generation,graph,&root,b,prior,wire)?;
     Ok(json!({"status":"PARTIAL","unit":unit,"profile":text(a,"profile")?,
         "generation":r.generation,"graph_sha256":graph,"wire_sha256":r.wire_sha256,"site":key_json(&root),
+        "boundary":text(a,"boundary")?,"changed":r.changed,"complete":false,"proof_available":false,"unknown_remainder":true}))
+}
+
+
+fn sparse_obligation_query(store:&Store,a:&Value,op:&str,unit:&str,p:Profile,generation:i64,graph:&str)->Result<Value>{
+    let root=key(a,"site")?;
+    let b=path_boundary(a)?;
+    let path=digest(text(a,"path_sha256")?)?;
+    let expected=if op=="sparse_obligation_witnesses"{Some(digest(text(a,"wire_sha256")?)?)}else{None};
+    let found=error_inventory_store::read_obligations(store,unit,p,generation,graph,&root,b,path,expected)?;
+    let Some(inv)=found else{
+        if expected.is_some(){return Err("obligation inventory absent; discover again".into());}
+        return Ok(json!({"status":"MISSING","unit":unit,"profile":text(a,"profile")?,
+            "generation":generation,"graph_sha256":graph,"path_sha256":path,"site":key_json(&root),
+            "boundary":text(a,"boundary")?,"complete":false,"proof_available":false,"unknown_remainder":true}));
+    };
+    let data=if op=="sparse_obligation_snapshot"{
+        let slots:Vec<_>=inv.obligations().iter().enumerate().map(|(i,o)|{
+            use crate::error_flow_reference::RecoverableEvent;
+            json!({"slot":i,"event_node":inv.event_nodes()[i],"nominal_digest":o.nominal,
+                "channel":match o.channel{RecoverableEvent::Throw=>"THROW",RecoverableEvent::Raise=>"RAISE",RecoverableEvent::Err=>"ERR"}})
+        }).collect();
+        json!({"slots":slots,"identity":"WIRE_LOCAL_ONE_SHOT_SLOT"})
+    }else{
+        let limit=int(a,"max_nodes",1,128,Some(64))? as usize;
+        let report=inv.analyze(limit)?;
+        let items:Vec<_>=report.witnesses.iter().map(|w|json!({
+            "finding":obligation_finding_label(w.finding),"slot":w.slot,"node":w.node,
+            "pending_slots":w.pending_slots,"claimed_slots":w.claimed_slots,
+            "node_count":w.node_count,"nodes":w.nodes,"witness_omitted_for_budget":w.nodes.is_none()
+        })).collect();
+        json!({"items":items,"reachable_states":report.reachable_states,"possible_cycle":report.possible_cycle,
+            "classification":"STRUCTURAL_CANDIDATES_ONLY","feasibility":"UNKNOWN","discharge":"UNPROVEN"})
+    };
+    let result=json!({"status":"PARTIAL","unit":unit,"profile":text(a,"profile")?,"generation":generation,
+        "graph_sha256":graph,"path_sha256":path,"wire_sha256":inv.wire_sha256(),"site":key_json(&root),
+        "boundary":text(a,"boundary")?,"complete":false,"proof_available":false,"unknown_remainder":true,"data":data});
+    if result.to_string().len()>MAX_RESPONSE{return Err("obligation response budget".into());}
+    Ok(result)
+}
+
+/// Operator-local only. No publication operation is registered in MCP.
+pub fn publish_sparse_obligations_local(store:&mut Store,a:&Value,wire:&[u8])->Result<Value>{
+    let fields=["unit","profile","generation","graph_sha256","site","boundary","path_sha256","prior_wire_sha256"];
+    let o=a.as_object().ok_or("obligation publication request must be object")?;
+    if o.len()!=fields.len()||fields.iter().any(|k|!o.contains_key(*k)){
+        return Err("invalid obligation publication fields".into());
+    }
+    let unit=text(a,"unit")?;
+    if unit.len()>512{return Err("unit path budget".into());}
+    crate::facts::validate_unit_path(unit)?;
+    let p=profile(text(a,"profile")?)?;
+    let generation=int(a,"generation",0,i64::MAX as u64,None)? as i64;
+    let graph=digest(text(a,"graph_sha256")?)?;
+    let path=digest(text(a,"path_sha256")?)?;
+    let root=key(a,"site")?;
+    let b=path_boundary(a)?;
+    let prior=if a["prior_wire_sha256"].is_null(){None}else{Some(digest(text(a,"prior_wire_sha256")?)?)};
+    let r=error_inventory_store::publish_sparse_obligations(store,unit,p,generation,graph,&root,b,path,prior,wire)?;
+    Ok(json!({"status":"PARTIAL","unit":unit,"profile":text(a,"profile")?,"generation":r.generation,
+        "graph_sha256":graph,"path_sha256":path,"wire_sha256":r.wire_sha256,"site":key_json(&root),
         "boundary":text(a,"boundary")?,"changed":r.changed,"complete":false,"proof_available":false,"unknown_remainder":true}))
 }
 
