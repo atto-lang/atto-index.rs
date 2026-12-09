@@ -147,3 +147,122 @@ fn negative_controls_detect_boundary_alias_and_missing_deletion() {
     should_remove.remove(&u64::MAX);
     assert_ne!(expected.members(), should_remove);
 }
+
+// These tags model already-admitted immutable snapshot identities. They do
+// not authenticate a database or compute an ID-mapping digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SnapshotTag {
+    store: [u8; 16],
+    generation: u64,
+    mapping: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SnapshotSet {
+    tag: SnapshotTag,
+    words: SparseWords,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SetOp {
+    Intersection,
+    Union,
+    Difference,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SnapshotMismatch;
+
+impl SnapshotSet {
+    fn combine(&self, rhs: &Self, op: SetOp) -> Result<Self, SnapshotMismatch> {
+        if self.tag != rhs.tag {
+            return Err(SnapshotMismatch);
+        }
+        let words = match op {
+            SetOp::Intersection => self.words.intersection(&rhs.words),
+            SetOp::Union => self.words.union(&rhs.words),
+            SetOp::Difference => self.words.difference(&rhs.words),
+        };
+        Ok(Self {
+            tag: self.tag,
+            words,
+        })
+    }
+}
+
+fn snapshot_tag(mask: u8) -> SnapshotTag {
+    SnapshotTag {
+        store: [mask & 1; 16],
+        generation: if mask & 2 == 0 { 0 } else { u64::MAX },
+        mapping: [(mask >> 2) & 1; 32],
+    }
+}
+
+#[test]
+fn exhaustive_snapshot_set_admission() {
+    let mut admitted = 0;
+    let mut rejected = 0;
+    for ltag in 0..8 {
+        for rtag in 0..8 {
+            for lmask in 0..16 {
+                for rmask in 0..16 {
+                    // Full 8-ID arithmetic is tested separately; choose 16 representative
+                    // set patterns for the admission cross-product.
+                    let (lwords, a) = from_mask(lmask * 17);
+                    let (rwords, b) = from_mask(rmask * 17);
+                    let left = SnapshotSet {
+                        tag: snapshot_tag(ltag),
+                        words: lwords,
+                    };
+                    let right = SnapshotSet {
+                        tag: snapshot_tag(rtag),
+                        words: rwords,
+                    };
+                    let before = (left.clone(), right.clone());
+                    for op in [SetOp::Intersection, SetOp::Union, SetOp::Difference] {
+                        let result = left.combine(&right, op);
+                        if ltag == rtag {
+                            let expected: BTreeSet<u64> = match op {
+                                SetOp::Intersection => a.intersection(&b).copied().collect(),
+                                SetOp::Union => a.union(&b).copied().collect(),
+                                SetOp::Difference => a.difference(&b).copied().collect(),
+                            };
+                            let actual = result.unwrap();
+                            assert_eq!(actual.tag, left.tag);
+                            assert!(actual.words.canonical());
+                            assert_eq!(actual.words.members(), expected);
+                            admitted += 1;
+                        } else {
+                            assert_eq!(result, Err(SnapshotMismatch));
+                            rejected += 1;
+                        }
+                        assert_eq!((&left, &right), (&before.0, &before.1));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(admitted, 6_144);
+    assert_eq!(rejected, 43_008);
+}
+
+#[test]
+fn identical_bits_do_not_imply_identical_declarations() {
+    let (words, _) = from_mask(1);
+    let left = SnapshotSet {
+        tag: snapshot_tag(0),
+        words,
+    };
+    for changed_dimension in [1, 2, 4] {
+        let right = SnapshotSet {
+            tag: snapshot_tag(changed_dimension),
+            words: left.words.clone(),
+        };
+        assert_eq!(left.words, right.words);
+        assert_eq!(
+            left.combine(&right, SetOp::Intersection),
+            Err(SnapshotMismatch)
+        );
+    }
+}
+
