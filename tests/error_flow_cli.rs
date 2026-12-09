@@ -215,6 +215,39 @@ fn operator_publish_and_snapshot_pinned_cli_queries(){
     bad["offset"]=json!(4);
     std::fs::write(req,bad.to_string()).unwrap();
     assert!(!run(&query).status.success());
+    // End-of-list is a valid empty page, not a proof that no findings exist.
+    let mut end=obligation_args.clone();
+    end["offset"]=json!(3);
+    std::fs::write(req,end.to_string()).unwrap();
+    let last=result(run(&query));
+    assert_eq!(last["data"]["witnesses"]["items"],json!([]));
+    assert_eq!(last["data"]["witnesses"]["candidate_count"],3);
+    assert_eq!(last["data"]["witnesses"]["next_offset"],Value::Null);
+    assert_eq!(last["data"]["findings"],short["data"]["findings"]);
+    assert_eq!(last["proof_available"],false);
+    assert_eq!(last["unknown_remainder"],true);
+    let reader=Store::open_readonly(std::path::Path::new(db)).unwrap();
+    assert_eq!(atto_index::mcp::call_tool(&reader,None,atto_index::error_query::TOOL,&end).unwrap(),last);
+    // Each identity pin and argument boundary independently fails closed.
+    for (field,value) in [
+        ("generation",json!(snap["generation"].as_i64().unwrap()+1)),
+        ("graph_sha256",json!("0".repeat(64))),
+        ("wire_sha256",json!("0".repeat(64))),
+        ("obligation_sha256",json!("0".repeat(64))),
+        ("boundary",json!("CALLABLE")),
+        ("limit",json!(0)),
+        ("limit",json!(101)),
+        ("offset",json!(-1)),
+        ("max_nodes",json!(0)),
+        ("unexpected",json!(true)),
+    ] {
+        let mut invalid=end.clone();
+        invalid[field]=value;
+        std::fs::write(req,invalid.to_string()).unwrap();
+        assert!(!run(&query).status.success(),"{field}");
+        assert!(atto_index::mcp::call_tool(&reader,None,atto_index::error_query::TOOL,&invalid).is_err(),"{field}");
+    }
+    drop(reader);
     // Replacing the parent path invalidates every pinned obligation query.
     let modified=format!("atto-path-outcomes-v1\t{graph}\t0\t0\tCLOSED\tPARTIAL\nN\t0\tGAP\nZ\t1\t0\n");
     std::fs::write(&wire_path,&modified).unwrap();
