@@ -4,8 +4,16 @@ on:
     paths:
       - 'formal/error_obligation_reference.mjs'
       - 'formal/error_obligation_witness_reference.mjs'
+      - 'formal/error_obligation_annotation_reference.mjs'
       - 'formal/error_obligation_conservation.smt2'
       - 'src/error_obligation_reference.rs'
+      - 'src/error_obligation_sidecar.rs'
+      - 'src/error_flow_reference.rs'
+      - 'schema/error_inventory_v1.sql'
+      - 'src/error_inventory_store.rs'
+      - 'src/error_query.rs'
+      - 'src/main.rs'
+      - 'tests/error_flow_cli.rs'
       - '.github/workflows/error-obligation-conservation.yml'
 permissions:
   contents: read
@@ -45,6 +53,14 @@ jobs:
           printf '%s\n' '{"graphs":500094,"witnesses":581330,"omitted":56136}' \
             | diff - "$RUNNER_TEMP/obligation-witness.json"
           cat "$RUNNER_TEMP/obligation-witness.json"
+      - name: Obligation annotation admission oracle
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/error_obligation_annotation_reference.mjs)" = ec8685a4d2d58ece6bb04e1c36f4014297443bc6
+          node formal/error_obligation_annotation_reference.mjs > "$RUNNER_TEMP/obligation-annotation.json"
+          printf '%s\n' '{"checked":165888,"accepted":24,"rejected":165864}' \
+            | diff - "$RUNNER_TEMP/obligation-annotation.json"
+          cat "$RUNNER_TEMP/obligation-annotation.json"
       - name: Abstract conservation laws
         run: |
           set -euo pipefail
@@ -61,5 +77,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --lib error_obligation_reference
+          cargo test --locked --lib error_obligation_sidecar
+          cargo test --locked --lib error_inventory_store
           cargo test --locked --test error_flow_cli
           echo ABSTRACT_OBLIGATIONS_AND_BOUNDED_RUST_REFERENCE_ONLY
