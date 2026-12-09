@@ -43,3 +43,6 @@ pub mod error_call_sidecar;
 pub mod error_inventory_store;
 
 pub mod error_query;
+
+// Host-only reference; never promotes a partial error inventory to a proof.
+pub mod error_obligation_reference;
