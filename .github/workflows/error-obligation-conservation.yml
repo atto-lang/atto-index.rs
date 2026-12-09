@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/error_obligation_reference.mjs'
+      - 'formal/error_obligation_witness_reference.mjs'
       - 'formal/error_obligation_conservation.smt2'
       - 'src/error_obligation_reference.rs'
       - '.github/workflows/error-obligation-conservation.yml'
@@ -27,6 +28,8 @@ jobs:
             361fe09d4f74071c1094e747e683e8e3f326e680
           test "$(git hash-object formal/error_obligation_conservation.smt2)" = \
             03b0adec7d0567ca6be185de36f28297815165e1
+          test "$(git hash-object formal/error_obligation_witness_reference.mjs)" = \
+            dc00356e55fc97fdfc4e66a298ad0cbd5b469892
           git hash-object src/error_obligation_reference.rs
       - name: Independent finite transition and boundary model
         run: |
@@ -35,6 +38,13 @@ jobs:
           printf '%s\n' '{"checks":6144,"admitted":1792,"denied":4352,"isolated":5376,"exits":2048,"transferCandidates":64,"closedDenied":1024,"otherOutstanding":1792}' \
             | diff - "$RUNNER_TEMP/obligation-finite.json"
           cat "$RUNNER_TEMP/obligation-finite.json"
+      - name: Bounded finding witness oracle
+        run: |
+          set -euo pipefail
+          node formal/error_obligation_witness_reference.mjs > "$RUNNER_TEMP/obligation-witness.json"
+          printf '%s\n' '{"graphs":500094,"witnesses":581330,"omitted":56136}' \
+            | diff - "$RUNNER_TEMP/obligation-witness.json"
+          cat "$RUNNER_TEMP/obligation-witness.json"
       - name: Abstract conservation laws
         run: |
           set -euo pipefail
