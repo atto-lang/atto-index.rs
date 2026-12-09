@@ -444,6 +444,21 @@ pub fn publish_path_local(store:&mut Store,a:&Value,wire:&[u8])->Result<Value>{
         "boundary":text(a,"boundary")?,"changed":r.changed,"complete":false,"proof_available":false,"unknown_remainder":true}))
 }
 
+// Stable wire labels are explicit; Debug formatting is not a version contract.
+fn obligation_finding_label(f:crate::error_obligation_reference::Finding)->&'static str{
+    use crate::error_obligation_reference::Finding::*;
+    match f{
+        Reissued=>"Reissued",ClaimNotPending=>"ClaimNotPending",
+        ClaimIdentityMismatch=>"ClaimIdentityMismatch",DischargeNotClaimed=>"DischargeNotClaimed",
+        TrapNotPending=>"TrapNotPending",TrapWrongChannel=>"TrapWrongChannel",
+        OutstandingAtReturn=>"OutstandingAtReturn",OutstandingAtResponse=>"OutstandingAtResponse",
+        TransferNotLive=>"TransferNotLive",ClosedTransfer=>"ClosedTransfer",
+        OtherOutstandingAtTransfer=>"OtherOutstandingAtTransfer",PanicCleanupUnknown=>"PanicCleanupUnknown",
+        CancelCleanupUnknown=>"CancelCleanupUnknown",Gap=>"Gap",
+        ReturnWithoutLive=>"ReturnWithoutLive",ResponseWithoutLive=>"ResponseWithoutLive",
+        CallableTransferCandidate=>"CallableTransferCandidate",
+    }
+}
 fn obligation_query(store:&Store,a:&Value,op:&str,unit:&str,p:Profile,generation:i64,graph:&str)->Result<Value>{
     let root=key(a,"site")?;
     let b=path_boundary(a)?;
@@ -469,9 +484,9 @@ fn obligation_query(store:&Store,a:&Value,op:&str,unit:&str,p:Profile,generation
         json!({"slots":slots,"identity":"WIRE_LOCAL_SLOT","producer_correspondence":"UNVERIFIED"})
     }else{
         let report=inv.report(max_nodes)?;
-        let findings:Vec<_>=report.findings.iter().map(|f|format!("{f:?}")).collect();
+        let findings:Vec<_>=report.findings.iter().map(|&f|obligation_finding_label(f)).collect();
         let witnesses=page(report.witnesses,offset,limit,|w|json!({
-            "finding":format!("{:?}",w.finding),"slot":w.slot,
+            "finding":obligation_finding_label(w.finding),"slot":w.slot,
             "event_node":w.slot.map(|i|inv.origin_nodes()[i]),"node":w.node,
             "pending_slots":w.pending_slots,"claimed_slots":w.claimed_slots,
             "converted_slots":w.converted_slots,"node_count":w.node_count,"nodes":w.nodes,
