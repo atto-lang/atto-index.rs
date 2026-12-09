@@ -76,3 +76,20 @@ BEGIN
   WHERE unit_id=OLD.unit_id AND module_id=OLD.module_id
     AND declaration_id=OLD.declaration_id AND boundary=OLD.boundary;
 END;
+
+-- Bind every derived path to the full graph publication identity. Cascading
+-- deletion also removes both obligation formats. Additive for existing DBs.
+CREATE TRIGGER IF NOT EXISTS error_graph_path_invalidate_v1
+AFTER UPDATE OF fact_generation,unit_generation,fact_sha256,refresh_identity,
+  profile,graph_sha256,sites_wire,calls_wire ON error_inventory_v1
+WHEN OLD.fact_generation IS NOT NEW.fact_generation
+  OR OLD.unit_generation IS NOT NEW.unit_generation
+  OR OLD.fact_sha256 IS NOT NEW.fact_sha256
+  OR OLD.refresh_identity IS NOT NEW.refresh_identity
+  OR OLD.profile IS NOT NEW.profile
+  OR OLD.graph_sha256 IS NOT NEW.graph_sha256
+  OR OLD.sites_wire IS NOT NEW.sites_wire
+  OR OLD.calls_wire IS NOT NEW.calls_wire
+BEGIN
+  DELETE FROM error_path_inventory_v1 WHERE unit_id=OLD.unit_id;
+END;
