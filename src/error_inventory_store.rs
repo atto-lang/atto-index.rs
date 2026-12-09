@@ -340,6 +340,11 @@ pub fn publish_path(store: &mut Store, unit: &str, profile: Profile, generation:
     if count >= 256 || bytes < 0 || bytes > 16*1024*1024 - wire.len() as i64 {
         return Err("unit path inventory budget".into());
     }
+    // A changed path invalidates the annotation child atomically. The earlier
+    // byte-identical no-op return intentionally preserves it.
+    tx.execute("DELETE FROM error_obligation_inventory_v1
+        WHERE unit_id=?1 AND module_id=?2 AND declaration_id=?3 AND boundary=?4",
+        params![binding.unit_id,root.module as i64,root.declaration as i64,boundary_label(boundary)]).map_err(err)?;
     tx.execute("INSERT INTO error_path_inventory_v1
         (unit_id,module_id,declaration_id,boundary,graph_sha256,wire_sha256,wire)
         VALUES(?1,?2,?3,?4,?5,?6,?7)
@@ -423,6 +428,153 @@ mod path_store_tests {
 }
 
 
+// Obligation children inherit the exact source, fact generation, refresh
+// identity, declaration and boundary validated by the parent chain.
+use crate::error_obligation_sidecar::Inventory as ObligationInventory;
+
+fn obligation_parent(db:&Connection,unit:&str,profile:Profile,generation:i64,
+    expected_graph:&str,root:&SiteKey,boundary:BoundaryKind,expected_path:&str)
+    ->Result<(FactBinding,PartialPathInventory)>{
+    let (binding,graph)=path_parent(db,unit,profile,generation,expected_graph)?;
+    graph.may_origins(root,expected_graph)?;
+    let (parent,digest,wire)=saved_path(db,binding.unit_id,root,boundary)?
+        .ok_or("missing obligation path parent")?;
+    if parent!=expected_graph||digest!=expected_path{return Err("stale obligation path parent".into());}
+    let path=PartialPathInventory::decode(&wire,&graph,root,boundary)?;
+    if path.wire_sha256()!=digest{return Err("stored path digest mismatch".into());}
+    Ok((binding,path))
+}
+fn saved_obligation(db:&Connection,id:i64,root:&SiteKey,boundary:BoundaryKind)
+    ->Result<Option<(String,String,Vec<u8>)>>{
+    db.query_row("SELECT path_sha256,wire_sha256,
+        CASE WHEN length(wire)<=65536 THEN wire ELSE NULL END
+        FROM error_obligation_inventory_v1
+        WHERE unit_id=?1 AND module_id=?2 AND declaration_id=?3 AND boundary=?4",
+        params![id,root.module as i64,root.declaration as i64,boundary_label(boundary)],
+        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(err)
+}
+
+/// Operator-local publication only. No proof authority. Exact parent and
+/// prior child CAS; the derived attachment never advances fact generation.
+pub fn publish_sparse_obligations(store:&mut Store,unit:&str,profile:Profile,generation:i64,
+    expected_graph:&str,root:&SiteKey,boundary:BoundaryKind,expected_path:&str,
+    expected_prior:Option<&str>,wire:&[u8])->Result<PathPublication>{
+    let tx=store.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+    let (binding,path)=obligation_parent(&tx,unit,profile,generation,expected_graph,root,boundary,expected_path)?;
+    let inv=ObligationInventory::decode(wire,&path)?;
+    let digest=inv.wire_sha256().to_owned();
+    let prior=saved_obligation(&tx,binding.unit_id,root,boundary)?;
+    if prior.as_ref().map(|p|p.1.as_str())!=expected_prior{
+        return Err("obligation inventory changed; retry".into());
+    }
+    if let Some((parent,old_digest,old_wire))=prior.as_ref(){
+        if parent!=expected_path||crate::update::hex_sha256(old_wire)!=*old_digest{
+            return Err("stored obligation identity mismatch".into());
+        }
+        // Validate old bytes too, including topology and action admission.
+        ObligationInventory::decode(old_wire,&path)?;
+        if old_digest==&digest{
+            if old_wire.as_slice()!=wire{return Err("divergent obligation bytes".into());}
+            tx.commit().map_err(err)?;
+            return Ok(PathPublication{generation,wire_sha256:digest,changed:false});
+        }
+    }
+    let (count,bytes):(i64,i64)=tx.query_row(
+        "SELECT count(*),coalesce(sum(length(wire)),0) FROM error_obligation_inventory_v1
+         WHERE unit_id=?1 AND NOT(module_id=?2 AND declaration_id=?3 AND boundary=?4)",
+        params![binding.unit_id,root.module as i64,root.declaration as i64,boundary_label(boundary)],
+        |r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+    if count>=256||bytes<0||bytes>4*1024*1024-wire.len() as i64{
+        return Err("unit obligation inventory budget".into());
+    }
+    tx.execute("INSERT INTO error_obligation_inventory_v1
+        (unit_id,module_id,declaration_id,boundary,path_sha256,wire_sha256,wire)
+        VALUES(?1,?2,?3,?4,?5,?6,?7)
+        ON CONFLICT(unit_id,module_id,declaration_id,boundary) DO UPDATE SET
+        path_sha256=excluded.path_sha256,wire_sha256=excluded.wire_sha256,wire=excluded.wire",
+        params![binding.unit_id,root.module as i64,root.declaration as i64,boundary_label(boundary),
+            expected_path,digest,wire]).map_err(err)?;
+    tx.commit().map_err(err)?;
+    Ok(PathPublication{generation,wire_sha256:digest,changed:true})
+}
+
+/// Discover or read an exact pinned child within one read transaction.
+/// None is absence, never evidence that no obligations exist.
+pub fn read_obligations(store:&Store,unit:&str,profile:Profile,generation:i64,
+    expected_graph:&str,root:&SiteKey,boundary:BoundaryKind,expected_path:&str,
+    expected_wire:Option<&str>)->Result<Option<ObligationInventory>>{
+    store.read_snapshot(|s|{
+        let (binding,path)=obligation_parent(&s.conn,unit,profile,generation,expected_graph,root,boundary,expected_path)?;
+        let Some((parent,digest,wire))=saved_obligation(&s.conn,binding.unit_id,root,boundary)? else{return Ok(None)};
+        if parent!=expected_path||expected_wire.is_some_and(|w|w!=digest.as_str()){
+            return Err("stale obligation digest".into());
+        }
+        let inv=ObligationInventory::decode(&wire,&path)?;
+        if inv.wire_sha256()!=digest{return Err("stored obligation digest mismatch".into());}
+        Ok(Some(inv))
+    })
+}
+
+
+#[cfg(test)]
+mod sparse_obligation_store_tests{
+    use super::*;
+    use crate::{facts::Unit,ingest::replace_unit,error_obligation_reference::Finding};
+    #[test]
+    fn obligation_cas_rollback_and_path_invalidation(){
+        let unit="src/calls.atto";let source="fixture\n";let profile=Profile::Compatibility;
+        let mut s=Store::open_memory().unwrap();
+        let facts=Unit{path:unit.into(),sha256:crate::update::hex_sha256(source.as_bytes()),
+            compiler:"test".into(),compiler_version:"1".into(),compiler_git_sha:None,
+            outcome:"accepted".into(),diagnostic:None,lines:1,records:vec![]};
+        replace_unit(&mut s,&facts,Some(source),8,0).unwrap();
+        let gen=s.generation().unwrap();
+        let sites=include_bytes!("../tests/fixtures/error-calls-sites-v1.tsv");
+        let calls=include_bytes!("../tests/fixtures/error-calls-v1.tsv");
+        let p=publish(&mut s,unit,profile,gen,None,sites,calls).unwrap();
+        let root=current(&s,unit,profile,gen).unwrap().unwrap().graph.lexical().sites()[0].key.clone();
+        let graph=&p.graph_sha256;
+        let path=|label:&str|format!("atto-path-outcomes-v1\t{graph}\t0\t0\t{label}\tPARTIAL\nN\t0\tTHROW\t1\nN\t1\tPROPAGATE\nZ\t2\t1\n");
+        let c=BoundaryKind::Closed;let o=BoundaryKind::Callable;
+        let cw=path("CLOSED");let ow=path("CALLABLE");
+        let cp=publish_path(&mut s,unit,profile,gen,graph,&root,c,None,cw.as_bytes()).unwrap();
+        let op=publish_path(&mut s,unit,profile,gen,graph,&root,o,None,ow.as_bytes()).unwrap();
+        let annotations=|digest:&str,nominal:char|format!("atto-error-obligations-v1\t{digest}\tPARTIAL\nS\t0\t0\t{}\nA\t1\tTRANSFER\t0\nZ\t1\t1\n",nominal.to_string().repeat(64));
+        let ca=annotations(&cp.wire_sha256,'a');let oa=annotations(&op.wire_sha256,'a');
+        assert!(read_obligations(&s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,None).unwrap().is_none());
+        let cpub=publish_sparse_obligations(&mut s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,None,ca.as_bytes()).unwrap();
+        let opub=publish_sparse_obligations(&mut s,unit,profile,gen,graph,&root,o,&op.wire_sha256,None,oa.as_bytes()).unwrap();
+        assert!(cpub.changed&&opub.changed);
+        assert_eq!(s.generation().unwrap(),gen);
+        assert!(publish_sparse_obligations(&mut s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,None,ca.as_bytes()).is_err());
+        assert!(!publish_sparse_obligations(&mut s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,Some(&cpub.wire_sha256),ca.as_bytes()).unwrap().changed);
+        assert!(read_obligations(&s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,Some(&"0".repeat(64))).is_err());
+        let current_child=|s:&Store|read_obligations(s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,Some(&cpub.wire_sha256));
+        assert!(current_child(&s).unwrap().unwrap().analyze(128).unwrap().findings.contains(&Finding::ClosedTransfer));
+        assert!(publish_sparse_obligations(&mut s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,Some(&cpub.wire_sha256),b"bad").is_err());
+        assert!(current_child(&s).unwrap().is_some());
+        assert!(!publish_path(&mut s,unit,profile,gen,graph,&root,c,Some(&cp.wire_sha256),cw.as_bytes()).unwrap().changed);
+        assert!(current_child(&s).unwrap().is_some());
+        let changed=cw.replace("PROPAGATE","RETURN");
+        // Force failure after child deletion but before parent replacement.
+        s.conn.execute_batch("CREATE TEMP TRIGGER reject_path_update BEFORE UPDATE ON error_path_inventory_v1 BEGIN SELECT RAISE(ABORT,'test rollback'); END;").unwrap();
+        assert!(publish_path(&mut s,unit,profile,gen,graph,&root,c,Some(&cp.wire_sha256),changed.as_bytes()).is_err());
+        assert!(current_child(&s).unwrap().is_some());
+        s.conn.execute_batch("DROP TRIGGER reject_path_update;").unwrap();
+        let next=publish_path(&mut s,unit,profile,gen,graph,&root,c,Some(&cp.wire_sha256),changed.as_bytes()).unwrap();
+        assert!(next.changed);
+        assert!(current_child(&s).is_err());
+        assert!(read_obligations(&s,unit,profile,gen,graph,&root,c,&next.wire_sha256,None).unwrap().is_none());
+        assert!(read_obligations(&s,unit,profile,gen,graph,&root,o,&op.wire_sha256,Some(&opub.wire_sha256)).unwrap().is_some());
+        let changed_calls=std::str::from_utf8(calls).unwrap()
+            .replace("C\t0\t0\t2\t0\t2\tTRAP\n","").replace("Z\t3","Z\t2");
+        publish(&mut s,unit,profile,gen,Some(graph),sites,changed_calls.as_bytes()).unwrap();
+        let count:i64=s.conn.query_row("SELECT count(*) FROM error_obligation_inventory_v1",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,0);
+    }
+}
+
+
 use crate::error_obligation_reference::PathObligations;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -431,21 +583,6 @@ pub struct ObligationPublication {
     pub path_sha256: String,
     pub obligation_sha256: String,
     pub changed: bool,
-}
-
-// Every operation revalidates source, fact generation, call graph, declaration,
-// boundary and exact path bytes within the same transaction.
-fn obligation_parent(db:&Connection, unit:&str, profile:Profile, generation:i64,
-    expected_graph:&str, root:&SiteKey, boundary:BoundaryKind, expected_path:&str)
-    -> Result<(FactBinding,PartialPathInventory)> {
-    let (binding,graph)=path_parent(db,unit,profile,generation,expected_graph)?;
-    graph.may_origins(root,expected_graph)?;
-    let (parent,digest,wire)=saved_path(db,binding.unit_id,root,boundary)?
-        .ok_or("missing parent path inventory")?;
-    if parent!=expected_graph||digest!=expected_path{return Err("stale obligation parent path".into());}
-    let inv=PartialPathInventory::decode(&wire,&graph,root,boundary)?;
-    if inv.wire_sha256()!=digest{return Err("stored parent path digest mismatch".into());}
-    Ok((binding,inv))
 }
 
 fn saved_obligations(db:&Connection,id:i64,root:&SiteKey,boundary:BoundaryKind)

@@ -23,6 +23,23 @@ CREATE TABLE IF NOT EXISTS error_path_inventory_v1 (
   PRIMARY KEY(unit_id,module_id,declaration_id,boundary)
 );
 
+-- Derived obligation annotations: one per exact parent path key.
+-- Parent byte replacement must delete this child in the same transaction;
+-- parent removal cascades. Readback also checks both digests.
+CREATE TABLE IF NOT EXISTS error_obligation_inventory_v1 (
+  unit_id INTEGER NOT NULL,
+  module_id INTEGER NOT NULL CHECK(module_id BETWEEN 0 AND 4095),
+  declaration_id INTEGER NOT NULL CHECK(declaration_id BETWEEN 0 AND 4095),
+  boundary TEXT NOT NULL CHECK(boundary IN ('CALLABLE','CLOSED')),
+  path_sha256 TEXT NOT NULL CHECK(length(path_sha256)=64),
+  wire_sha256 TEXT NOT NULL CHECK(length(wire_sha256)=64),
+  wire BLOB NOT NULL CHECK(typeof(wire)='blob' AND length(wire)<=65536),
+  PRIMARY KEY(unit_id,module_id,declaration_id,boundary),
+  FOREIGN KEY(unit_id,module_id,declaration_id,boundary)
+    REFERENCES error_path_inventory_v1(unit_id,module_id,declaration_id,boundary)
+    ON DELETE CASCADE
+);
+
 -- Exactly one partial obligation attachment per declaration/boundary path.
 CREATE TABLE IF NOT EXISTS error_path_obligation_v1 (
   unit_id INTEGER NOT NULL,
