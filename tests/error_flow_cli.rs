@@ -115,6 +115,42 @@ fn operator_publish_and_snapshot_pinned_cli_queries(){
     let reader=Store::open_readonly(std::path::Path::new(db)).unwrap();
     assert_eq!(atto_index::mcp::call_tool(&reader,None,atto_index::error_query::TOOL,&path_args).unwrap(),channel);
     drop(reader);
+    // Local publication, then read-only discovery and witness query.
+    let obligation_path=temp.0.join("obligations.tsv");
+    let nominal="a".repeat(64);
+    let child_wire=format!("atto-error-obligations-v1\t{}\tPARTIAL\nS\t0\t2\t{nominal}\nA\t3\tTRANSFER\t0\nZ\t1\t1\n",attached["wire_sha256"].as_str().unwrap());
+    std::fs::write(&obligation_path,&child_wire).unwrap();
+    let mut obligation_args=json!({"op":"obligation_snapshot","unit":path,"profile":"COMPATIBILITY",
+        "generation":snap["generation"],"graph_sha256":graph,"site":path_args["site"],"boundary":"CLOSED",
+        "path_sha256":attached["wire_sha256"]});
+    std::fs::write(req,obligation_args.to_string()).unwrap();
+    assert_eq!(result(run(&query))["status"],"MISSING");
+    let mut obligation_publication=obligation_args.clone();
+    obligation_publication.as_object_mut().unwrap().remove("op");
+    obligation_publication["prior_wire_sha256"]=Value::Null;
+    std::fs::write(req,obligation_publication.to_string()).unwrap();
+    let publish_child=["error-flow","publish-obligations",db,req,obligation_path.to_str().unwrap()];
+    let child=result(run(&publish_child));
+    assert_eq!(child["wire_sha256"],hex_sha256(child_wire.as_bytes()));
+    assert!(!run(&publish_child).status.success());
+    std::fs::write(req,obligation_args.to_string()).unwrap();
+    let child_snapshot=result(run(&query));
+    assert_eq!(child_snapshot["data"]["slots"][0]["event_node"],2);
+    obligation_args["op"]=json!("obligation_witnesses");
+    obligation_args["wire_sha256"]=child["wire_sha256"].clone();
+    std::fs::write(req,obligation_args.to_string()).unwrap();
+    let witnesses=result(run(&query));
+    assert_eq!(witnesses["proof_available"],false);
+    let found=witnesses["data"]["items"].as_array().unwrap().iter()
+        .find(|v|v["finding"]=="ClosedTransfer").unwrap();
+    assert_eq!(found["slot"],0);assert_eq!(found["nodes"],json!([0,2,3]));
+    let reader=Store::open_readonly(std::path::Path::new(db)).unwrap();
+    assert_eq!(atto_index::mcp::call_tool(&reader,None,atto_index::error_query::TOOL,&obligation_args).unwrap(),witnesses);
+    assert!(atto_index::mcp::call_tool(&reader,None,atto_index::error_query::TOOL,&obligation_publication).is_err());
+    drop(reader);
+    obligation_args["path_sha256"]=json!("0".repeat(64));
+    std::fs::write(req,obligation_args.to_string()).unwrap();
+    assert!(!run(&query).status.success());
     path_args["op"]=json!("path_event_witnesses");
     path_args["event_node"]=json!(2);
     std::fs::write(req,path_args.to_string()).unwrap();
