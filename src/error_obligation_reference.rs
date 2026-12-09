@@ -265,6 +265,44 @@ mod tests{
         assert!(analyze(&[],&[Node::Exit(Exit::Return),step(Action::Issue(0),&[0])],BoundaryKind::Closed).is_err());
     }
     #[test]
+    fn distinct_live_slots_and_shortest_witnesses_are_preserved(){
+        let a=obligation(RecoverableEvent::Throw,'a');
+        let b=a.clone();
+        let g=[step(Action::Pass,&[1,2]),step(Action::Issue(0),&[3,4]),
+            step(Action::Issue(1),&[3]),Node::Exit(Exit::Return),
+            step(claim(0,&a),&[3])];
+        let r=analyze(&[a.clone(),b.clone()],&g,BoundaryKind::Closed).unwrap();
+        assert_eq!(r.findings,BTreeSet::from([Finding::OutstandingAtReturn]));
+        assert_eq!(r.witnesses.len(),2);
+        for w in &r.witnesses{
+            let slot=w.slot.unwrap();
+            assert_eq!(w.nodes,Some(vec![0,slot+1,3]));
+            assert_eq!(w.pending_slots,vec![slot]);
+            assert!(w.claimed_slots.is_empty());
+            assert_eq!(w.node_count,3);
+        }
+        let short=analyze_with_witness_budget(&[a,b],&g,BoundaryKind::Closed,2).unwrap();
+        assert_eq!(short.findings,r.findings);
+        assert_eq!(short.reachable_states,r.reachable_states);
+        assert!(short.witnesses.iter().all(|w|w.nodes.is_none()&&w.node_count==3));
+    }
+    #[test]
+    fn failing_action_and_transfer_keep_exact_responsibility(){
+        let a=obligation(RecoverableEvent::Raise,'a');
+        let g=[step(Action::Issue(0),&[1]),step(Action::Issue(1),&[2]),
+            step(claim(0,&a),&[3,4]),Node::Exit(Exit::Transfer(0)),
+            step(Action::Discharge(1),&[5]),Node::Exit(Exit::Return)];
+        let r=analyze(&[a.clone(),a],&g,BoundaryKind::Closed).unwrap();
+        assert_eq!(r.findings,BTreeSet::from([Finding::ClosedTransfer,
+            Finding::OtherOutstandingAtTransfer,Finding::DischargeNotClaimed]));
+        for w in r.witnesses{
+            assert_eq!(w.pending_slots,vec![1]);
+            assert_eq!(w.claimed_slots,vec![0]);
+            assert_eq!(w.slot,Some(if w.finding==Finding::ClosedTransfer{0}else{1}));
+        }
+        assert!(analyze_with_witness_budget(&[],&[Node::Exit(Exit::Return)],BoundaryKind::Closed,0).is_err());
+    }
+    #[test]
     fn all_packed_states_preserve_nonselected_slots(){
         let inventory=vec![obligation(RecoverableEvent::Err,'b');4];
         for bits in 0..256 {for slot in 0..4{
