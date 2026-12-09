@@ -720,4 +720,25 @@ mod path_obligation_wire_tests {
             assert!(PathObligations::decode(bad.as_bytes(),&p).is_err(),"{bad}");
         }
     }
+    #[test]
+    fn same_nominal_origins_remain_distinct_and_cannot_swap_slots(){
+        let g=CallInventory::decode(include_bytes!("../tests/fixtures/error-calls-sites-v1.tsv"),
+            include_bytes!("../tests/fixtures/error-calls-v1.tsv"),b"fixture\n","src/calls.atto",Profile::Compatibility).unwrap();
+        let root=g.lexical().sites()[0].key.clone();
+        let w=format!("atto-path-outcomes-v1\t{}\t0\t0\tCLOSED\tPARTIAL\nN\t0\tTHROW\t1\nN\t1\tTHROW\t2\nN\t2\tSTEP\t3\nN\t3\tSTEP\t4\nN\t4\tRETURN\nZ\t5\t4\n",g.graph_sha256());
+        let p=PartialPathInventory::decode(w.as_bytes(),&g,&root,BoundaryKind::Closed).unwrap();
+        let d="a".repeat(64);
+        let a=format!("atto-path-obligations-v1\t{}\tPARTIAL\nO\t0\t0\tTHROW\t{d}\nO\t1\t1\tTHROW\t{d}\nN\t0\tISSUE\t0\nN\t1\tISSUE\t1\nN\t2\tCLAIM\t0\tTHROW\t{d}\nN\t3\tDISCHARGE\t0\nN\t4\tRETURN\nZ\t2\t5\n",p.wire_sha256());
+        let decoded=PathObligations::decode(a.as_bytes(),&p).unwrap();
+        assert_eq!(decoded.origin_nodes(),&[0,1]);
+        let r=decoded.report(128).unwrap();
+        assert_eq!(r.findings,BTreeSet::from([Finding::OutstandingAtReturn]));
+        assert_eq!(r.witnesses[0].slot,Some(1));
+        assert_eq!(r.witnesses[0].pending_slots,vec![1]);
+        for bad in [a.replace("N\t1\tISSUE\t1","N\t1\tISSUE\t0"),
+            a.replace("O\t1\t1\tTHROW","O\t1\t0\tTHROW")]{
+            assert!(PathObligations::decode(bad.as_bytes(),&p).is_err());
+        }
+    }
+
 }
