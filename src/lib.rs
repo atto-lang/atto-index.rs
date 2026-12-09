@@ -49,3 +49,6 @@ pub mod error_obligation_reference;
 
 // Annotation-only child of the admitted partial path inventory.
 pub mod error_obligation_sidecar;
+
+/// Structural nominal matching only; no compiler proof or discharge authority.
+pub mod nominal_snapshot_reference;
