@@ -11,7 +11,7 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
-  atto-index error-flow query DB REQUEST.json\n  atto-index error-flow publish-path DB REQUEST.json PATH.tsv\n  atto-index error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv\n      Operator-local partial error inventory; no proof authority.\n  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
+  atto-index error-flow query DB REQUEST.json\n  atto-index error-flow publish-path DB REQUEST.json PATH.tsv\n  atto-index error-flow publish-obligations DB REQUEST.json OBLIGATIONS.tsv\n  atto-index error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv\n      Operator-local partial error inventory; no proof authority.\n  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
   atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto
@@ -160,6 +160,15 @@ fn error_flow_local(raw:&[String])->Result<Value,String>{
             let store=Store::open_readonly(std::path::Path::new(&raw[2]))?;
             error_query::query(&store,&request)
         }
+        Some("publish-obligations") if raw.len()==5=>{
+            let request:Value=serde_json::from_slice(&bounded_error_file(&raw[3],65536)?)
+                .map_err(|e|e.to_string())?;
+            let wire=bounded_error_file(&raw[4],65536)?;
+            let db=std::path::Path::new(&raw[2]);
+            if !db.is_file(){return Err("existing index database required".into());}
+            let mut store=Store::open(db)?;
+            error_query::publish_obligations_local(&mut store,&request,&wire)
+        }
         Some("publish-path") if raw.len()==5=>{
             let request:Value=serde_json::from_slice(&bounded_error_file(&raw[3],65536)?)
                 .map_err(|e|e.to_string())?;
@@ -188,7 +197,7 @@ fn error_flow_local(raw:&[String])->Result<Value,String>{
                 "changed":receipt.changed,"complete":false,"proof_available":false,
                 "unknown_remainder":true}))
         }
-        _=>Err("usage: atto-index error-flow query DB REQUEST.json | error-flow publish-path DB REQUEST.json PATH.tsv | error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv".into())
+        _=>Err("usage: atto-index error-flow query DB REQUEST.json | error-flow publish-path DB REQUEST.json PATH.tsv | error-flow publish-obligations DB REQUEST.json OBLIGATIONS.tsv | error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv".into())
     }
 }
 
