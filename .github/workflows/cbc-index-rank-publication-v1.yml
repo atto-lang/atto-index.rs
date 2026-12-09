@@ -1,0 +1,60 @@
+name: CBC index rank publication (SQL_REFERENCE_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'schema/error_rank*.sql'
+      - 'schema/error_inventory_v1.sql'
+      - 'src/error_inventory_store.rs'
+      - 'src/error_inventory_store/rank_candidates.rs'
+      - 'src/store.rs'
+      - 'tests/rank_candidate_publication_v1.py'
+      - 'formal/CbcRankPublishV1.smt2'
+      - '.github/workflows/cbc-index-rank-publication-v1.yml'
+permissions:
+  contents: read
+jobs:
+  sql-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head SQL publication checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
+          python3 tests/rank_candidate_publication_v1.py | grep -Fx 'CBC_RANK_PUBLICATION_PASS rounds=256 checks=2560'
+          git diff --exit-code HEAD --
+      - name: Replay abstract publication obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcRankPublishV1.smt2 > "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+  rust-api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head Rust rank publication regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          rustc --version
+          name=error_inventory_store::rank_candidates::tests::rank_publication_exact_pins_and_immutable_retries
+          cargo test --locked --lib "$name" -- --exact --nocapture | tee "$RUNNER_TEMP/rank-api.log"
+          grep -F "test $name ... ok" "$RUNNER_TEMP/rank-api.log"
+          git diff --exit-code HEAD --
