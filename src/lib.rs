@@ -52,3 +52,6 @@ pub mod error_obligation_sidecar;
 
 /// Structural nominal matching only; no compiler proof or discharge authority.
 pub mod nominal_snapshot_reference;
+
+/// Structural claim ledger; does not certify actual handler or recovery correspondence.
+pub mod nominal_claim_reference;
