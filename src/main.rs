@@ -160,6 +160,15 @@ fn error_flow_local(raw:&[String])->Result<Value,String>{
             let store=Store::open_readonly(std::path::Path::new(&raw[2]))?;
             error_query::query(&store,&request)
         }
+        Some("publish-obligations") if raw.len()==5=>{
+            let request:Value=serde_json::from_slice(&bounded_error_file(&raw[3],65536)?)
+                .map_err(|e|e.to_string())?;
+            let wire=bounded_error_file(&raw[4],64*1024)?;
+            let db=std::path::Path::new(&raw[2]);
+            if !db.is_file(){return Err("existing index database required".into());}
+            let mut store=Store::open(db)?;
+            error_query::publish_obligations_local(&mut store,&request,&wire)
+        }
         Some("publish-path") if raw.len()==5=>{
             let request:Value=serde_json::from_slice(&bounded_error_file(&raw[3],65536)?)
                 .map_err(|e|e.to_string())?;
@@ -188,7 +197,7 @@ fn error_flow_local(raw:&[String])->Result<Value,String>{
                 "changed":receipt.changed,"complete":false,"proof_available":false,
                 "unknown_remainder":true}))
         }
-        _=>Err("usage: atto-index error-flow query DB REQUEST.json | error-flow publish-path DB REQUEST.json PATH.tsv | error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv".into())
+        _=>Err("usage: atto-index error-flow query DB REQUEST.json | error-flow publish-path DB REQUEST.json PATH.tsv | error-flow publish-obligations DB REQUEST.json OBLIGATIONS.tsv | error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv".into())
     }
 }
 

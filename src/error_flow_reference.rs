@@ -508,8 +508,8 @@ impl PartialPathInventory {
     pub fn root(&self) -> &crate::error_site_sidecar::SiteKey { &self.root }
     pub fn boundary(&self) -> BoundaryKind { self.boundary }
     pub fn events(&self) -> &[Option<RecoverableEvent>] { &self.events }
-    /// Internal structural correspondence check; does not authenticate producer facts.
-    pub(crate) fn path_nodes(&self) -> &[PathNode] { &self.nodes }
+    // Reuse the already admitted topology; child analyses must not supply replacement edges.
+    pub(crate) fn nodes(&self) -> &[PathNode] { &self.nodes }
     pub fn complete(&self) -> bool { false }
     pub fn proof_available(&self) -> bool { false }
     /// No wire-provided claim may upgrade completeness or feasibility.
