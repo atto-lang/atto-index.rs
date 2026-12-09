@@ -514,3 +514,62 @@ pub fn read_obligations(store:&Store,unit:&str,profile:Profile,generation:i64,
         Ok(Some(inv))
     })
 }
+
+
+#[cfg(test)]
+mod obligation_store_tests{
+    use super::*;
+    use crate::{facts::Unit,ingest::replace_unit,error_obligation_reference::Finding};
+    #[test]
+    fn obligation_cas_rollback_and_path_invalidation(){
+        let unit="src/calls.atto";let source="fixture\n";let profile=Profile::Compatibility;
+        let mut s=Store::open_memory().unwrap();
+        let facts=Unit{path:unit.into(),sha256:crate::update::hex_sha256(source.as_bytes()),
+            compiler:"test".into(),compiler_version:"1".into(),compiler_git_sha:None,
+            outcome:"accepted".into(),diagnostic:None,lines:1,records:vec![]};
+        replace_unit(&mut s,&facts,Some(source),8,0).unwrap();
+        let gen=s.generation().unwrap();
+        let sites=include_bytes!("../tests/fixtures/error-calls-sites-v1.tsv");
+        let calls=include_bytes!("../tests/fixtures/error-calls-v1.tsv");
+        let p=publish(&mut s,unit,profile,gen,None,sites,calls).unwrap();
+        let root=current(&s,unit,profile,gen).unwrap().unwrap().graph.lexical().sites()[0].key.clone();
+        let graph=&p.graph_sha256;
+        let path=|label:&str|format!("atto-path-outcomes-v1\t{graph}\t0\t0\t{label}\tPARTIAL\nN\t0\tTHROW\t1\nN\t1\tPROPAGATE\nZ\t2\t1\n");
+        let c=BoundaryKind::Closed;let o=BoundaryKind::Callable;
+        let cw=path("CLOSED");let ow=path("CALLABLE");
+        let cp=publish_path(&mut s,unit,profile,gen,graph,&root,c,None,cw.as_bytes()).unwrap();
+        let op=publish_path(&mut s,unit,profile,gen,graph,&root,o,None,ow.as_bytes()).unwrap();
+        let annotations=|digest:&str,nominal:char|format!("atto-error-obligations-v1\t{digest}\tPARTIAL\nS\t0\t0\t{}\nA\t1\tTRANSFER\t0\nZ\t1\t1\n",nominal.to_string().repeat(64));
+        let ca=annotations(&cp.wire_sha256,'a');let oa=annotations(&op.wire_sha256,'a');
+        assert!(read_obligations(&s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,None).unwrap().is_none());
+        let cpub=publish_obligations(&mut s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,None,ca.as_bytes()).unwrap();
+        let opub=publish_obligations(&mut s,unit,profile,gen,graph,&root,o,&op.wire_sha256,None,oa.as_bytes()).unwrap();
+        assert!(cpub.changed&&opub.changed);
+        assert_eq!(s.generation().unwrap(),gen);
+        assert!(publish_obligations(&mut s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,None,ca.as_bytes()).is_err());
+        assert!(!publish_obligations(&mut s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,Some(&cpub.wire_sha256),ca.as_bytes()).unwrap().changed);
+        assert!(read_obligations(&s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,Some(&"0".repeat(64))).is_err());
+        let current_child=|s:&Store|read_obligations(s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,Some(&cpub.wire_sha256));
+        assert!(current_child(&s).unwrap().unwrap().analyze(128).unwrap().findings.contains(&Finding::ClosedTransfer));
+        assert!(publish_obligations(&mut s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,Some(&cpub.wire_sha256),b"bad").is_err());
+        assert!(current_child(&s).unwrap().is_some());
+        assert!(!publish_path(&mut s,unit,profile,gen,graph,&root,c,Some(&cp.wire_sha256),cw.as_bytes()).unwrap().changed);
+        assert!(current_child(&s).unwrap().is_some());
+        let changed=cw.replace("PROPAGATE","RETURN");
+        // Force failure after child deletion but before parent replacement.
+        s.conn.execute_batch("CREATE TEMP TRIGGER reject_path_update BEFORE UPDATE ON error_path_inventory_v1 BEGIN SELECT RAISE(ABORT,'test rollback'); END;").unwrap();
+        assert!(publish_path(&mut s,unit,profile,gen,graph,&root,c,Some(&cp.wire_sha256),changed.as_bytes()).is_err());
+        assert!(current_child(&s).unwrap().is_some());
+        s.conn.execute_batch("DROP TRIGGER reject_path_update;").unwrap();
+        let next=publish_path(&mut s,unit,profile,gen,graph,&root,c,Some(&cp.wire_sha256),changed.as_bytes()).unwrap();
+        assert!(next.changed);
+        assert!(current_child(&s).is_err());
+        assert!(read_obligations(&s,unit,profile,gen,graph,&root,c,&next.wire_sha256,None).unwrap().is_none());
+        assert!(read_obligations(&s,unit,profile,gen,graph,&root,o,&op.wire_sha256,Some(&opub.wire_sha256)).unwrap().is_some());
+        let changed_calls=std::str::from_utf8(calls).unwrap()
+            .replace("C\t0\t0\t2\t0\t2\tTRAP\n","").replace("Z\t3","Z\t2");
+        publish(&mut s,unit,profile,gen,Some(graph),sites,changed_calls.as_bytes()).unwrap();
+        let count:i64=s.conn.query_row("SELECT count(*) FROM error_obligation_inventory_v1",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,0);
+    }
+}
