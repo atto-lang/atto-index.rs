@@ -9,6 +9,11 @@ on:
       - 'src/error_obligation_reference.rs'
       - 'src/error_obligation_sidecar.rs'
       - 'src/error_flow_reference.rs'
+      - 'schema/error_inventory_v1.sql'
+      - 'src/error_inventory_store.rs'
+      - 'src/error_query.rs'
+      - 'src/main.rs'
+      - 'tests/error_flow_cli.rs'
       - '.github/workflows/error-obligation-conservation.yml'
 permissions:
   contents: read
@@ -73,5 +78,6 @@ jobs:
           set -euo pipefail
           cargo test --locked --lib error_obligation_reference
           cargo test --locked --lib error_obligation_sidecar
+          cargo test --locked --lib error_inventory_store
           cargo test --locked --test error_flow_cli
           echo ABSTRACT_OBLIGATIONS_AND_BOUNDED_RUST_REFERENCE_ONLY
