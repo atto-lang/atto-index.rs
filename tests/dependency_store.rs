@@ -189,6 +189,31 @@ fn combined_publication_pins_reader_and_rejects_stale_writer() {
         units: &units, removed: &[], identity: "config",
         final_facts_sha256: &after, manifest: &next, reanalyzed: &receipts,
     };
+    // Independently vary the three base pins and the final fact digest.
+    // Every nonempty mismatch combination must preserve the old publication.
+    let wrong_config = hex_sha256(b"wrong-config");
+    let wrong_base_facts = hex_sha256(b"wrong-base-facts");
+    let wrong_final_facts = hex_sha256(b"wrong-final-facts");
+    for mask in 1u8..16 {
+        let bad = CombinedRefresh {
+            base_generation: if mask & 1 != 0 { 2 } else { 1 },
+            base_facts_sha256: if mask & 2 != 0 { &wrong_base_facts } else { &before },
+            base_config_sha256: Some(if mask & 4 != 0 { &wrong_config } else { &cfg }),
+            units: &units,
+            removed: &[],
+            identity: "config",
+            final_facts_sha256: if mask & 8 != 0 { &wrong_final_facts } else { &after },
+            manifest: &next,
+            reanalyzed: &receipts,
+        };
+        assert!(apply_combined(&mut writer, &bad).is_err(), "accepted mismatched pins {mask:04b}");
+        assert!(writer.conn.is_autocommit(), "leaked transaction {mask:04b}");
+        assert_eq!(writer.generation().unwrap(), 1);
+        assert_eq!(capture_fact_digest(&writer).unwrap(), before);
+        assert_eq!(current(&writer).unwrap().unwrap(), old_snapshot);
+        assert_eq!(current(&reader).unwrap().unwrap(), old_snapshot);
+        assert_eq!(current(&stale_writer).unwrap().unwrap(), old_snapshot);
+    }
     // A separate connection already owns the write lock. Admission must
     // fail without publishing facts, leaking a transaction, or changing
     // the reader's committed state. Retry after the lock is released.
