@@ -1,7 +1,7 @@
 //! Bounded single-invocation error-obligation reference, not a proof or producer.
 //! Exact nominal equality here is a restricted model, not Atto catch semantics.
 use crate::error_flow_reference::{BoundaryKind, RecoverableEvent};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const MAX_SLOTS: usize = 4;
 const MAX_NODES: usize = 256;
@@ -51,9 +51,23 @@ pub enum Finding {
     /// Candidate terminal only; never a verified proof of successful handling.
     ReturnWithoutLive, ResponseWithoutLive, CallableTransferCandidate,
 }
+/// Shortest structural evidence for a finding and (where applicable) one
+/// obligation slot. State and path are pre-action at the finding node.
+/// Slot IDs are local to this inventory; they are not source or runtime IDs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindingWitness {
+    pub finding: Finding,
+    pub slot: Option<usize>,
+    pub node: usize,
+    pub pending_slots: Vec<usize>,
+    pub claimed_slots: Vec<usize>,
+    pub node_count: usize,
+    pub nodes: Option<Vec<usize>>,
+}
 #[derive(Debug, PartialEq, Eq)]
 pub struct Report {
     pub findings: BTreeSet<Finding>,
+    pub witnesses: Vec<FindingWitness>,
     pub reachable_states: usize,
     pub possible_cycle: bool,
     pub complete: bool,
@@ -78,10 +92,39 @@ fn advance(bits:usize, action:&Action, inventory:&[Obligation])->Result<usize,Fi
     }
 }
 
+fn record(
+    witnesses:&mut BTreeMap<(Finding,Option<usize>),FindingWitness>,
+    finding:Finding,slot:Option<usize>,s:usize,width:usize,slots:usize,
+    predecessor:&[Option<usize>],max_nodes:usize,
+){
+    if witnesses.contains_key(&(finding,slot)){return;}
+    let bits=s%width;
+    let mut cursor=s;
+    let mut node_count=1;
+    let mut path=vec![s/width];
+    while let Some(p)=predecessor[cursor]{
+        node_count+=1;
+        if node_count<=max_nodes{path.push(p/width);}
+        cursor=p;
+    }
+    let nodes=if node_count<=max_nodes{path.reverse();Some(path)}else{None};
+    witnesses.insert((finding,slot),FindingWitness{finding,slot,node:s/width,
+        pending_slots:(0..slots).filter(|&i|state(bits,i)==State::Pending).collect(),
+        claimed_slots:(0..slots).filter(|&i|state(bits,i)==State::Claimed).collect(),
+        node_count,nodes});
+}
+
 /// All slots represent one occurrence per invocation. Reissue is a finding,
 /// not a silent reset: recurring loop events require a richer identity model.
 /// The supplied graph is always partial/unattested; no positive proof result.
 pub fn analyze(inventory:&[Obligation], nodes:&[Node], boundary:BoundaryKind)->Result<Report,String>{
+    analyze_with_witness_budget(inventory,nodes,boundary,64)
+}
+
+/// The witness budget affects display only, never reachability or findings.
+pub fn analyze_with_witness_budget(inventory:&[Obligation], nodes:&[Node], boundary:BoundaryKind,
+    max_nodes:usize)->Result<Report,String>{
+    if !(1..=128).contains(&max_nodes){return Err("obligation witness display budget".into());}
     if inventory.len()>MAX_SLOTS||nodes.is_empty()||nodes.len()>MAX_NODES{
         return Err("obligation graph budget".into());
     }
@@ -110,40 +153,53 @@ pub fn analyze(inventory:&[Obligation], nodes:&[Node], boundary:BoundaryKind)->R
     let width=1usize<<(inventory.len()*2);
     let mut seen=vec![false;nodes.len()*width];
     let mut indegree=vec![0usize;seen.len()];
+    let mut predecessor=vec![None;seen.len()];
     let mut successors=vec![Vec::new();seen.len()];
     let mut q=VecDeque::from([0usize]);
     seen[0]=true;
-    let mut findings=BTreeSet::new();
+    let mut witnesses=BTreeMap::new();
     while let Some(s)=q.pop_front(){
         let id=s/width;
         let bits=s%width;
+        let mut emit=|f,slot|record(&mut witnesses,f,slot,s,width,inventory.len(),&predecessor,max_nodes);
         match &nodes[id]{
             Node::Step{action,targets}=>match advance(bits,action,inventory){
-                Err(f)=>{findings.insert(f);},
+                Err(f)=>{
+                    let slot=match action{Action::Issue(i)|Action::Discharge(i)=>Some(*i),
+                        Action::Claim{slot,..}=>Some(*slot),Action::Pass=>None};
+                    emit(f,slot);
+                },
                 Ok(next_bits)=>for &t in targets{
                     let next=t*width+next_bits;
                     successors[s].push(next);
                     indegree[next]+=1;
-                    if !seen[next]{seen[next]=true;q.push_back(next);}
+                    if !seen[next]{seen[next]=true;predecessor[next]=Some(s);q.push_back(next);}
                 },
             },
             Node::Exit(exit)=>{
-                let outstanding=(0..inventory.len()).filter(|&i|live(state(bits,i))).count();
+                let live_slots:Vec<_>=(0..inventory.len()).filter(|&i|live(state(bits,i))).collect();
                 match exit{
-                    Exit::Return=>{findings.insert(if outstanding==0{Finding::ReturnWithoutLive}else{Finding::OutstandingAtReturn});},
-                    Exit::ErrorResponse=>{findings.insert(if outstanding==0{Finding::ResponseWithoutLive}else{Finding::OutstandingAtResponse});},
+                    Exit::Return|Exit::ErrorResponse=>{
+                        let (empty,nonempty)=if *exit==Exit::Return{
+                            (Finding::ReturnWithoutLive,Finding::OutstandingAtReturn)
+                        }else{(Finding::ResponseWithoutLive,Finding::OutstandingAtResponse)};
+                        if live_slots.is_empty(){emit(empty,None);}
+                        for &slot in &live_slots{emit(nonempty,Some(slot));}
+                    },
                     Exit::Transfer(slot)=>{
                         let selected=live(state(bits,*slot));
-                        if !selected{findings.insert(Finding::TransferNotLive);}
-                        if boundary==BoundaryKind::Closed{findings.insert(Finding::ClosedTransfer);}
-                        if outstanding>usize::from(selected){findings.insert(Finding::OtherOutstandingAtTransfer);}
-                        if selected&&outstanding==1&&boundary==BoundaryKind::Callable{
-                            findings.insert(Finding::CallableTransferCandidate);
+                        if !selected{emit(Finding::TransferNotLive,Some(*slot));}
+                        if boundary==BoundaryKind::Closed{emit(Finding::ClosedTransfer,Some(*slot));}
+                        for &other in &live_slots{
+                            if other!=*slot{emit(Finding::OtherOutstandingAtTransfer,Some(other));}
+                        }
+                        if selected&&live_slots.len()==1&&boundary==BoundaryKind::Callable{
+                            emit(Finding::CallableTransferCandidate,Some(*slot));
                         }
                     }
-                    Exit::Panic=>{findings.insert(Finding::PanicCleanupUnknown);},
-                    Exit::Cancel=>{findings.insert(Finding::CancelCleanupUnknown);},
-                    Exit::Gap=>{findings.insert(Finding::Gap);},
+                    Exit::Panic=>emit(Finding::PanicCleanupUnknown,None),
+                    Exit::Cancel=>emit(Finding::CancelCleanupUnknown,None),
+                    Exit::Gap=>emit(Finding::Gap,None),
                 }
             }
         }
@@ -158,7 +214,8 @@ pub fn analyze(inventory:&[Obligation], nodes:&[Node], boundary:BoundaryKind)->R
             if indegree[next]==0{q.push_back(next);}
         }
     }
-    Ok(Report{findings,reachable_states,possible_cycle:removed!=reachable_states,
+    let findings=witnesses.keys().map(|(f,_)|*f).collect();
+    Ok(Report{findings,witnesses:witnesses.into_values().collect(),reachable_states,possible_cycle:removed!=reachable_states,
         complete:false,proof_available:false})
 }
 
