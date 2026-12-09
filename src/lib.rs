@@ -12,6 +12,7 @@
 pub mod coverage;
 pub mod dependencies;
 pub mod dependency_store;
+pub mod incremental_reachability;
 pub mod proof_reference;
 pub mod escape_reference;
 pub mod facts;
