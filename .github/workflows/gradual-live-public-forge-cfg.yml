@@ -1,0 +1,57 @@
+name: Gradual Forge CFG and native arithmetic parity (public pinned source)
+on:
+  pull_request:
+    paths:
+      - 'tools/gradual-live-call-smt.mjs'
+      - 'formal/gradual_call_smt.mjs'
+      - 'tools/gradual-scalar-forge-parity.mjs'
+      - 'formal/gradual_scalar_audit.mjs'
+      - 'formal/scalar_cfg_checker.mjs'
+      - '.github/workflows/gradual-live-public-forge-cfg.yml'
+permissions:
+  contents: read
+jobs:
+  public-forge-cfg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      FORGE_HEAD: '4c45c9bd11b1e057002803d96ed3e969322d4207'
+      FORGE_TREE: '89d94901da10ced9d97a08b7eb8a8344099c0e25'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Fetch pinned public Forge tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          root="$RUNNER_TEMP/atto-forge"
+          git init -q "$root"
+          git -C "$root" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.forge.git "$FORGE_HEAD"
+          git -C "$root" checkout --detach FETCH_HEAD
+          test "$(git -C "$root" rev-parse HEAD)" = "$FORGE_HEAD"
+          test "$(git -C "$root" rev-parse 'HEAD^{tree}')" = "$FORGE_TREE"
+          test -z "$(git -C "$root" status --porcelain)"
+          printf 'PUBLIC_COMPILER_PIN atto-source.forge %s %s\n' "$FORGE_HEAD" "$FORGE_TREE"
+      - name: Build actual compiler and execute native checked status ABI
+        run: |
+          set -euo pipefail
+          cmake -S "$RUNNER_TEMP/atto-forge" -B "$RUNNER_TEMP/atto-forge-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build "$RUNNER_TEMP/atto-forge-build" --target oresforge --parallel 2
+          node tools/gradual-scalar-forge-parity.mjs "$RUNNER_TEMP/atto-forge-build/oresforge" "$(command -v c++)" --require-cfg | tee "$RUNNER_TEMP/forge-parity.log"
+          grep -Fx 'LIVE_FORGE_EXECUTED shared_fixtures=4 shared_native=8 boundary_cases=324 boundary_calls=648 success=240 overflow=75 zero=9' "$RUNNER_TEMP/forge-parity.log"
+          grep -Fx 'LIVE_FORGE_CFG_EXECUTED shared_fixtures=4 independent_cfg_models=4' "$RUNNER_TEMP/forge-parity.log"
+      - name: Execute independent compiler-derived call-site SMT obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y z3
+          node tools/gradual-live-call-smt.mjs --producer atto-source.forge "$(command -v z3)" "$RUNNER_TEMP/atto-forge-build/oresforge"
