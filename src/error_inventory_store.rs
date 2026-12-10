@@ -326,6 +326,10 @@ pub fn publish_path(store: &mut Store, unit: &str, profile: Profile, generation:
         if parent != expected_graph || crate::update::hex_sha256(old_wire) != *old_digest {
             return Err("stored path identity mismatch".into());
         }
+        // A digest proves byte identity, not valid topology or parent binding.
+        // Refuse CAS replacement of malformed prior evidence; recovery requires
+        // explicit invalidation rather than silently accepting a corrupt row.
+        PartialPathInventory::decode(old_wire, &graph, root, boundary)?;
         if old_digest == &digest {
             if old_wire.as_slice() != wire { return Err("divergent path bytes".into()); }
             tx.commit().map_err(err)?;
@@ -375,7 +379,7 @@ fn read_path(store: &Store, unit: &str, profile: Profile, generation: i64,
         let (binding, graph) = path_parent(&s.conn,unit,profile,generation,expected_graph)?;
         graph.may_origins(root, expected_graph)?;
         let Some((parent,digest,wire)) = saved_path(&s.conn,binding.unit_id,root,boundary)? else {
-            return Ok(None);
+            return if expected_path.is_some(){Err("pinned path inventory missing".into())}else{Ok(None)};
         };
         if parent != expected_graph || expected_path.is_some_and(|p| p != digest.as_str()) {
             return Err("stale path digest".into());
@@ -407,6 +411,8 @@ mod path_store_tests {
         let root = current(&s,unit,profile,gen).unwrap().unwrap().graph.lexical().sites()[0].key.clone();
         let wire = format!("atto-path-outcomes-v1\t{}\t0\t0\tCLOSED\tPARTIAL\nN\t0\tRETURN\nZ\t1\t0\n",p.graph_sha256);
         let b = BoundaryKind::Closed;
+        assert!(discover_path(&s,unit,profile,gen,&p.graph_sha256,&root,b).unwrap().is_none());
+        assert!(current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&"0".repeat(64)).is_err());
         let a = publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,None,wire.as_bytes()).unwrap();
         assert!(a.changed);
         assert!(publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,None,wire.as_bytes()).is_err());
@@ -416,12 +422,25 @@ mod path_store_tests {
         assert!(current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&"0".repeat(64)).is_err());
         assert!(publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,Some(&a.wire_sha256),b"bad").is_err());
         assert!(current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&a.wire_sha256).unwrap().is_some());
+        // A well-hashed but malformed prior row must not be treated as a valid
+        // CAS predecessor. A denied write leaves the exact prior bytes intact.
+        let malformed=b"invalid path";
+        let malformed_digest=crate::update::hex_sha256(malformed);
+        s.conn.execute("UPDATE error_path_inventory_v1 SET wire_sha256=?1,wire=?2",
+            params![malformed_digest,malformed.as_slice()]).unwrap();
+        assert!(discover_path(&s,unit,profile,gen,&p.graph_sha256,&root,b).is_err());
+        assert!(publish_path(&mut s,unit,profile,gen,&p.graph_sha256,&root,b,Some(&malformed_digest),wire.as_bytes()).is_err());
+        let persisted:(String,Vec<u8>)=s.conn.query_row("SELECT wire_sha256,wire FROM error_path_inventory_v1",[],
+            |r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(persisted,(malformed_digest,malformed.to_vec()));
+        // A graph replacement explicitly invalidates even malformed derived data.
         let changed=std::str::from_utf8(calls).unwrap()
             .replace("C\t0\t0\t2\t0\t2\tTRAP\n","").replace("Z\t3","Z\t2");
         let next=publish(&mut s,unit,profile,gen,Some(&p.graph_sha256),sites,changed.as_bytes()).unwrap();
         assert_ne!(p.graph_sha256,next.graph_sha256);
         assert!(current_path(&s,unit,profile,gen,&p.graph_sha256,&root,b,&a.wire_sha256).is_err());
-        assert!(current_path(&s,unit,profile,gen,&next.graph_sha256,&root,b,&a.wire_sha256).unwrap().is_none());
+        assert!(current_path(&s,unit,profile,gen,&next.graph_sha256,&root,b,&a.wire_sha256).is_err());
+        assert!(discover_path(&s,unit,profile,gen,&next.graph_sha256,&root,b).unwrap().is_none());
         let count:i64=s.conn.query_row("SELECT count(*) FROM error_path_inventory_v1",[],|r|r.get(0)).unwrap();
         assert_eq!(count,0);
     }
