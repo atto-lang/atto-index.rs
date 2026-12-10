@@ -9,7 +9,7 @@ import {buildLoopCallerSmt,classifyLoopCallerSmt} from '../formal/gradual_loop_c
 let producer='atto-source.rs', solver, compiler, prefix=[];
 if(process.argv[2]==='--producer'){
  [producer,solver,compiler,...prefix]=process.argv.slice(3);
- assert.ok(['atto-source.java','atto-source.cranelift'].includes(producer),'unsupported producer');
+ assert.ok(['atto-source.java','atto-source.cranelift','atto-source.js','atto-source.llvm','atto-source.forge','atto-source.net'].includes(producer),'unsupported producer');
  assert.ok(solver&&compiler);
 }else{
  assert.equal(process.argv.length,4);
