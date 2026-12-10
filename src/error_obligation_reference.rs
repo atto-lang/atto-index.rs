@@ -213,7 +213,7 @@ pub mod occurrence {
             Some((SupervisorPublisher { owner: Arc::clone(&self.owner), sender }, receiver))
         }
         pub fn retained_responsibility(&self) -> usize {
-            self.outstanding() + usize::from(self.sealed())
+            self.outstanding() + if self.sealed() { 1 } else { 0 }
         }
         pub fn new(path: String, capacity: usize, limit: u64) -> Result<Self, &'static str> {
             if !digest(&path) || !(1..=MAX_SLOTS).contains(&capacity)
