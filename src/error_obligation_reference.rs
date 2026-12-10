@@ -136,6 +136,7 @@ pub mod occurrence {
         InvalidNominal,
         Capacity,
         InternalTransition,
+        InvalidPrimary,
     }
     #[derive(Debug, PartialEq, Eq)]
     pub struct Unadmitted {
@@ -147,6 +148,8 @@ pub mod occurrence {
         sequence: u64,
         origin: Obligation,
         bits: usize,
+        // Full local occurrence identity, not merely a reusable slot.
+        primary: Option<(usize, u64)>,
     }
 
     /// Reuse the existing one-slot transition rules, not an alternate checker.
@@ -182,6 +185,26 @@ pub mod occurrence {
         /// Admit exactly once or return the original owned value without cloning.
         /// Every refusal precedes publication and leaves ledger state unchanged.
         pub fn issue_preserving(&mut self, path: &str, origin: Obligation) -> Result<Token, Unadmitted> {
+            self.issue_linked(path, origin, None)
+        }
+
+        /// A secondary cleanup error is independently accountable. Its primary
+        /// must be live in this ledger; the link pins primary provenance until
+        /// the child is retired. Refusals return the incoming owned origin.
+        pub fn issue_cleanup_preserving(&mut self, path: &str, primary: &Token, origin: Obligation) -> Result<Token, Unadmitted> {
+            if self.path != path {
+                return Err(Unadmitted { reason: RefusalReason::WrongPath, origin });
+            }
+            let Some(slot) = self.resolve(path, primary) else {
+                return Err(Unadmitted { reason: RefusalReason::InvalidPrimary, origin });
+            };
+            if !self.slots[slot].as_ref().is_some_and(|e| live(state(e.bits, 0))) {
+                return Err(Unadmitted { reason: RefusalReason::InvalidPrimary, origin });
+            }
+            self.issue_linked(path, origin, Some((slot, primary.sequence)))
+        }
+
+        fn issue_linked(&mut self, path: &str, origin: Obligation, primary: Option<(usize, u64)>) -> Result<Token, Unadmitted> {
             let reason = if self.path != path {
                 Some(RefusalReason::WrongPath)
             } else if self.issued >= self.limit {
@@ -204,7 +227,7 @@ pub mod occurrence {
                 return Err(Unadmitted { reason: RefusalReason::InternalTransition, origin });
             };
             let token = Token { owner: Rc::clone(&self.owner), slot, sequence };
-            self.slots[slot] = Some(Entry { sequence, origin, bits });
+            self.slots[slot] = Some(Entry { sequence, origin, bits, primary });
             self.issued = sequence;
             Ok(token)
         }
@@ -215,6 +238,15 @@ pub mod occurrence {
             let e = self.slots[token.slot].as_ref()?;
             (e.sequence == token.sequence).then_some(token.slot)
         }
+        /// Resolve an immediate primary even after discharge, while pinned by a child.
+        pub fn primary(&self, path: &str, child: &Token) -> Option<Token> {
+            let e = self.slots[self.resolve(path, child)?].as_ref()?;
+            let (slot, sequence) = e.primary?;
+            let token = Token { owner: Rc::clone(&self.owner), slot, sequence };
+            self.resolve(path, &token)?;
+            Some(token)
+        }
+
         pub fn effective_channel(&self, path: &str, token: &Token) -> Option<RecoverableEvent> {
             let e = self.slots[self.resolve(path, token)?].as_ref()?;
             Some(effective_channel(e.bits, std::slice::from_ref(&e.origin), 0))
@@ -240,6 +272,12 @@ pub mod occurrence {
         pub fn retire(&mut self, path: &str, token: &Token) -> bool {
             let Some(slot) = self.resolve(path, token) else { return false; };
             if self.slots[slot].as_ref().map(|e| state(e.bits, 0)) != Some(State::Discharged) {
+                return false;
+            }
+            // Discharged children still pin their primary until retirement.
+            // Because every child is issued later than its primary, links are
+            // acyclic; direct-child exclusion transitively preserves ancestry.
+            if self.slots.iter().flatten().any(|e| e.primary == Some((slot, token.sequence))) {
                 return false;
             }
             self.slots[slot] = None;
@@ -354,6 +392,70 @@ pub mod occurrence {
             assert_eq!(rejected.reason, RefusalReason::InvalidNominal);
             assert_eq!(rejected.origin.nominal.as_ptr(), storage);
             assert_eq!((ledger.issued(), ledger.outstanding()), (0, 0));
+        }
+        #[test]
+        fn nested_cleanup_preserves_primary_and_refused_origin() {
+            let p = "b".repeat(64);
+            for channel in [RecoverableEvent::Throw, RecoverableEvent::Raise, RecoverableEvent::Err] {
+                for claim_primary in [false, true] {
+                    let mut ledger = Ledger::new(p.clone(), 3, 5).unwrap();
+                    let root = ledger.issue_preserving(&p, origin()).unwrap();
+                    assert!(ledger.trap(&p, &root));
+                    if claim_primary {
+                        assert!(ledger.claim(&p, &root, RecoverableEvent::Err, origin().nominal));
+                    }
+                    let child_origin = Obligation { channel, nominal: "d".repeat(64) };
+                    let child = ledger.issue_cleanup_preserving(&p, &root, child_origin).unwrap();
+                    let leaf = ledger.issue_cleanup_preserving(&p, &child, origin()).unwrap();
+                    let link = ledger.primary(&p, &child).unwrap();
+                    assert_eq!((link.slot(), link.sequence()), (root.slot(), root.sequence()));
+                    let link = ledger.primary(&p, &leaf).unwrap();
+                    assert_eq!((link.slot(), link.sequence()), (child.slot(), child.sequence()));
+                    assert_eq!(ledger.outstanding(), 3);
+                    assert_eq!(ledger.effective_channel(&p, &root), Some(RecoverableEvent::Err));
+                    let refused = origin();
+                    let storage = refused.nominal.as_ptr();
+                    let refused = ledger.issue_cleanup_preserving(&p, &child, refused).unwrap_err();
+                    assert_eq!(refused.reason, RefusalReason::Capacity);
+                    assert_eq!(refused.origin.nominal.as_ptr(), storage);
+                    assert_eq!((ledger.issued(), ledger.outstanding()), (3, 3));
+                    if !claim_primary {
+                        assert!(ledger.claim(&p, &root, RecoverableEvent::Err, origin().nominal));
+                    }
+                    assert!(ledger.discharge(&p, &root));
+                    assert!(!ledger.retire(&p, &root));
+                    let refused = ledger.issue_cleanup_preserving(&p, &root, refused.origin).unwrap_err();
+                    assert_eq!(refused.reason, RefusalReason::InvalidPrimary);
+                    assert_eq!(refused.origin.nominal.as_ptr(), storage);
+                    assert!(ledger.claim(&p, &child, channel, "d".repeat(64)));
+                    assert!(ledger.discharge(&p, &child));
+                    assert!(!ledger.retire(&p, &child));
+                    assert!(ledger.claim(&p, &leaf, RecoverableEvent::Throw, origin().nominal));
+                    assert!(ledger.discharge(&p, &leaf));
+                    assert_eq!(ledger.outstanding(), 0);
+                    assert!(!ledger.retire(&p, &root));
+                    assert!(ledger.retire(&p, &leaf));
+                    assert!(ledger.retire(&p, &child));
+                    assert!(ledger.retire(&p, &root));
+                    let reused = ledger.issue_preserving(&p, origin()).unwrap();
+                    assert_eq!(reused.slot(), root.slot());
+                    let refused = ledger.issue_cleanup_preserving(&p, &root, refused.origin).unwrap_err();
+                    assert_eq!(refused.reason, RefusalReason::InvalidPrimary);
+                    assert_eq!(refused.origin.nominal.as_ptr(), storage);
+                    let mut foreign = Ledger::new(p.clone(), 1, 1).unwrap();
+                    let foreign_root = foreign.issue_preserving(&p, origin()).unwrap();
+                    let refused = ledger.issue_cleanup_preserving(&p, &foreign_root, refused.origin).unwrap_err();
+                    assert_eq!(refused.reason, RefusalReason::InvalidPrimary);
+                    assert_eq!(refused.origin.nominal.as_ptr(), storage);
+                    let refused = ledger.issue_cleanup_preserving(&"c".repeat(64), &reused, refused.origin).unwrap_err();
+                    assert_eq!(refused.reason, RefusalReason::WrongPath);
+                    let retry = ledger.issue_cleanup_preserving(&p, &reused, refused.origin).unwrap();
+                    assert_eq!(ledger.slots[retry.slot()].as_ref().unwrap().origin.nominal.as_ptr(), storage);
+                    assert_eq!((ledger.issued(), ledger.outstanding()), (5, 2));
+                    assert!(ledger.primary(&p, &reused).is_none());
+                    assert!(ledger.primary(&p, &leaf).is_none());
+                }
+            }
         }
         #[test]
         fn malformed_origin_and_bounds_do_not_issue() {
