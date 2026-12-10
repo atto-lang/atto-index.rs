@@ -109,6 +109,190 @@ fn advance(bits:usize, action:&Action, inventory:&[Obligation])->Result<usize,Fi
     }
 }
 
+
+/// Local structural occurrence identity. The owner is retained by every token,
+/// so even a destroyed ledger cannot have its identity reused while a token lives.
+/// Not a serialized ID, authenticated handler receipt, or cross-thread authority.
+pub mod occurrence {
+    use super::{advance, digest, effective_channel, live, state, Action, Obligation, RecoverableEvent, State, MAX_SLOTS};
+    use std::rc::Rc;
+
+    #[derive(Clone, Debug)]
+    pub struct Token {
+        owner: Rc<()>,
+        slot: usize,
+        sequence: u64,
+    }
+    impl Token {
+        pub fn slot(&self) -> usize { self.slot }
+        pub fn sequence(&self) -> u64 { self.sequence }
+    }
+
+    struct Entry {
+        sequence: u64,
+        origin: Obligation,
+        bits: usize,
+    }
+
+    /// Reuse the existing one-slot transition rules, not an alternate checker.
+    /// Bounded live storage; retired tokens cannot revive or discharge new errors.
+    pub struct Ledger {
+        owner: Rc<()>,
+        path: String,
+        slots: [Option<Entry>; MAX_SLOTS],
+        capacity: usize,
+        limit: u64,
+        issued: u64,
+    }
+    impl Ledger {
+        pub fn new(path: String, capacity: usize, limit: u64) -> Result<Self, &'static str> {
+            if !digest(&path) || !(1..=MAX_SLOTS).contains(&capacity)
+                || limit == 0 || limit > i64::MAX as u64 {
+                return Err("invalid occurrence ledger bounds");
+            }
+            Ok(Self { owner: Rc::new(()), path, slots: std::array::from_fn(|_| None),
+                capacity, limit, issued: 0 })
+        }
+
+        pub fn issued(&self) -> u64 { self.issued }
+        pub fn outstanding(&self) -> usize {
+            self.slots.iter().flatten().filter(|e| live(state(e.bits, 0))).count()
+        }
+        pub fn issue(&mut self, path: &str, origin: Obligation) -> Option<Token> {
+            if self.path != path || self.issued == self.limit || !digest(&origin.nominal) {
+                return None;
+            }
+            let slot = self.slots[..self.capacity].iter().position(Option::is_none)?;
+            let sequence = self.issued.checked_add(1)?;
+            let bits = advance(0, &Action::Issue(0), std::slice::from_ref(&origin)).ok()?;
+            let token = Token { owner: Rc::clone(&self.owner), slot, sequence };
+            self.slots[slot] = Some(Entry { sequence, origin, bits });
+            self.issued = sequence;
+            Some(token)
+        }
+        fn resolve(&self, path: &str, token: &Token) -> Option<usize> {
+            if self.path != path || !Rc::ptr_eq(&self.owner, &token.owner) || token.slot >= self.capacity {
+                return None;
+            }
+            let e = self.slots[token.slot].as_ref()?;
+            (e.sequence == token.sequence).then_some(token.slot)
+        }
+        pub fn effective_channel(&self, path: &str, token: &Token) -> Option<RecoverableEvent> {
+            let e = self.slots[self.resolve(path, token)?].as_ref()?;
+            Some(effective_channel(e.bits, std::slice::from_ref(&e.origin), 0))
+        }
+        fn apply(&mut self, path: &str, token: &Token, action: Action) -> bool {
+            let Some(slot) = self.resolve(path, token) else { return false; };
+            let Some(e) = self.slots[slot].as_mut() else { return false; };
+            let Ok(next) = advance(e.bits, &action, std::slice::from_ref(&e.origin)) else { return false; };
+            e.bits = next;
+            true
+        }
+        pub fn trap(&mut self, path: &str, token: &Token) -> bool {
+            self.apply(path, token, Action::Trap(0))
+        }
+        /// A restricted exact nominal match only. Not evidence of actual handler selection.
+        pub fn claim(&mut self, path: &str, token: &Token, channel: RecoverableEvent, nominal: String) -> bool {
+            self.apply(path, token, Action::Claim { slot: 0, channel, nominal })
+        }
+        /// Separate modeled disposition; not a proof that recovery actually ran.
+        pub fn discharge(&mut self, path: &str, token: &Token) -> bool {
+            self.apply(path, token, Action::Discharge(0))
+        }
+        pub fn retire(&mut self, path: &str, token: &Token) -> bool {
+            let Some(slot) = self.resolve(path, token) else { return false; };
+            if self.slots[slot].as_ref().map(|e| state(e.bits, 0)) != Some(State::Discharged) {
+                return false;
+            }
+            self.slots[slot] = None;
+            true
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        fn origin() -> Obligation {
+            Obligation { channel: RecoverableEvent::Throw, nominal: "a".repeat(64) }
+        }
+        #[test]
+        fn repeated_occurrence_and_sibling_conservation() {
+            let path = "b".repeat(64);
+            let stale = "c".repeat(64);
+            let mut ledger = Ledger::new(path.clone(), 2, 10002).unwrap();
+            let anchor = ledger.issue(&path, origin()).unwrap();
+            let mut other = Ledger::new(path.clone(), 2, 1).unwrap();
+            let foreign = other.issue(&path, origin()).unwrap();
+            assert_eq!((foreign.slot(),foreign.sequence()), (anchor.slot(),anchor.sequence()));
+            drop(other);
+            assert!(!ledger.trap(&path, &foreign));
+            assert!(!ledger.retire(&path, &anchor));
+            let mut old: Option<Token> = None;
+            for i in 0..10000 {
+                let t = ledger.issue(&path, origin()).unwrap();
+                assert_eq!(t.sequence(), i+2);
+                assert_ne!(t.slot(), anchor.slot());
+                assert!(ledger.issue(&path, origin()).is_none());
+                assert_eq!(ledger.issued(), i+2);
+                assert!(ledger.issue(&stale, origin()).is_none());
+                if let Some(ref o) = old {
+                    assert_eq!(o.slot(), t.slot());
+                    assert_ne!(o.sequence(), t.sequence());
+                    assert_eq!(ledger.effective_channel(&path, o), None);
+                    assert!(!ledger.trap(&path, o));
+                    assert!(!ledger.claim(&path, o, RecoverableEvent::Err, origin().nominal));
+                    assert!(!ledger.discharge(&path, o));
+                    assert!(!ledger.retire(&path, o));
+                }
+                assert_eq!(ledger.outstanding(), 2);
+                assert!(!ledger.retire(&path, &t));
+                assert!(!ledger.trap(&stale, &t));
+                assert!(ledger.trap(&path, &t));
+                assert!(!ledger.trap(&path, &t));
+                assert_eq!(ledger.effective_channel(&path, &t), Some(RecoverableEvent::Err));
+                assert!(!ledger.claim(&path, &t, RecoverableEvent::Throw, origin().nominal));
+                assert!(!ledger.claim(&path, &t, RecoverableEvent::Err, "d".repeat(64)));
+                assert!(ledger.claim(&path, &t, RecoverableEvent::Err, origin().nominal));
+                assert_eq!(ledger.outstanding(), 2);
+                assert!(!ledger.retire(&path, &t));
+                assert!(ledger.discharge(&path, &t));
+                assert!(!ledger.discharge(&path, &t));
+                assert!(ledger.retire(&path, &t));
+                assert!(!ledger.retire(&path, &t));
+                assert_eq!(ledger.outstanding(), 1);
+                assert_eq!(ledger.effective_channel(&path, &anchor), Some(RecoverableEvent::Throw));
+                old = Some(t);
+            }
+            let last = ledger.issue(&path, origin()).unwrap();
+            assert_eq!(last.sequence(), 10002);
+            assert!(ledger.claim(&path, &last, RecoverableEvent::Throw, origin().nominal));
+            assert!(ledger.discharge(&path, &last));
+            assert!(ledger.retire(&path, &last));
+            assert!(ledger.issue(&path, origin()).is_none());
+            assert_eq!(ledger.issued(), 10002);
+            assert!(ledger.claim(&path, &anchor, RecoverableEvent::Throw, origin().nominal));
+            assert!(ledger.discharge(&path, &anchor));
+            assert!(ledger.retire(&path, &anchor));
+            assert_eq!(ledger.outstanding(), 0);
+            assert!(ledger.issue(&path, origin()).is_none());
+        }
+        #[test]
+        fn malformed_origin_and_bounds_do_not_issue() {
+            let p = "b".repeat(64);
+            assert!(Ledger::new(p.clone(),0,1).is_err());
+            assert!(Ledger::new(p.clone(),MAX_SLOTS+1,1).is_err());
+            assert!(Ledger::new(p.clone(),1,0).is_err());
+            assert!(Ledger::new(p.clone(),1,(i64::MAX as u64)+1).is_err());
+            let mut ledger=Ledger::new(p.clone(),1,1).unwrap();
+            let bad = Obligation { channel: RecoverableEvent::Err, nominal: "bad".into() };
+            assert!(ledger.issue(&p,bad).is_none());
+            assert_eq!(ledger.issued(),0);
+            assert_eq!(ledger.outstanding(),0);
+            assert!(ledger.issue(&p,origin()).is_some());
+        }
+    }
+}
+
 fn record(
     witnesses:&mut BTreeMap<(Finding,Option<usize>),FindingWitness>,
     finding:Finding,slot:Option<usize>,s:usize,width:usize,slots:usize,
