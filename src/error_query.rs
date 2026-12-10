@@ -499,7 +499,7 @@ pub fn publish_obligations_local(store:&mut Store,a:&Value,wire:&[u8])->Result<V
     let root=key(a,"site")?;
     let b=path_boundary(a)?;
     let prior=if a["prior_wire_sha256"].is_null(){None}else{Some(digest(text(a,"prior_wire_sha256")?)?)};
-    let r=error_inventory_store::publish_obligations(store,unit,p,generation,graph,&root,b,path,prior,wire)?;
+    let r=error_inventory_store::publish_sparse_obligations(store,unit,p,generation,graph,&root,b,path,prior,wire)?;
     Ok(json!({"status":"PARTIAL","unit":unit,"profile":text(a,"profile")?,"generation":r.generation,
         "graph_sha256":graph,"path_sha256":path,"wire_sha256":r.wire_sha256,"site":key_json(&root),
         "boundary":text(a,"boundary")?,"changed":r.changed,"complete":false,"proof_available":false,"unknown_remainder":true}))
