@@ -129,7 +129,7 @@ pub mod occurrence {
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Refusal { InvalidPath, InvalidPrimary, PrimaryNotLive, InvalidOrigin, Capacity, SequenceExhausted }
+    pub enum Refusal { InvalidPath, InvalidPrimary, PrimaryNotLive, InvalidOrigin, Capacity, SequenceExhausted, Sealed }
 
     /// Unadmitted origin returned to the producer, not silently consumed.
     /// This is not an accepted claim or a runtime fallback receipt.
@@ -139,6 +139,25 @@ pub mod occurrence {
         pub reason: Refusal,
         pub origin: Obligation,
     }
+
+    /// A contained origin remains unresolved. No new allocation or new sequence
+    /// is needed to move the already-owned origin into this embedded cell.
+    #[derive(Debug)]
+    pub struct Contained {
+        reason: Refusal,
+        origin: Obligation,
+        primary: Option<Token>,
+    }
+    impl Contained {
+        pub fn reason(&self) -> Refusal { self.reason }
+        pub fn origin(&self) -> &Obligation { &self.origin }
+        pub fn primary(&self) -> Option<&Token> { self.primary.as_ref() }
+    }
+
+    /// Terminal containment is distinct from ordinary admission.
+    #[must_use]
+    #[derive(Debug)]
+    pub enum Admission { Accepted(Token), Contained, Unadmitted(Unadmitted) }
 
     struct Entry {
         sequence: u64,
@@ -156,6 +175,7 @@ pub mod occurrence {
         capacity: usize,
         limit: u64,
         issued: u64,
+        emergency: Option<Contained>,
     }
     impl Ledger {
         pub fn new(path: String, capacity: usize, limit: u64) -> Result<Self, &'static str> {
@@ -164,10 +184,12 @@ pub mod occurrence {
                 return Err("invalid occurrence ledger bounds");
             }
             Ok(Self { owner: Rc::new(()), path, slots: std::array::from_fn(|_| None),
-                capacity, limit, issued: 0 })
+                capacity, limit, issued: 0, emergency: None })
         }
 
         pub fn issued(&self) -> u64 { self.issued }
+        pub fn sealed(&self) -> bool { self.emergency.is_some() }
+        pub fn contained(&self) -> Option<&Contained> { self.emergency.as_ref() }
         pub fn outstanding(&self) -> usize {
             self.slots.iter().flatten().filter(|e| live(state(e.bits, 0))).count()
         }
@@ -178,9 +200,32 @@ pub mod occurrence {
         pub fn try_issue(&mut self, path: &str, origin: Obligation) -> Result<Token, Unadmitted> {
             self.issue_inner(path, origin, None)
         }
+        /// Opt-in terminal containment for logical exhaustion. Rust global allocator
+        /// OOM may abort; this API makes no claim to intercept allocator failure.
+        /// Moves an existing origin, never clones its String.
+        pub fn admit_or_contain(&mut self, path: &str, origin: Obligation) -> Admission {
+            let result = self.try_issue(path, origin);
+            self.finish_admission(result, None)
+        }
+        pub fn admit_cleanup_or_contain(&mut self, path: &str, primary: &Token, origin: Obligation) -> Admission {
+            let result = self.issue_cleanup(path, primary, origin);
+            self.finish_admission(result, Some(primary))
+        }
+        fn finish_admission(&mut self, result: Result<Token, Unadmitted>, primary: Option<&Token>) -> Admission {
+            match result {
+                Ok(token) => Admission::Accepted(token),
+                Err(denied) if matches!(denied.reason, Refusal::Capacity | Refusal::SequenceExhausted) && !self.sealed() => {
+                    self.emergency = Some(Contained { reason: denied.reason, origin: denied.origin,
+                        primary: primary.cloned() });
+                    Admission::Contained
+                }
+                Err(denied) => Admission::Unadmitted(denied),
+            }
+        }
         /// A secondary failure adds a distinct live claim linked to a live primary.
         /// A refusal preserves the original primary and returns the secondary origin.
         pub fn issue_cleanup(&mut self, path: &str, primary: &Token, origin: Obligation) -> Result<Token, Unadmitted> {
+            if self.sealed() { return Err(Unadmitted { reason: Refusal::Sealed, origin }); }
             if self.path != path {
                 return Err(Unadmitted { reason: Refusal::InvalidPath, origin });
             }
@@ -196,6 +241,7 @@ pub mod occurrence {
             self.issue_inner(path, origin, Some(primary.clone()))
         }
         fn issue_inner(&mut self, path: &str, origin: Obligation, primary: Option<Token>) -> Result<Token, Unadmitted> {
+            if self.sealed() { return Err(Unadmitted { reason: Refusal::Sealed, origin }); }
             if self.path != path {
                 return Err(Unadmitted { reason: Refusal::InvalidPath, origin });
             }
@@ -237,6 +283,7 @@ pub mod occurrence {
             Some(effective_channel(e.bits, std::slice::from_ref(&e.origin), 0))
         }
         fn apply(&mut self, path: &str, token: &Token, action: Action) -> bool {
+            if self.sealed() { return false; }
             let Some(slot) = self.resolve(path, token) else { return false; };
             let Some(e) = self.slots[slot].as_mut() else { return false; };
             let Ok(next) = advance(e.bits, &action, std::slice::from_ref(&e.origin)) else { return false; };
@@ -255,6 +302,7 @@ pub mod occurrence {
             self.apply(path, token, Action::Discharge(0))
         }
         pub fn retire(&mut self, path: &str, token: &Token) -> bool {
+            if self.sealed() { return false; }
             let Some(slot) = self.resolve(path, token) else { return false; };
             if self.slots[slot].as_ref().map(|e| state(e.bits, 0)) != Some(State::Discharged) {
                 return false;
@@ -414,6 +462,76 @@ pub mod occurrence {
                 }
             }
             assert_eq!(cases, 2400);
+        }
+
+        #[test]
+        fn emergency_containment_seals_without_consuming_later_offers() {
+            let path = "b".repeat(64);
+            let mut cases = 0;
+            for primary_channel in [RecoverableEvent::Throw, RecoverableEvent::Raise, RecoverableEvent::Err] {
+                for secondary_channel in [RecoverableEvent::Throw, RecoverableEvent::Raise, RecoverableEvent::Err] {
+                    for cleanup in [false, true] {
+                        for sequence_exhausted in [false, true] {
+                            for _ in 0..100 {
+                                let original = Obligation { channel: primary_channel, nominal: "a".repeat(64) };
+                                let secondary = Obligation { channel: secondary_channel, nominal: "d".repeat(64) };
+                                let mut l = if sequence_exhausted { Ledger::new(path.clone(), 2, 1).unwrap() }
+                                            else { Ledger::new(path.clone(), 1, 2).unwrap() };
+                                let p = l.try_issue(&path, original.clone()).unwrap();
+                                let offered = secondary.clone();
+                                let allocation = offered.nominal.as_ptr();
+                                let outcome = if cleanup { l.admit_cleanup_or_contain(&path, &p, offered) }
+                                              else { l.admit_or_contain(&path, offered) };
+                                assert!(matches!(outcome, Admission::Contained));
+                                assert!(l.sealed());
+                                let expected = if sequence_exhausted { Refusal::SequenceExhausted } else { Refusal::Capacity };
+                                let held = l.contained().unwrap();
+                                assert_eq!(held.reason(), expected);
+                                assert_eq!(held.origin(), &secondary);
+                                assert_eq!(held.origin().nominal.as_ptr(), allocation);
+                                assert_eq!(held.primary().map(Token::sequence), if cleanup { Some(p.sequence()) } else { None });
+                                let later = Obligation { channel: RecoverableEvent::Err, nominal: "e".repeat(64) };
+                                let ptr = later.nominal.as_ptr();
+                                let result = l.admit_cleanup_or_contain(&path, &p, later);
+                                let Admission::Unadmitted(rejected) = result else { panic!("second offer swallowed"); };
+                                assert_eq!(rejected.reason, Refusal::Sealed);
+                                assert_eq!(rejected.origin.nominal.as_ptr(), ptr);
+                                assert_eq!(rejected.origin.nominal, "e".repeat(64));
+                                assert_eq!(l.try_issue(&path, secondary.clone()).unwrap_err().reason, Refusal::Sealed);
+                                assert_eq!(l.issue_cleanup(&path, &p, secondary.clone()).unwrap_err().reason, Refusal::Sealed);
+                                assert!(!l.trap(&path, &p));
+                                assert!(!l.claim(&path, &p, primary_channel, original.nominal.clone()));
+                                assert!(!l.discharge(&path, &p));
+                                assert!(!l.retire(&path, &p));
+                                assert_eq!(l.origin(&path, &p), Some(&original));
+                                assert_eq!(l.effective_channel(&path, &p), Some(primary_channel));
+                                assert_eq!(l.issued(), 1);
+                                assert_eq!(l.outstanding(), 1);
+                                assert_eq!(l.contained().unwrap().origin().nominal.as_ptr(), allocation);
+                                cases += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(cases, 3600);
+        }
+
+        #[test]
+        fn invalid_offers_and_normal_admission_do_not_seal() {
+            let path = "b".repeat(64);
+            let mut l = Ledger::new(path.clone(), 2, 3).unwrap();
+            assert!(matches!(l.admit_or_contain("wrong", origin()), Admission::Unadmitted(_)));
+            assert!(!l.sealed());
+            let Admission::Accepted(p) = l.admit_or_contain(&path, origin()) else { panic!("normal admission rejected"); };
+            let mut foreign = Ledger::new(path.clone(), 2, 3).unwrap();
+            let f = foreign.try_issue(&path, origin()).unwrap();
+            assert!(matches!(l.admit_cleanup_or_contain(&path, &f, origin()), Admission::Unadmitted(_)));
+            assert!(!l.sealed());
+            let Admission::Accepted(c) = l.admit_cleanup_or_contain(&path, &p, origin()) else { panic!("normal cleanup rejected"); };
+            assert_eq!(l.primary(&path, &c).unwrap().sequence(), p.sequence());
+            assert_eq!(l.outstanding(), 2);
+            assert!(!l.sealed());
         }
 
         #[test]
