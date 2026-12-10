@@ -60,6 +60,7 @@ fn fact_receipt(unit:&Unit)->Result<String>{
         Ok(())
     }
     for record in &unit.records{
+        crate::facts::validate_semantic_fields(record)?;
         for field in ["id","fn","binding","field","callee","src","dst","guard","parent","reads","negates"]{
             if let Some(v)=record.get(field){local(v)?;}
         }
