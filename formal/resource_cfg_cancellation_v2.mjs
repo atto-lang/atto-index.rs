@@ -1,4 +1,4 @@
-import {checkResourceCfg} from "./resource_cfg_checker.mjs";
+import {checkResourceCfgWithSuspension} from "./resource_cfg_checker.mjs";
 // Strict host reference; not a complete compiler IR or liveness certificate.
 export function checkCancellationCfg(g) {
  const need=(b,m)=>{if(!b)throw Error(m)};
@@ -29,7 +29,7 @@ export function checkCancellationCfg(g) {
   need(es.every(([x])=>map.has(x)),"dangling edge");
   edges.set(b.id,es);blocks.push({id:b.id,ops,term:lowered});
  }
- const result=checkResourceCfg({...g,schema:"atto-resource-cfg-reference-v1",blocks});
+ const result=checkResourceCfgWithSuspension({...g,schema:"atto-resource-cfg-reference-v1",blocks});
  if(result.verdict!=="accept")return result;
  const pending=[[g.entry,false]],seen=new Set(),exits={return:0,throw:0,raise:0,cancel:0},exitKeys=new Set();
  for(let at=0;at<pending.length;at++){
@@ -42,5 +42,5 @@ export function checkCancellationCfg(g) {
   }
   for(const [target,c] of es)pending.push([target,cancelled||c]);
  }
- return {verdict:"accept",scope:"explicit_single_generation_resource_events_with_cancel",blocks:map.size,awaits,normal_exits:exits.return,throw_exits:exits.throw,raise_exits:exits.raise,cancel_exits:exits.cancel};
+ return {verdict:"accept",scope:"explicit_single_generation_resource_events_with_cancel",blocks:map.size,awaits,normal_exits:exits.return,throw_exits:exits.throw,raise_exits:exits.raise,cancel_exits:exits.cancel,suspensions:result.suspensions};
 }
