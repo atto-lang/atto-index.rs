@@ -128,6 +128,21 @@ pub mod occurrence {
         pub fn sequence(&self) -> u64 { self.sequence }
     }
 
+    /// Refusal does not discharge or consume the caller's original obligation.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum RefusalReason {
+        WrongPath,
+        SequenceExhausted,
+        InvalidNominal,
+        Capacity,
+        InternalTransition,
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Unadmitted {
+        pub reason: RefusalReason,
+        pub origin: Obligation,
+    }
+
     struct Entry {
         sequence: u64,
         origin: Obligation,
@@ -158,17 +173,40 @@ pub mod occurrence {
         pub fn outstanding(&self) -> usize {
             self.slots.iter().flatten().filter(|e| live(state(e.bits, 0))).count()
         }
+        /// Compatibility-only lossy admission. Responsibility-bearing callers
+        /// must use issue_preserving and retain any returned unadmitted origin.
         pub fn issue(&mut self, path: &str, origin: Obligation) -> Option<Token> {
-            if self.path != path || self.issued == self.limit || !digest(&origin.nominal) {
-                return None;
+            self.issue_preserving(path, origin).ok()
+        }
+
+        /// Admit exactly once or return the original owned value without cloning.
+        /// Every refusal precedes publication and leaves ledger state unchanged.
+        pub fn issue_preserving(&mut self, path: &str, origin: Obligation) -> Result<Token, Unadmitted> {
+            let reason = if self.path != path {
+                Some(RefusalReason::WrongPath)
+            } else if self.issued >= self.limit {
+                Some(RefusalReason::SequenceExhausted)
+            } else if !digest(&origin.nominal) {
+                Some(RefusalReason::InvalidNominal)
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                return Err(Unadmitted { reason, origin });
             }
-            let slot = self.slots[..self.capacity].iter().position(Option::is_none)?;
-            let sequence = self.issued.checked_add(1)?;
-            let bits = advance(0, &Action::Issue(0), std::slice::from_ref(&origin)).ok()?;
+            let Some(slot) = self.slots[..self.capacity].iter().position(Option::is_none) else {
+                return Err(Unadmitted { reason: RefusalReason::Capacity, origin });
+            };
+            let Some(sequence) = self.issued.checked_add(1) else {
+                return Err(Unadmitted { reason: RefusalReason::SequenceExhausted, origin });
+            };
+            let Ok(bits) = advance(0, &Action::Issue(0), std::slice::from_ref(&origin)) else {
+                return Err(Unadmitted { reason: RefusalReason::InternalTransition, origin });
+            };
             let token = Token { owner: Rc::clone(&self.owner), slot, sequence };
             self.slots[slot] = Some(Entry { sequence, origin, bits });
             self.issued = sequence;
-            Some(token)
+            Ok(token)
         }
         fn resolve(&self, path: &str, token: &Token) -> Option<usize> {
             if self.path != path || !Rc::ptr_eq(&self.owner, &token.owner) || token.slot >= self.capacity {
@@ -275,6 +313,47 @@ pub mod occurrence {
             assert!(ledger.retire(&path, &anchor));
             assert_eq!(ledger.outstanding(), 0);
             assert!(ledger.issue(&path, origin()).is_none());
+        }
+        #[test]
+        fn preserving_refusals_return_original_and_allow_retry() {
+            let p = "b".repeat(64);
+            let stale = "c".repeat(64);
+            for channel in [RecoverableEvent::Throw, RecoverableEvent::Raise, RecoverableEvent::Err] {
+                let mut ledger = Ledger::new(p.clone(), 1, 2).unwrap();
+                let anchor = ledger.issue_preserving(&p, origin()).unwrap();
+                let candidate = Obligation { channel, nominal: "d".repeat(64) };
+                let storage = candidate.nominal.as_ptr();
+                let rejected = ledger.issue_preserving(&stale, candidate).unwrap_err();
+                assert_eq!(rejected.reason, RefusalReason::WrongPath);
+                assert_eq!(rejected.origin.channel, channel);
+                assert_eq!(rejected.origin.nominal.as_ptr(), storage);
+                let rejected = ledger.issue_preserving(&p, rejected.origin).unwrap_err();
+                assert_eq!(rejected.reason, RefusalReason::Capacity);
+                assert_eq!(rejected.origin.nominal.as_ptr(), storage);
+                assert_eq!((ledger.issued(), ledger.outstanding()), (1, 1));
+                assert_eq!(ledger.effective_channel(&p, &anchor), Some(RecoverableEvent::Throw));
+                assert!(ledger.claim(&p, &anchor, RecoverableEvent::Throw, origin().nominal));
+                assert!(ledger.discharge(&p, &anchor));
+                assert!(ledger.retire(&p, &anchor));
+                let retry = ledger.issue_preserving(&p, rejected.origin).unwrap();
+                assert_eq!(retry.sequence(), 2);
+                assert_eq!(ledger.effective_channel(&p, &retry), Some(channel));
+                assert_eq!(ledger.slots[retry.slot()].as_ref().unwrap().origin.nominal.as_ptr(), storage);
+                assert!(!ledger.discharge(&p, &anchor));
+                let exhausted = origin();
+                let exhausted_storage = exhausted.nominal.as_ptr();
+                let refused = ledger.issue_preserving(&p, exhausted).unwrap_err();
+                assert_eq!(refused.reason, RefusalReason::SequenceExhausted);
+                assert_eq!(refused.origin.nominal.as_ptr(), exhausted_storage);
+                assert_eq!((ledger.issued(), ledger.outstanding()), (2, 1));
+            }
+            let mut ledger = Ledger::new(p.clone(), 1, 1).unwrap();
+            let bad = Obligation { channel: RecoverableEvent::Err, nominal: "invalid".into() };
+            let storage = bad.nominal.as_ptr();
+            let rejected = ledger.issue_preserving(&p, bad).unwrap_err();
+            assert_eq!(rejected.reason, RefusalReason::InvalidNominal);
+            assert_eq!(rejected.origin.nominal.as_ptr(), storage);
+            assert_eq!((ledger.issued(), ledger.outstanding()), (0, 0));
         }
         #[test]
         fn malformed_origin_and_bounds_do_not_issue() {
