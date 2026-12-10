@@ -621,6 +621,33 @@ pub mod occurrence {
         }
 
         #[test]
+        fn cancel_returns_original_sealed_ledger_without_discharge() {
+            let path = "b".repeat(64);
+            let mut l = Ledger::new(path.clone(), 1, 2).unwrap();
+            let (mut publisher, receiver) = l.bind_supervisor().unwrap();
+            assert!(matches!(publisher.cancel(), HandoffCancel::Empty));
+            let primary = l.try_issue(&path, origin()).unwrap();
+            let secondary = Obligation { channel: RecoverableEvent::Err, nominal: "d".repeat(64) };
+            let ptr = secondary.nominal.as_ptr();
+            assert!(matches!(l.admit_cleanup_or_contain(&path, &primary, secondary), Admission::Contained));
+            assert!(publisher.offer(l).is_ok());
+            let HandoffCancel::Returned(mut held) = publisher.cancel() else { panic!("missing cancelled ledger"); };
+            assert!(held.sealed());
+            assert_eq!(held.retained_responsibility(), 2);
+            assert_eq!(held.contained().unwrap().origin().nominal.as_ptr(), ptr);
+            assert_eq!(held.contained().unwrap().primary().unwrap().sequence(), primary.sequence());
+            assert!(!held.retire(&path, &primary));
+            assert!(matches!(publisher.cancel(), HandoffCancel::AlreadyReturned));
+            assert!(matches!(receiver.claim(), HandoffClaim::AlreadyReturned));
+            let refused = match publisher.offer(held) {
+                Err(refused) => refused,
+                Ok(()) => panic!("terminal channel reopened"),
+            };
+            assert_eq!(refused.reason, HandoffRefusal::AlreadyReturned);
+            assert_eq!(refused.value.retained_responsibility(), 2);
+        }
+
+        #[test]
         fn malformed_origin_and_bounds_do_not_issue() {
             let p = "b".repeat(64);
             assert!(Ledger::new(p.clone(),0,1).is_err());
