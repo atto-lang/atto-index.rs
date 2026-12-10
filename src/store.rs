@@ -235,6 +235,7 @@ impl Store {
             Some(v) if v == SCHEMA_VERSION.to_string() => {}
             Some(v) => return Err(format!("index schema v{v} is not supported by this build (v{SCHEMA_VERSION}); delete the index and re-run update")),
         }
+        self.conn.execute_batch(include_str!("../schema/error_inventory_incarnation_v1.sql")).map_err(err)?;
         Ok(())
     }
 
