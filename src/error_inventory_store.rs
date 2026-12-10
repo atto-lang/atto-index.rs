@@ -243,6 +243,24 @@ mod tests {
         assert_eq!(r["proof_available"],false);
         assert!(admit_checked_census(&s,UNIT,PROFILE,g,&p.graph_sha256,b"wrong",0,wire.as_bytes()).is_err());
         assert!(admit_checked_census(&s,UNIT,PROFILE,g,&p.graph_sha256,guest,1,wire.as_bytes()).is_err());
+        let old=current_pin(&s,UNIT,PROFILE,g).unwrap();
+        assert!(admit_checked_census_fenced(&s,&old,guest,0,wire.as_bytes()).is_ok());
+        let changed=std::str::from_utf8(CALLS).unwrap()
+            .replace("C\t0\t0\t2\t0\t2\tTRAP\n","").replace("Z\t3","Z\t2");
+        let b=publish(&mut s,UNIT,PROFILE,g,Some(&p.graph_sha256),SITES,changed.as_bytes()).unwrap();
+        publish(&mut s,UNIT,PROFILE,g,Some(&b.graph_sha256),SITES,CALLS).unwrap();
+        let fresh=current_pin(&s,UNIT,PROFILE,g).unwrap();
+        assert_eq!(fresh.graph_sha256,old.graph_sha256);
+        assert_ne!(fresh.epoch,old.epoch);
+        assert!(admit_checked_census_fenced(&s,&old,guest,0,wire.as_bytes()).is_err());
+        assert!(admit_checked_census_fenced(&s,&fresh,guest,0,wire.as_bytes()).is_ok());
+        // A fresh independently captured pin is required; the wire is not
+        // itself an incarnation-bearing attestation. The legacy diagnostic
+        // admission path deliberately remains digest-only.
+        assert!(admit_checked_census(&s,UNIT,PROFILE,g,&p.graph_sha256,guest,0,wire.as_bytes()).is_ok());
+        let mut foreign=fresh.clone();
+        foreign.instance=if fresh.instance=="0".repeat(32){"1".repeat(32)}else{"0".repeat(32)};
+        assert!(admit_checked_census_fenced(&s,&foreign,guest,0,wire.as_bytes()).is_err());
         replace_unit(&mut s,&facts("other.atto","other"),Some("other"),5,0).unwrap();
         assert!(admit_checked_census(&s,UNIT,PROFILE,g,&p.graph_sha256,guest,0,wire.as_bytes()).is_err());
     }
