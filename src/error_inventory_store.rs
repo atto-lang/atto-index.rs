@@ -505,7 +505,9 @@ pub fn read_obligations(store:&Store,unit:&str,profile:Profile,generation:i64,
     expected_wire:Option<&str>)->Result<Option<ObligationInventory>>{
     store.read_snapshot(|s|{
         let (binding,path)=obligation_parent(&s.conn,unit,profile,generation,expected_graph,root,boundary,expected_path)?;
-        let Some((parent,digest,wire))=saved_obligation(&s.conn,binding.unit_id,root,boundary)? else{return Ok(None)};
+        let Some((parent,digest,wire))=saved_obligation(&s.conn,binding.unit_id,root,boundary)? else{
+            return if expected_wire.is_some(){Err("pinned sparse obligation attachment missing".into())}else{Ok(None)};
+        };
         if parent!=expected_path||expected_wire.is_some_and(|w|w!=digest.as_str()){
             return Err("stale obligation digest".into());
         }
@@ -542,6 +544,7 @@ mod sparse_obligation_store_tests{
         let annotations=|digest:&str,nominal:char|format!("atto-error-obligations-v1\t{digest}\tPARTIAL\nS\t0\t0\t{}\nA\t1\tTRANSFER\t0\nZ\t1\t1\n",nominal.to_string().repeat(64));
         let ca=annotations(&cp.wire_sha256,'a');let oa=annotations(&op.wire_sha256,'a');
         assert!(read_obligations(&s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,None).unwrap().is_none());
+        assert!(read_obligations(&s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,Some(&"0".repeat(64))).is_err());
         let cpub=publish_sparse_obligations(&mut s,unit,profile,gen,graph,&root,c,&cp.wire_sha256,None,ca.as_bytes()).unwrap();
         let opub=publish_sparse_obligations(&mut s,unit,profile,gen,graph,&root,o,&op.wire_sha256,None,oa.as_bytes()).unwrap();
         assert!(cpub.changed&&opub.changed);
@@ -565,6 +568,7 @@ mod sparse_obligation_store_tests{
         assert!(next.changed);
         assert!(current_child(&s).is_err());
         assert!(read_obligations(&s,unit,profile,gen,graph,&root,c,&next.wire_sha256,None).unwrap().is_none());
+        assert!(read_obligations(&s,unit,profile,gen,graph,&root,c,&next.wire_sha256,Some(&cpub.wire_sha256)).is_err());
         assert!(read_obligations(&s,unit,profile,gen,graph,&root,o,&op.wire_sha256,Some(&opub.wire_sha256)).unwrap().is_some());
         let changed_calls=std::str::from_utf8(calls).unwrap()
             .replace("C\t0\t0\t2\t0\t2\tTRAP\n","").replace("Z\t3","Z\t2");
