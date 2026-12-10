@@ -8,6 +8,8 @@
 
 Producers emit facts the compiler itself resolved, while checking. Text scanning is not an acceptable source of facts.
 
+Callable `ret` and binding `type` must be explicit nonblank strings; callable `suspends` and binding `mutable` must be explicit JSON booleans. This also applies to partial and rejected records that are emitted. Unknown information must not become a consumer-invented empty type or `false` flag. Producers unable to supply these facts must not emit the affected declaration/binding as a v1 record. Validation applies at JSONL read and publication of in-memory units. This checks representation, not the correctness or authenticity of a compiler's inference.
+
 ## Keys
 
 Keys are **unit-local**. The consumer qualifies them as `<unit>::<key>`. `builtin:` keys are global.
