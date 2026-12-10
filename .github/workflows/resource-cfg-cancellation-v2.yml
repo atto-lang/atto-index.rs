@@ -1,0 +1,27 @@
+name: Cancellation resource CFG (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'formal/resource_cfg_checker.mjs'
+      - 'formal/resource_cfg_checker_test.mjs'
+      - 'formal/resource_cfg_cancellation_v2*.mjs'
+      - '.github/workflows/resource-cfg-cancellation-v2.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute both resource CFG profiles at exact head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node formal/resource_cfg_checker_test.mjs
+          node formal/resource_cfg_cancellation_v2_test.mjs | grep -Fx '{"cases":9261,"accepted":8,"denied":9253,"negative_controls":7}'
