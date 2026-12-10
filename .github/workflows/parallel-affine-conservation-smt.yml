@@ -1,0 +1,34 @@
+name: Parallel affine ownership conservation SMT
+on:
+  pull_request:
+    paths:
+      - 'formal/parallel_affine_conservation.smt2'
+      - 'formal/parallel_affine_conservation.expected.txt'
+      - '.github/workflows/parallel-affine-conservation-smt.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head ownership reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          sha256sum formal/parallel_affine_conservation.smt2 formal/parallel_affine_conservation.expected.txt
+          z3 -smt2 formal/parallel_affine_conservation.smt2 > "$RUNNER_TEMP/ownership.actual" 2> "$RUNNER_TEMP/ownership.stderr"
+          test ! -s "$RUNNER_TEMP/ownership.stderr"
+          diff -u formal/parallel_affine_conservation.expected.txt "$RUNNER_TEMP/ownership.actual"
+          cat "$RUNNER_TEMP/ownership.actual"
+          echo 'PARALLEL_AFFINE_CONSERVATION_PASS queries=10 unsat=7 sat=3 MODEL_ONLY'
