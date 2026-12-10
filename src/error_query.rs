@@ -1,31 +1,31 @@
 //! Read-only bounded JSON facade shared by CLI and MCP; all results are partial.
-use crate::{Result, store::Store, error_inventory_store, error_site_sidecar::{Profile, SiteKey},
+use crate::{Result, store::Store, error_inventory_store, error_site_sidecar::{Kind, Profile, SiteKey},
     error_call_sidecar::{Boundary, CallLink, HandlerCandidate, PathEnd}};
 use serde_json::{json, Value};
 
 const MAX_RESPONSE: usize = 256 * 1024;
 pub const TOOL: &str = "atto_index_error_flow";
 
-const OPS: [&str; 12] = ["snapshot","sites","origins","call_origins","selected_call",
-    "callers","origin_calls","destinations","sources","catch_origins","handlers","witness"];
+const OPS: [&str; 14] = ["snapshot","sites","origins","call_origins","selected_call",
+    "callers","origin_calls","destinations","sources","catch_origins","handlers","witness","catch_witness","coverage_gaps"];
 const BASE_FIELDS: [&str; 3] = ["op","unit","profile"];
 
 fn fields_for(op:&str)->Result<&'static [&'static str]>{
     match op{
         "snapshot"=>Ok(&[]),
-        "sites"=>Ok(&["generation","graph_sha256","offset","limit"]),
+        "sites"|"coverage_gaps"=>Ok(&["generation","graph_sha256","offset","limit"]),
         "origins"|"call_origins"|"selected_call"|"callers"|"origin_calls"|"destinations"|"sources"|"catch_origins"=>
             Ok(&["generation","graph_sha256","site","offset","limit"]),
         "handlers"=>Ok(&["generation","graph_sha256","site","depth","paths"]),
-        "witness"=>Ok(&["generation","graph_sha256","site","origin"]),
+        "witness"|"catch_witness"=>Ok(&["generation","graph_sha256","site","origin"]),
         _=>Err("unknown error flow operation".into()),
     }
 }
 fn required_for(op:&str)->Vec<&'static str>{
     let mut keys=BASE_FIELDS.to_vec();
     if op!="snapshot"{keys.extend(["generation","graph_sha256"]);}
-    if !matches!(op,"snapshot"|"sites"){keys.push("site");}
-    if op=="witness"{keys.push("origin");}
+    if !matches!(op,"snapshot"|"sites"|"coverage_gaps"){keys.push("site");}
+    if matches!(op,"witness"|"catch_witness"){keys.push("origin");}
     keys
 }
 fn schema_branches()->Vec<Value>{
@@ -41,7 +41,7 @@ fn schema_branches()->Vec<Value>{
 }
 
 pub fn tool() -> Value {
-    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); catch_origins returns conditional ordinary-throw candidates through direct local calls and requires a catch; witness requires call site and origin. Candidates are not actual execution, coverage or recovery proofs.",
+    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); catch_origins returns conditional ordinary-throw candidates through direct local calls and requires a catch; witness requires call site and origin; catch_witness requires catch site and ordinary throw origin and returns a conditional direct-only chain; coverage_gaps lists unresolved semantic evidence. Candidates are not actual execution, coverage or recovery proofs.",
       "inputSchema":{"type":"object","additionalProperties":false,
         "properties":{
           "op":{"type":"string","enum":OPS},
@@ -145,6 +145,26 @@ pub fn query(store:&Store,a:&Value)->Result<Value>{
         "snapshot"=>json!({"site_count":g.lexical().sites().len()}),
         "sites"=>page(g.lexical().sites(),offset,limit,|s|json!({
             "key":key_json(&s.key),"kind":format!("{:?}",s.kind),"function_name":s.function_name,"arity":s.arity}))?,
+        "coverage_gaps"=>{
+            // Lexical sidecars are partial even when every listed call has
+            // a selected declaration. The absence of a row is not coverage.
+            let gaps: Vec<_> = g.lexical().sites().into_iter().filter_map(|s| {
+                let reason = match s.kind {
+                    Kind::Throw|Kind::Raise|Kind::Panic => "NOMINAL_ORIGIN_UNVERIFIED",
+                    Kind::Catch => "NOMINAL_HANDLER_AND_ACTIVATION_UNVERIFIED",
+                    Kind::CallGap => "CALL_CONTEXT_OR_OPERAND_UNVERIFIED",
+                    Kind::TrapGap => "TRAP_CONVERSION_AND_OBLIGATION_UNVERIFIED",
+                    Kind::RecoverGap => "RECOVERY_BOUNDARY_UNVERIFIED",
+                    Kind::AwaitGap => "AWAIT_JOIN_OUTCOME_UNVERIFIED",
+                    Kind::TaskGap => "TASK_DOMAIN_AND_OUTCOME_UNVERIFIED",
+                    Kind::DeferGap|Kind::Finally => "CLEANUP_ROUTE_UNVERIFIED",
+                    Kind::Gap => "UNSUPPORTED_SITE",
+                    _ => return None
+                };
+                Some((s.key, reason))
+            }).collect();
+            page(gaps,offset,limit,|(k,reason)|json!({"site":key_json(k),"reason":reason}))?
+        }
         "origins"=>page(g.may_origins(&key(a,"site")?,h)?.origins,offset,limit,key_json)?,
         "call_origins"=>page(g.may_origins_at_call(&key(a,"site")?,h)?.origins,offset,limit,key_json)?,
         "selected_call"=>page(g.selected_call(&key(a,"site")?,h)?.links,offset,limit,link_json)?,
@@ -169,6 +189,12 @@ pub fn query(store:&Store,a:&Value)->Result<Value>{
                 }).collect::<Vec<_>>(),"end":end_label(p.end)
             })).collect();
             json!({"paths":paths,"truncated":r.truncated,"conditional_on_prior_catches_declining":true})
+        }
+        "catch_witness"=>{
+            let w=g.witness_for_catch(&key(a,"site")?,&key(a,"origin")?,h)?;
+            json!({"origin":key_json(&w.origin),"links":w.links.as_ref().map(|l|l.iter().map(link_json).collect::<Vec<_>>()),
+                "witness_budget_exceeded":w.witness_budget_exceeded,
+                "nominal_match":"UNKNOWN","conditional_on_prior_catches_declining":true})
         }
         "witness"=>{
             let w=g.witness_at_call(&key(a,"site")?,&key(a,"origin")?,h)?;
@@ -251,6 +277,15 @@ mod tests{
             "generation":generation,"graph_sha256":p.graph_sha256});
         let all=query(&s,&base).unwrap()["data"]["items"].as_array().unwrap().clone();
         assert_eq!(all.len(),9);
+        let mut gaps=base.clone();gaps["op"]=json!("coverage_gaps");
+        let result=query(&s,&gaps).unwrap();
+        let items=result["data"]["items"].as_array().unwrap();
+        assert_eq!(items.len(),6);
+        assert_eq!(items[0]["reason"],"CALL_CONTEXT_OR_OPERAND_UNVERIFIED");
+        assert_eq!(items[1]["reason"],"TRAP_CONVERSION_AND_OBLIGATION_UNVERIFIED");
+        assert_eq!(items[5]["reason"],"AWAIT_JOIN_OUTCOME_UNVERIFIED");
+        assert_eq!(result["unknown_remainder"],true);
+        assert_eq!(result["proof_available"],false);
         for (op,idx,count) in [("origins",0,2),("call_origins",2,1),("selected_call",2,1),
             ("callers",6,1),("origin_calls",7,3),("destinations",4,0)]{
             let mut a=base.clone();a["op"]=json!(op);a["site"]=all[idx]["key"].clone();
@@ -319,6 +354,12 @@ mod tests{
         assert_eq!(r["unknown_remainder"],true);
         assert_eq!(r["proof_available"],false);
         assert_eq!(crate::mcp::call_tool(&s,None,TOOL,&a).unwrap(),r);
+        a["op"]=json!("catch_witness");a["origin"]=all[3]["key"].clone();
+        let w=query(&s,&a).unwrap();
+        assert_eq!(w["data"]["links"],json!([]));
+        assert_eq!(w["data"]["nominal_match"],"UNKNOWN");
+        assert_eq!(w["unknown_remainder"],true);
+        a.as_object_mut().unwrap().remove("origin");
         a["op"]=json!("handlers");a["site"]=all[3]["key"].clone();
         let r=query(&s,&a).unwrap();
         assert_eq!(r["data"]["paths"][0]["handlers"][0]["nominal_match"],"UNKNOWN");
