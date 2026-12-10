@@ -359,6 +359,55 @@ impl CallInventory {
         Ok(PartialCalls { graph_sha256: self.graph_sha256.clone(), links, unknown_remainder: true })
     }
 
+    /// Conditional reverse ordinary-throw origins for an exact catch site.
+    /// Start with lexical throws and direct calls in its protected context,
+    /// then follow only DIRECT links. Every candidate assumes intervening
+    /// catches decline. No nominal match, runtime reachability or recovery
+    /// is proved. A trap stops ordinary-throw propagation; unresolved
+    /// sites, recovery, task joins and external callers remain unknown.
+    pub fn may_origins_for_catch(&self, catch: &SiteKey, expected_graph: &str)
+        -> Result<PartialOrigins, String> {
+        if expected_graph != self.graph_sha256 {
+            return Err("stale error graph".into());
+        }
+        // Also validates the exact snapshot, declaration, node and kind.
+        let lexical = self.inventory.lexical_sources(catch)?;
+        let mut origins: BTreeMap<(usize, usize, usize), SiteKey> = BTreeMap::new();
+        for key in lexical.candidates {
+            origins.insert((key.module, key.declaration, key.node), key);
+        }
+        let decl = (catch.module, catch.declaration);
+        let mut visited = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        if let Some(edges) = self.outgoing.get(&decl) {
+            for edge in edges {
+                if edge.boundary == Boundary::Direct
+                    && self.inventory.call_catch_candidates(&edge.caller)?.contains(catch) {
+                    let target = (edge.target.module, edge.target.declaration);
+                    if visited.insert(target) { queue.push_back(target); }
+                }
+            }
+        }
+        while let Some(d) = queue.pop_front() {
+            for site in &self.sites[&d] {
+                if site.kind == Kind::Throw {
+                    let key = &site.key;
+                    origins.insert((key.module, key.declaration, key.node), key.clone());
+                }
+            }
+            if let Some(edges) = self.outgoing.get(&d) {
+                for edge in edges {
+                    if edge.boundary == Boundary::Direct {
+                        let target = (edge.target.module, edge.target.declaration);
+                        if visited.insert(target) { queue.push_back(target); }
+                    }
+                }
+            }
+        }
+        Ok(PartialOrigins { graph_sha256: self.graph_sha256.clone(),
+            origins: origins.into_values().collect(), unknown_remainder: true })
+    }
+
     /// Reverse selected-declaration links only, not all dynamic callers.
     pub fn callers(&self, target: &SiteKey, expected_graph: &str) -> Result<PartialCalls, String> {
         let target = self.root(target, expected_graph)?;
@@ -536,6 +585,41 @@ F\t0\t0\t0\t61\nN\t-1\tROOT\n", Sha256::digest(source));
         assert!(g.witness_at_call(&s[1].key, &s[7].key, "stale").is_err());
         assert!(g.witness_at_call(&s[1].key, &s[8].key, h).is_err());
         assert!(g.may_calls_for_origin(&s[0].key, h).is_err());
+    }
+
+    #[test]
+    fn catch_sources_follow_only_direct_edges_and_deduplicate_cycles() {
+        let source = b"fixture\n";
+        let mut wire = format!("atto-error-sites-v1\tp.atto\t{:x}\tSTRICT\tPARTIAL\n", Sha256::digest(source));
+        let functions = [
+            "N\t-1\tROOT\nN\t0\tTRY\nN\t1\tPROTECTED\nN\t2\tTHROW\nN\t2\tCALL_GAP\nN\t2\tTRAP_GAP\nN\t1\tCATCH\nN\t6\tCALL_GAP\nN\t6\tTHROW\n",
+            "N\t-1\tROOT\nN\t0\tTHROW\nN\t0\tRAISE\nN\t0\tPANIC\nN\t0\tCALL_GAP\nN\t0\tTRAP_GAP\n",
+            "N\t-1\tROOT\nN\t0\tTHROW\nN\t0\tCALL_GAP\n",
+            "N\t-1\tROOT\nN\t0\tTHROW\n",
+            "N\t-1\tROOT\nN\t0\tTHROW\n",
+        ];
+        for (d, nodes) in functions.iter().enumerate() {
+            wire.push_str(&format!("F\t0\t{d}\t0\t66\n{nodes}E\n"));
+        }
+        wire.push_str("Z\t5\t22\n");
+        let calls = format!("atto-error-calls-v1\t{:x}\tPARTIAL\nC\t0\t0\t4\t0\t1\tDIRECT\nC\t0\t0\t5\t0\t3\tTRAP\nC\t0\t0\t7\t0\t4\tDIRECT\nC\t0\t1\t4\t0\t2\tDIRECT\nC\t0\t1\t5\t0\t3\tTRAP\nC\t0\t2\t2\t0\t1\tDIRECT\nZ\t6\n", Sha256::digest(wire.as_bytes()));
+        let g = CallInventory::decode(wire.as_bytes(), calls.as_bytes(), source, "p.atto", Profile::Strict).unwrap();
+        let sites = g.lexical().sites();
+        let h = g.graph_sha256();
+        let r = g.may_origins_for_catch(&sites[6].key, h).unwrap();
+        assert_eq!(r.origins, vec![sites[3].key.clone(), sites[10].key.clone(), sites[16].key.clone()]);
+        assert!(r.unknown_remainder);
+        assert!(g.may_origins_for_catch(&sites[6].key, "stale").is_err());
+        assert!(g.may_origins_for_catch(&sites[3].key, h).is_err());
+        let mut foreign = sites[6].key.clone();
+        foreign.snapshot = "foreign".into();
+        assert!(g.may_origins_for_catch(&foreign, h).is_err());
+        // Removing the only protected direct entry eliminates remote candidates.
+        let changed = calls.replace("C\t0\t0\t4\t0\t1\tDIRECT\n", "").replace("Z\t6", "Z\t5");
+        let other = CallInventory::decode(wire.as_bytes(), changed.as_bytes(), source, "p.atto", Profile::Strict).unwrap();
+        assert!(other.may_origins_for_catch(&sites[6].key, h).is_err());
+        assert_eq!(other.may_origins_for_catch(&sites[6].key, other.graph_sha256()).unwrap().origins,
+            vec![sites[3].key.clone()]);
     }
 
     #[test]
