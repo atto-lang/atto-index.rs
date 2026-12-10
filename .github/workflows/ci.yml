@@ -8,8 +8,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Web boundary model and browser asset
         run: |
+          python3 tests/parity/vector_projection.py
+          python3 -O tests/parity/vector_projection.py
+          python3 tests/parity/triad_admission.py
+          python3 tests/parity/frozen_inputs.py
+          python3 -O tests/parity/frozen_inputs.py
+          python3 tests/parity/pair_inventory.py
+          python3 -O tests/parity/pair_inventory.py
+          python3 tests/parity/test_extended_inventory.py
+          python3 -O tests/parity/test_extended_inventory.py
+          python3 -B tests/parity/test_pair_digest.py
+          python3 -B -O tests/parity/test_pair_digest.py
+          python3 tests/parity/bounded_process.py
+          python3 -O tests/parity/bounded_process.py
           python3 proofs/pr-priority-owner-model.py
-          python3 formal/web_policy_model.py
+          python3 -O tests/parity/triad_admission.py
           node formal/aql_policy_model.mjs
           node formal/coverage_link_model.mjs
           python3 formal/coverage_site_model.py
@@ -17,10 +30,26 @@ jobs:
           python3 formal/dependency_transaction.py
           python3 formal/dependency_edges.py
           python3 -O formal/dependency_edges.py
+          python3 formal/web_policy_model.py
           node tests/web_browser.test.js
-          node formal/borrow_forwarding_model.mjs
           node formal/source_bound_model.mjs
+          node formal/borrow_forwarding_model.mjs
           node formal/straightline_scalar_cfg_semantics.mjs
+          node tests/parity/cyclic_dominance_exhaustive_reference.mjs
+          node tests/parity/cyclic_ssa_reference.mjs
+          node tests/parity/loop_carried_swap_reference.mjs
+          node tests/parity/ssa_parallel_edge_exhaustive_reference.mjs
+      - name: Verify five-producer pair inventory
+        run: |
+          sudo apt-get update && sudo apt-get install -y z3
+          z3 -smt2 formal/parity_pair_inventory.smt2 > /tmp/parity-pairs
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/parity-pairs
+          z3 -smt2 formal/parity_seven_inventory.smt2 > /tmp/parity-seven
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/parity-seven
+          z3 -smt2 formal/parity_pair_rank.smt2 > /tmp/parity-rank
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat | diff - /tmp/parity-rank
+          z3 -smt2 formal/reachability_addition.smt2 > /tmp/reachability-proof
+          printf '%s\\n' unsat unsat unsat unsat sat sat | diff - /tmp/reachability-proof
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |

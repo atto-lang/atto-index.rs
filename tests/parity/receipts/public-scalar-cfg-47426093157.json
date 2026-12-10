@@ -1,0 +1,191 @@
+{
+  "schema": "atto-public-scalar-cfg-execution-receipt-v1",
+  "scope": "Selected one-block integer receipt evaluation; not graph isomorphism, guest execution, private consumer execution or merge authorization.",
+  "carrier": {
+    "repository": "ores-dummy-org-3/atto-ci",
+    "pr": 54,
+    "head": "660dd43f767f85131ad07dd0823550a22230c4fd",
+    "workflow_blob": "89927a7c07c6abe09f22a0d56e003862998a92e4",
+    "run_id": 47426093157,
+    "job_id": 145366867574,
+    "conclusion": "success"
+  },
+  "producers": [
+    {
+      "producer": "rs",
+      "repository": "atto-lang/atto-source.rs",
+      "commit": "99935937ddf914c82f517264c453c184e3b39708",
+      "tree": "b8f54608643584be6aa3898c19e1e717056f82da"
+    },
+    {
+      "producer": "java",
+      "repository": "atto-lang/atto-source.java",
+      "commit": "6eb6170ccca2e5785ea4caa45531f450dd3c0ca8",
+      "tree": "60efa0f18561a72c1c54ab266f09fdba9363c78a"
+    },
+    {
+      "producer": "llvm",
+      "repository": "atto-lang/atto-source.llvm",
+      "commit": "7be7f6d21936e3c489d77c2b417a75f030b0d485",
+      "tree": "125d1d3937f6a2e8f0fb4ab68a77d2fefb28b8bd"
+    },
+    {
+      "producer": "js",
+      "repository": "atto-lang/atto-source.js",
+      "commit": "95bdcf40e47c7d5553bf16eea873fb48db107687",
+      "tree": "7b461d320420b2093a8ceb9f9ccacfaabca10252"
+    },
+    {
+      "producer": "cranelift",
+      "repository": "atto-lang/atto-source.cranelift",
+      "commit": "480b23d827d999625d411cfd27dfe58f78573d2e",
+      "tree": "622c3ae2616b7abccca731d084ed42869175b310"
+    },
+    {
+      "producer": "forge",
+      "repository": "atto-lang/atto-source.forge",
+      "commit": "6840e46919eeb2debb30c934aab2c0cfe726fa4f",
+      "tree": "5d2cdddb6014e7d82672ac1fe667c40dca77ef96"
+    },
+    {
+      "producer": "net",
+      "repository": "atto-lang/atto-source.net",
+      "commit": "a2e27361b8bf7874be2ec4306639a7a1f2a9d22b",
+      "tree": "1705b7a2ffec791c757976ddc3398570a51072bd"
+    }
+  ],
+  "fixture_outputs": [
+    {
+      "fixture": "literal",
+      "producer": "rs",
+      "result": 42,
+      "raw_json_sha256": "70a6307e6b925387dfba448ea56b2cf8aaf2f6c30ebe06a6defa840ff6ca4aef"
+    },
+    {
+      "fixture": "literal",
+      "producer": "java",
+      "result": 42,
+      "raw_json_sha256": "77d62b056421b1e5244a94ef89ee4816678affef65e4373af69a8061ab495917"
+    },
+    {
+      "fixture": "literal",
+      "producer": "llvm",
+      "result": 42,
+      "raw_json_sha256": "3eff3339f63e5a2352f95ba3460577585d34b39434640e202ec5b7d15ce85c69"
+    },
+    {
+      "fixture": "literal",
+      "producer": "js",
+      "result": 42,
+      "raw_json_sha256": "ebe68e7a12ffd457d5ca444b4350b2e016bb681b41b03fc666e320d0a96d7fde"
+    },
+    {
+      "fixture": "literal",
+      "producer": "cranelift",
+      "result": 42,
+      "raw_json_sha256": "25199996dd7df6995ae8c00facbcdc86cc589c736bb461df6e812be08308f4ed"
+    },
+    {
+      "fixture": "literal",
+      "producer": "forge",
+      "result": 42,
+      "raw_json_sha256": "665d7811e491ca5282ae7e85f85f393bdb6b18bb7af174cfb678dc0896c52699"
+    },
+    {
+      "fixture": "literal",
+      "producer": "net",
+      "result": 42,
+      "raw_json_sha256": "4b113d9bfa566f28f89901535ff22ab6fd0c9b9b4b9022656b47ec15aa769bab"
+    },
+    {
+      "fixture": "order",
+      "producer": "rs",
+      "result": 21,
+      "raw_json_sha256": "0f18a7f086874155b0628f99326cae362138ac823a03613ff3fc628d58dec661"
+    },
+    {
+      "fixture": "order",
+      "producer": "java",
+      "result": 21,
+      "raw_json_sha256": "9a08c760b326b693885945fb5ee81c32bf27176da35435d82a21ccd6d3533a8c"
+    },
+    {
+      "fixture": "order",
+      "producer": "llvm",
+      "result": 21,
+      "raw_json_sha256": "f63b4d823d8bac27fedd431c7f036e68c5809c955ad421fed893dd82656c2978"
+    },
+    {
+      "fixture": "order",
+      "producer": "js",
+      "result": 21,
+      "raw_json_sha256": "622c793a8f2a93a3abb922df17d45e1e762ebbd8f7308302eddf231205e25480"
+    },
+    {
+      "fixture": "order",
+      "producer": "cranelift",
+      "result": 21,
+      "raw_json_sha256": "003a4338c54324b6924f9e92a571a429022b150beb00a1c6fa2c17db23fdcaee"
+    },
+    {
+      "fixture": "order",
+      "producer": "forge",
+      "result": 21,
+      "raw_json_sha256": "f5042fa582219235b8f1d6a995795631cfb6c0636ab00f93f73b42159f440dca"
+    },
+    {
+      "fixture": "order",
+      "producer": "net",
+      "result": 21,
+      "raw_json_sha256": "ca68b3df991a2c0ab5da87cf40808ebd59c66552bca9804be450b1a8b9d9ad6f"
+    },
+    {
+      "fixture": "nested",
+      "producer": "rs",
+      "result": 22,
+      "raw_json_sha256": "0c2488c037cc618f1f927a54974b643a39fba2db3b9a0b70246e6a77bedad6bf"
+    },
+    {
+      "fixture": "nested",
+      "producer": "java",
+      "result": 22,
+      "raw_json_sha256": "b666abe19c498e3f5bd6701b934ee42bd0e1496faf3b7d9196a338b9052e14fc"
+    },
+    {
+      "fixture": "nested",
+      "producer": "llvm",
+      "result": 22,
+      "raw_json_sha256": "373adf6a43b56802ca4b9b6b28ed2e69c435574838d919045d257ebd5f0de102"
+    },
+    {
+      "fixture": "nested",
+      "producer": "js",
+      "result": 22,
+      "raw_json_sha256": "a9ceaa491cce84391cecaffa93cfd3d6959d04273e5354a0177aa56811ccb3f0"
+    },
+    {
+      "fixture": "nested",
+      "producer": "cranelift",
+      "result": 22,
+      "raw_json_sha256": "c645f0747f8855647848406dbc30c0e5d84cb1a6b1c2f165a40fea75bbefc4b0"
+    },
+    {
+      "fixture": "nested",
+      "producer": "forge",
+      "result": 22,
+      "raw_json_sha256": "9895ab52d92e3082bf712e67924f9fffd8ee7a40ecc35dffc277a602794a5413"
+    },
+    {
+      "fixture": "nested",
+      "producer": "net",
+      "result": 22,
+      "raw_json_sha256": "b1b8d54e202c1e21a2b6cf44453c80184d4493ffd9aaf1717184c182cd9faa58"
+    }
+  ],
+  "summary": {
+    "pairs": 63,
+    "required": 63,
+    "controls": 63,
+    "failures": []
+  }
+}

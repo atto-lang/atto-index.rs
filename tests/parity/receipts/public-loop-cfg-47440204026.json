@@ -1,0 +1,168 @@
+{
+  "schema": "atto-public-cfg-execution-receipt-v1",
+  "profile": "loop",
+  "carrier": {
+    "repository": "ores-dummy-org-3/atto-ci",
+    "head": "11f48805207c5f095b258f683d6c982b15c4d68d",
+    "run_id": 47440204026,
+    "job_id": 145415655670,
+    "conclusion": "failure"
+  },
+  "producers": [
+    {
+      "producer": "rs",
+      "commit": "e7d58347296054b514e098d703a741b410ace960",
+      "tree": "c8a34142637814dd26b79fe7de247608899dee0d"
+    },
+    {
+      "producer": "java",
+      "commit": "6eb6170ccca2e5785ea4caa45531f450dd3c0ca8",
+      "tree": "60efa0f18561a72c1c54ab266f09fdba9363c78a"
+    },
+    {
+      "producer": "llvm",
+      "commit": "b29f79dfb80d2f519c598494e053181f61f9e3e2",
+      "tree": "59dd9bb670fed4378c389a469141c43b8c139cbd"
+    },
+    {
+      "producer": "js",
+      "commit": "5c33c3727e0e781a3ac83da80e9d526b11cc766b",
+      "tree": "fa30652c27460a83e0f02c4e8cfac88fc2488aa2"
+    },
+    {
+      "producer": "cranelift",
+      "commit": "6e65533a0df9ba6ae9be558da83196d96ef28ee0",
+      "tree": "9fc235ca24c17082c6bc9652ff7857a03e33c27a"
+    },
+    {
+      "producer": "forge",
+      "commit": "2ea3538c1fae5fe920daa9b0fd2de0a368164556",
+      "tree": "df441fbb57860fc49721c86be1592f3a058566f9"
+    },
+    {
+      "producer": "net",
+      "commit": "a2e27361b8bf7874be2ec4306639a7a1f2a9d22b",
+      "tree": "1705b7a2ffec791c757976ddc3398570a51072bd"
+    }
+  ],
+  "fixture_outputs": [
+    {
+      "fixture": "counter",
+      "producer": "rs",
+      "result": 10,
+      "raw_json_sha256": "a9d276c082e6f19d6d7510dd9be8aaa7625df9f156b0f52894484a7d47269648"
+    },
+    {
+      "fixture": "counter",
+      "producer": "net",
+      "result": 10,
+      "raw_json_sha256": "ea9aba234dad46f35838ec8d88a19a472cad664b35a5e031fce63b0a5caf2f3f"
+    },
+    {
+      "fixture": "zero",
+      "producer": "rs",
+      "result": 0,
+      "raw_json_sha256": "aec087e16a757720d311c7bf3d84d14607900f1ff6f971856e3a9b2b8df0eb67"
+    },
+    {
+      "fixture": "zero",
+      "producer": "net",
+      "result": 0,
+      "raw_json_sha256": "2cab2f8fdc829121addeac78a3f331a08863ae0cd940c2c9ebbedfebc07f0c4d"
+    },
+    {
+      "fixture": "swap",
+      "producer": "rs",
+      "result": 9,
+      "raw_json_sha256": "7f5bf1c528b16735044962e8bcd0b1387b8cc3a3cc7464a4c2deecbdda886f55"
+    },
+    {
+      "fixture": "swap",
+      "producer": "net",
+      "result": 9,
+      "raw_json_sha256": "3a5d770f0adbc56a3727ded02f07b56cea4cc595d37f97ea370d2dc2f4198955"
+    }
+  ],
+  "summary": {
+    "pairs": 3,
+    "required": 63,
+    "controls": 18,
+    "failures": [
+      [
+        "counter",
+        "java",
+        "('compiler rejection', 1, b'oreslang: ATTO_STRICT_INVALID_EQUALITY_TOKEN at 1:42: use eq / neq / !eq\\n')"
+      ],
+      [
+        "counter",
+        "llvm",
+        "('compiler rejection', 1, b'LLVM index pilot: source rejected or unsupported profile\\n')"
+      ],
+      [
+        "counter",
+        "js",
+        "('compiler rejection', 1, b'error: program v2: E_ORDINARY_LOOP_PROFILE: unsupported loop statement at 1:50\\n')"
+      ],
+      [
+        "counter",
+        "cranelift",
+        "('compiler rejection', 1, b'orescranelift: E_PIPE_PARSE expected ^\\n')"
+      ],
+      [
+        "counter",
+        "forge",
+        "('compiler rejection', 1, b'oresforge: unexpected token at byte 33\\n')"
+      ],
+      [
+        "zero",
+        "java",
+        "('compiler rejection', 1, b'oreslang: ATTO_STRICT_INVALID_EQUALITY_TOKEN at 1:42: use eq / neq / !eq\\n')"
+      ],
+      [
+        "zero",
+        "llvm",
+        "('compiler rejection', 1, b'LLVM index pilot: source rejected or unsupported profile\\n')"
+      ],
+      [
+        "zero",
+        "js",
+        "('compiler rejection', 1, b'error: program v2: E_ORDINARY_LOOP_PROFILE: unsupported loop statement at 1:49\\n')"
+      ],
+      [
+        "zero",
+        "cranelift",
+        "('compiler rejection', 1, b'orescranelift: E_PIPE_PARSE expected ^\\n')"
+      ],
+      [
+        "zero",
+        "forge",
+        "('compiler rejection', 1, b'oresforge: unexpected token at byte 33\\n')"
+      ],
+      [
+        "swap",
+        "java",
+        "('compiler rejection', 1, b'oreslang: ATTO_STRICT_INVALID_EQUALITY_TOKEN at 1:72: use eq / neq / !eq\\n')"
+      ],
+      [
+        "swap",
+        "llvm",
+        "('compiler rejection', 1, b'LLVM index pilot: source rejected or unsupported profile\\n')"
+      ],
+      [
+        "swap",
+        "js",
+        "('compiler rejection', 1, b'error: program v2: E_ORDINARY_LOOP_PROFILE: unsupported loop statement at 1:98\\n')"
+      ],
+      [
+        "swap",
+        "cranelift",
+        "('compiler rejection', 1, b'orescranelift: E_PIPE_PARSE expected ^\\n')"
+      ],
+      [
+        "swap",
+        "forge",
+        "('compiler rejection', 1, b'oresforge: unexpected token at byte 63\\n')"
+      ]
+    ]
+  }
+}
