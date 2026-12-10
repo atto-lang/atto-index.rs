@@ -408,6 +408,71 @@ impl CallInventory {
             origins: origins.into_values().collect(), unknown_remainder: true })
     }
 
+    /// Shortest conditional ordinary-throw witness from the exact protected
+    /// catch context to an origin. Empty links mean a local lexical candidate;
+    /// None means no known witness, never proof of absence. Edges are ordered
+    /// outer-to-inner and never cross a trap or invent a task-join relation.
+    pub fn witness_for_catch(&self, catch: &SiteKey, origin: &SiteKey, expected_graph: &str)
+        -> Result<PartialWitness, String> {
+        let destination = self.explicit_origin_decl(origin, expected_graph)?;
+        let lexical = self.inventory.lexical_sources(catch)?;
+        let entry = &self.sites[&destination][origin.node];
+        if entry.kind != Kind::Throw { return Err("not an ordinary throw origin".into()); }
+        let mut result = PartialWitness { graph_sha256: self.graph_sha256.clone(),
+            origin: origin.clone(), links: None, witness_budget_exceeded: false, unknown_remainder: true };
+        if lexical.candidates.contains(origin) {
+            result.links = Some(Vec::new());
+            return Ok(result);
+        }
+        let decl = (catch.module, catch.declaration);
+        let mut visited = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        // predecessor records None for the first edge's parent, including
+        // recursive entry back into the declaration containing the catch.
+        let mut predecessor: BTreeMap<Decl, (Option<Decl>, CallLink)> = BTreeMap::new();
+        if let Some(edges) = self.outgoing.get(&decl) {
+            for edge in edges {
+                if edge.boundary != Boundary::Direct
+                    || !self.inventory.call_catch_candidates(&edge.caller)?.contains(catch) {
+                    continue;
+                }
+                let target = (edge.target.module, edge.target.declaration);
+                if visited.insert(target) {
+                    predecessor.insert(target, (None, edge.clone()));
+                    queue.push_back(target);
+                }
+            }
+        }
+        while let Some(d) = queue.pop_front() {
+            if d == destination { break; }
+            if let Some(edges) = self.outgoing.get(&d) {
+                for edge in edges {
+                    if edge.boundary != Boundary::Direct { continue; }
+                    let target = (edge.target.module, edge.target.declaration);
+                    if visited.insert(target) {
+                        predecessor.insert(target, (Some(d), edge.clone()));
+                        queue.push_back(target);
+                    }
+                }
+            }
+        }
+        if !visited.contains(&destination) { return Ok(result); }
+        let mut cursor = destination;
+        let mut links = Vec::new();
+        loop {
+            if links.len() == 64 {
+                result.witness_budget_exceeded = true;
+                return Ok(result);
+            }
+            let (parent, edge) = predecessor.get(&cursor).ok_or("missing catch witness predecessor")?;
+            links.push(edge.clone());
+            match parent { Some(p) => cursor = *p, None => break }
+        }
+        links.reverse();
+        result.links = Some(links);
+        Ok(result)
+    }
+
     /// Reverse selected-declaration links only, not all dynamic callers.
     pub fn callers(&self, target: &SiteKey, expected_graph: &str) -> Result<PartialCalls, String> {
         let target = self.root(target, expected_graph)?;
@@ -609,6 +674,21 @@ F\t0\t0\t0\t61\nN\t-1\tROOT\n", Sha256::digest(source));
         let r = g.may_origins_for_catch(&sites[6].key, h).unwrap();
         assert_eq!(r.origins, vec![sites[3].key.clone(), sites[10].key.clone(), sites[16].key.clone()]);
         assert!(r.unknown_remainder);
+        let local = g.witness_for_catch(&sites[6].key, &sites[3].key, h).unwrap();
+        assert_eq!(local.links, Some(Vec::new()));
+        let remote = g.witness_for_catch(&sites[6].key, &sites[16].key, h).unwrap();
+        assert!(remote.unknown_remainder && !remote.witness_budget_exceeded);
+        let links = remote.links.unwrap();
+        assert_eq!(links.iter().map(|l| l.caller.clone()).collect::<Vec<_>>(),
+            vec![sites[4].key.clone(), sites[13].key.clone()]);
+        assert!(links.iter().all(|l| l.boundary == Boundary::Direct));
+        for i in [8, 19, 21] { // same catch body, trapped callee, unrelated callee
+            let w = g.witness_for_catch(&sites[6].key, &sites[i].key, h).unwrap();
+            assert!(w.links.is_none() && w.unknown_remainder);
+        }
+        assert!(g.witness_for_catch(&sites[6].key, &sites[11].key, h).is_err()); // raise
+        assert!(g.witness_for_catch(&sites[6].key, &sites[12].key, h).is_err()); // panic
+        assert!(g.witness_for_catch(&sites[6].key, &sites[16].key, "stale").is_err());
         assert!(g.may_origins_for_catch(&sites[6].key, "stale").is_err());
         assert!(g.may_origins_for_catch(&sites[3].key, h).is_err());
         let mut foreign = sites[6].key.clone();
