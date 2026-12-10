@@ -546,3 +546,260 @@ mod tests{
     }
 
 }
+
+
+/// Partial obligation annotation of an already decoded path graph.
+/// The wire never supplies independent edges or terminal kinds. This prevents
+/// a producer from silently deleting a parent route or inventing a new one.
+/// Nominal digests and claim/discharge annotations are still untrusted facts,
+/// not proof that a compiler or runtime performed those operations.
+#[derive(Clone, Debug)]
+pub struct PathObligations {
+    parent_sha256: String,
+    wire_sha256: String,
+    boundary: BoundaryKind,
+    slots: Vec<Obligation>,
+    origin_nodes: Vec<usize>,
+    nodes: Vec<Node>,
+}
+
+fn wire_number(s:&str,max:usize)->Result<usize,String>{
+    if s.is_empty()||s.len()>4||!s.bytes().all(|b|b.is_ascii_digit())
+        ||(s.len()>1&&s.starts_with('0')){
+        return Err("noncanonical obligation integer".into());
+    }
+    let n=s.parse::<usize>().map_err(|_|"invalid obligation integer".to_string())?;
+    if n>max{return Err("obligation integer budget".into());}
+    Ok(n)
+}
+fn wire_channel(s:&str)->Result<RecoverableEvent,String>{
+    match s{"THROW"=>Ok(RecoverableEvent::Throw),"RAISE"=>Ok(RecoverableEvent::Raise),
+        "ERR"=>Ok(RecoverableEvent::Err),_=>Err("unknown obligation channel".into())}
+}
+
+impl PathObligations {
+    /// Grammar:
+    /// atto-path-obligations-v1 TAB parent_wire_sha256 TAB PARTIAL LF
+    /// O TAB slot TAB parent_event_node TAB channel TAB nominal_digest LF
+    /// N TAB node TAB PASS|ISSUE|TRAP|CLAIM|DISCHARGE|RETURN|RESPONSE|
+    ///     TRANSFER|PANIC|CANCEL|GAP [action-specific operands] LF
+    /// Z TAB slot_count TAB node_count LF
+    /// Every parent event must have exactly one slot in ascending node order,
+    /// and every parent node must have exactly one annotation in node order.
+    pub fn decode(wire:&[u8],parent:&crate::error_flow_reference::PartialPathInventory)
+        ->Result<Self,String>{
+        use crate::error_flow_reference::PathNode;
+        if wire.len()>65536||!wire.is_ascii()||parent.nodes().len()>MAX_NODES{
+            return Err("obligation wire or parent budget".into());
+        }
+        let text=std::str::from_utf8(wire).map_err(|_|"invalid obligation wire".to_string())?;
+        let mut lines=text.strip_suffix('\n').ok_or("missing obligation newline")?.split('\n');
+        let expected=format!("atto-path-obligations-v1\t{}\tPARTIAL",parent.wire_sha256());
+        if lines.next()!=Some(expected.as_str()){return Err("obligation parent mismatch".into());}
+        let origins:Vec<_>=parent.events().iter().enumerate().filter_map(|(i,c)|c.map(|c|(i,c))).collect();
+        if origins.len()>MAX_SLOTS{return Err("obligation slot budget".into());}
+        let mut slots=Vec::new();
+        for (slot,&(origin,channel)) in origins.iter().enumerate(){
+            let line=lines.next().ok_or("missing obligation origin")?;
+            if line.len()>256{return Err("obligation line budget".into());}
+            let fields:Vec<_>=line.split('\t').collect();
+            match fields.as_slice(){
+                ["O",s,n,c,nominal] if wire_number(s,MAX_SLOTS-1)?==slot
+                    &&wire_number(n,MAX_NODES-1)?==origin&&wire_channel(c)?==channel&&digest(nominal)=>{
+                    slots.push(Obligation{channel,nominal:(*nominal).to_owned()});
+                },
+                _=>return Err("obligation origin mismatch".into()),
+            }
+        }
+        let mut nodes=Vec::new();
+        for (id,node) in parent.nodes().iter().enumerate(){
+            let line=lines.next().ok_or("missing obligation annotation")?;
+            if line.len()>256{return Err("obligation line budget".into());}
+            let fields:Vec<_>=line.split('\t').collect();
+            let ["N",n,kind,rest @ ..]=fields.as_slice() else{return Err("invalid obligation annotation".into());};
+            if wire_number(n,MAX_NODES-1)?!=id{return Err("unordered obligation annotation".into());}
+            let slot=|s:&str|->Result<usize,String>{
+                let v=wire_number(s,MAX_SLOTS-1)?;
+                if v>=slots.len(){return Err("unknown obligation slot".into());}
+                Ok(v)
+            };
+            let item=match node{
+                PathNode::Step{targets,..}=>{
+                    let action=if parent.events()[id].is_some(){
+                        match (*kind,rest){
+                            ("ISSUE",[s])=>{
+                                let v=slot(s)?;
+                                if origins[v].0!=id{return Err("issue origin mismatch".into());}
+                                Action::Issue(v)
+                            },
+                            _=>return Err("parent error event requires issue".into()),
+                        }
+                    }else{
+                        match (*kind,rest){
+                            ("PASS",[])=>Action::Pass,
+                            ("TRAP",[s])=>Action::Trap(slot(s)?),
+                            ("CLAIM",[s,c,d]) if digest(d)=>Action::Claim{slot:slot(s)?,channel:wire_channel(c)?,nominal:(*d).to_owned()},
+                            ("DISCHARGE",[s])=>Action::Discharge(slot(s)?),
+                            _=>return Err("invalid non-event annotation".into()),
+                        }
+                    };
+                    Node::Step{action,targets:targets.clone()}
+                },
+                terminal=>{
+                    let exit=match (terminal,*kind,rest){
+                        (PathNode::Return,"RETURN",[])=>Exit::Return,
+                        (PathNode::ErrorResponse,"RESPONSE",[])=>Exit::ErrorResponse,
+                        (PathNode::Propagate,"TRANSFER",[s])=>Exit::Transfer(slot(s)?),
+                        (PathNode::Panic,"PANIC",[])=>Exit::Panic,
+                        (PathNode::Cancelled,"CANCEL",[])=>Exit::Cancel,
+                        (PathNode::Pending|PathNode::Gap,"GAP",[])=>Exit::Gap,
+                        _=>return Err("obligation terminal mismatch".into()),
+                    };
+                    Node::Exit(exit)
+                }
+            };
+            nodes.push(item);
+        }
+        let footer=lines.next().ok_or("missing obligation footer")?;
+        let fields:Vec<_>=footer.split('\t').collect();
+        match fields.as_slice(){
+            ["Z",s,n] if wire_number(s,MAX_SLOTS)?==slots.len()
+                &&wire_number(n,MAX_NODES)?==nodes.len()&&lines.next().is_none()=>{},
+            _=>return Err("invalid obligation footer".into()),
+        }
+        // Validate the full product budget and graph, including unreachable annotations.
+        analyze(&slots,&nodes,parent.boundary())?;
+        Ok(Self{parent_sha256:parent.wire_sha256().to_owned(),
+            wire_sha256:crate::update::hex_sha256(wire),boundary:parent.boundary(),
+            slots,origin_nodes:origins.iter().map(|x|x.0).collect(),nodes})
+    }
+    pub fn parent_sha256(&self)->&str{&self.parent_sha256}
+    pub fn wire_sha256(&self)->&str{&self.wire_sha256}
+    pub fn origin_nodes(&self)->&[usize]{&self.origin_nodes}
+    pub fn obligations(&self)->&[Obligation]{&self.slots}
+    pub fn report(&self,max_nodes:usize)->Result<Report,String>{
+        analyze_with_witness_budget(&self.slots,&self.nodes,self.boundary,max_nodes)
+    }
+}
+
+#[cfg(test)]
+mod path_obligation_wire_tests {
+    use super::*;
+    use crate::error_call_sidecar::CallInventory;
+    use crate::error_site_sidecar::Profile;
+    use crate::error_flow_reference::PartialPathInventory;
+    fn parent()->PartialPathInventory{
+        let g=CallInventory::decode(include_bytes!("../tests/fixtures/error-calls-sites-v1.tsv"),
+            include_bytes!("../tests/fixtures/error-calls-v1.tsv"),b"fixture\n","src/calls.atto",Profile::Compatibility).unwrap();
+        let root=g.lexical().sites()[0].key.clone();
+        let wire=format!("atto-path-outcomes-v1\t{}\t0\t0\tCLOSED\tPARTIAL\nN\t0\tTHROW\t1\nN\t1\tSTEP\t2\t4\nN\t2\tSTEP\t3\nN\t3\tSTEP\t4\nN\t4\tRETURN\nZ\t5\t5\n",g.graph_sha256());
+        PartialPathInventory::decode(wire.as_bytes(),&g,&root,BoundaryKind::Closed).unwrap()
+    }
+    fn wire(p:&PartialPathInventory)->String{
+        let d="a".repeat(64);
+        format!("atto-path-obligations-v1\t{}\tPARTIAL\nO\t0\t0\tTHROW\t{d}\nN\t0\tISSUE\t0\nN\t1\tTRAP\t0\nN\t2\tCLAIM\t0\tERR\t{d}\nN\t3\tDISCHARGE\t0\nN\t4\tRETURN\nZ\t1\t5\n",p.wire_sha256())
+    }
+    #[test]
+    fn annotations_inherit_all_parent_edges_and_retain_leaking_branch(){
+        let p=parent();let w=wire(&p);
+        let a=PathObligations::decode(w.as_bytes(),&p).unwrap();
+        assert_eq!(a.parent_sha256(),p.wire_sha256());
+        assert_eq!(a.origin_nodes(),&[0]);
+        let r=a.report(128).unwrap();
+        assert_eq!(r.findings,BTreeSet::from([Finding::OutstandingAtReturn,Finding::ReturnWithoutLive]));
+        let leak=r.witnesses.iter().find(|w|w.finding==Finding::OutstandingAtReturn).unwrap();
+        assert_eq!(leak.nodes,Some(vec![0,1,4]));
+        assert_eq!(leak.converted_slots,vec![0]);
+        assert!(!r.complete&&!r.proof_available);
+    }
+    #[test]
+    fn rejects_stale_duplicate_missing_and_rewritten_parent_facts(){
+        let p=parent();let w=wire(&p);
+        for bad in [w.replace(p.wire_sha256(),&"0".repeat(64)),w.replace("PARTIAL","COMPLETE"),
+            w.replace("O\t0\t0\tTHROW","O\t0\t1\tTHROW"),
+            w.replace("O\t0\t0\tTHROW","O\t0\t0\tRAISE"),
+            w.replace("N\t0\tISSUE\t0","N\t0\tPASS"),
+            w.replace("N\t1\tTRAP\t0","N\t1\tISSUE\t0"),
+            w.replace("N\t1\tTRAP\t0","N\t1\tTRAP\t1"),
+            w.replace("N\t1\tTRAP\t0","N\t01\tTRAP\t0"),
+            w.replace("N\t1\tTRAP\t0","N\t1\tTRAP\t0\t4"),
+            w.replace("N\t4\tRETURN","N\t4\tGAP"),
+            w.replace("N\t3\tDISCHARGE\t0\n",""),
+            w.replace("Z\t1\t5","Z\t0\t5"),w.trim_end().to_owned(),
+            format!("{w}Z\t1\t5\n")]{
+            assert!(PathObligations::decode(bad.as_bytes(),&p).is_err(),"{bad}");
+        }
+    }
+    #[test]
+    fn same_nominal_origins_remain_distinct_and_cannot_swap_slots(){
+        let g=CallInventory::decode(include_bytes!("../tests/fixtures/error-calls-sites-v1.tsv"),
+            include_bytes!("../tests/fixtures/error-calls-v1.tsv"),b"fixture\n","src/calls.atto",Profile::Compatibility).unwrap();
+        let root=g.lexical().sites()[0].key.clone();
+        let w=format!("atto-path-outcomes-v1\t{}\t0\t0\tCLOSED\tPARTIAL\nN\t0\tTHROW\t1\nN\t1\tTHROW\t2\nN\t2\tSTEP\t3\nN\t3\tSTEP\t4\nN\t4\tRETURN\nZ\t5\t4\n",g.graph_sha256());
+        let p=PartialPathInventory::decode(w.as_bytes(),&g,&root,BoundaryKind::Closed).unwrap();
+        let d="a".repeat(64);
+        let a=format!("atto-path-obligations-v1\t{}\tPARTIAL\nO\t0\t0\tTHROW\t{d}\nO\t1\t1\tTHROW\t{d}\nN\t0\tISSUE\t0\nN\t1\tISSUE\t1\nN\t2\tCLAIM\t0\tTHROW\t{d}\nN\t3\tDISCHARGE\t0\nN\t4\tRETURN\nZ\t2\t5\n",p.wire_sha256());
+        let decoded=PathObligations::decode(a.as_bytes(),&p).unwrap();
+        assert_eq!(decoded.origin_nodes(),&[0,1]);
+        let r=decoded.report(128).unwrap();
+        assert_eq!(r.findings,BTreeSet::from([Finding::OutstandingAtReturn]));
+        assert_eq!(r.witnesses[0].slot,Some(1));
+        assert_eq!(r.witnesses[0].pending_slots,vec![1]);
+        for bad in [a.replace("N\t1\tISSUE\t1","N\t1\tISSUE\t0"),
+            a.replace("O\t1\t1\tTHROW","O\t1\t0\tTHROW")]{
+            assert!(PathObligations::decode(bad.as_bytes(),&p).is_err());
+        }
+    }
+
+
+    #[test]
+    fn every_parent_edge_survives_annotation_and_digest_binds_topology() {
+        use crate::error_flow_reference::PathNode;
+        let g=CallInventory::decode(include_bytes!("../tests/fixtures/error-calls-sites-v1.tsv"),
+            include_bytes!("../tests/fixtures/error-calls-v1.tsv"),b"fixture\n","src/calls.atto",Profile::Compatibility).unwrap();
+        let root=g.lexical().sites()[0].key.clone();
+        let d="a".repeat(64);
+        let mut configurations=0;
+        // A fixed event origin and three acyclic nodes; every nonempty
+        // ascending successor subset is enumerated, including bypass edges.
+        for mask0 in 1..8usize {
+            for mask1 in 1..4usize {
+                let t0:Vec<usize>=(1..4).filter(|i|mask0 & (1 << (i-1))!=0).collect();
+                let t1:Vec<usize>=(2..4).filter(|i|mask1 & (1 << (i-2))!=0).collect();
+                let tabs=|ts:&[usize]| ts.iter().map(|v|format!("\t{v}")).collect::<Vec<_>>().join("");
+                let edges=t0.len()+t1.len()+1;
+                let parent_wire=format!("atto-path-outcomes-v1\t{}\t0\t0\tCLOSED\tPARTIAL\nN\t0\tTHROW{}\nN\t1\tSTEP{}\nN\t2\tSTEP\t3\nN\t3\tRETURN\nZ\t4\t{edges}\n",
+                    g.graph_sha256(),tabs(&t0),tabs(&t1));
+                let p=PartialPathInventory::decode(parent_wire.as_bytes(),&g,&root,BoundaryKind::Closed).unwrap();
+                let wire=format!("atto-path-obligations-v1\t{}\tPARTIAL\nO\t0\t0\tTHROW\t{d}\nN\t0\tISSUE\t0\nN\t1\tCLAIM\t0\tTHROW\t{d}\nN\t2\tDISCHARGE\t0\nN\t3\tRETURN\nZ\t1\t4\n",p.wire_sha256());
+                let a=PathObligations::decode(wire.as_bytes(),&p).unwrap();
+                assert_eq!(a.nodes.len(),p.nodes().len());
+                for (source,annotated) in p.nodes().iter().zip(&a.nodes) {
+                    match (source,annotated) {
+                        (PathNode::Step{targets:left,..},Node::Step{targets:right,..})=>assert_eq!(left,right),
+                        (PathNode::Return,Node::Exit(Exit::Return))=>{},
+                        _=>panic!("parent topology changed"),
+                    }
+                }
+                // A direct bypass reaches the terminal with live responsibility,
+                // even if another route claims and discharges that obligation.
+                let r=a.report(128).unwrap();
+                assert_eq!(r.findings.contains(&Finding::OutstandingAtReturn),
+                    t0.contains(&3)||(t0.contains(&1)&&t1.contains(&3)));
+                assert_eq!(r.findings.contains(&Finding::ReturnWithoutLive),
+                    t0.contains(&1)&&t1.contains(&2));
+                let changed=parent_wire.replace(&format!("N\t0\tTHROW{}",tabs(&t0)),
+                    &format!("N\t0\tTHROW{}",if mask0==1{"\t2"}else{"\t1"}));
+                // Correct the footer for the replacement graph before decoding.
+                let changed=changed.replace(&format!("Z\t4\t{edges}\n"),&format!("Z\t4\t{}\n",t1.len()+2));
+                let other=PartialPathInventory::decode(changed.as_bytes(),&g,&root,BoundaryKind::Closed).unwrap();
+                assert_ne!(p.wire_sha256(),other.wire_sha256());
+                assert!(PathObligations::decode(wire.as_bytes(),&other).is_err());
+                assert!(!r.complete&&!r.proof_available);
+                configurations+=1;
+            }
+        }
+        assert_eq!(configurations,21);
+    }
+
+}
