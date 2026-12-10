@@ -162,7 +162,45 @@ pub mod occurrence {
         limit: u64,
         issued: u64,
     }
+    /// Single-threaded structural handoff; Rc tokens intentionally remain !Send.
+    /// This is not a runtime mailbox, authenticated supervisor capability, or
+    /// guarantee against a caller dropping an outstanding ledger.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum HandoffState { Offered, Claimed, Returned }
+
+    #[must_use = "an offered ledger retains responsibility until explicitly claimed or returned"]
+    pub struct Handoff {
+        ledger: Option<Ledger>,
+        state: HandoffState,
+    }
+    impl Handoff {
+        pub fn state(&self) -> HandoffState { self.state }
+        pub fn outstanding(&self) -> usize {
+            self.ledger.as_ref().map_or(0, Ledger::outstanding)
+        }
+        fn take(&mut self, path: &str, outcome: HandoffState) -> Option<Ledger> {
+            if self.state != HandoffState::Offered || self.ledger.as_ref()?.path != path {
+                return None;
+            }
+            let ledger = self.ledger.take()?;
+            self.state = outcome;
+            Some(ledger)
+        }
+        /// Caller-supplied path binding only; not recipient authentication.
+        pub fn claim(&mut self, path: &str) -> Option<Ledger> {
+            self.take(path, HandoffState::Claimed)
+        }
+        /// Cancellation before claim returns the entire original ledger.
+        /// Cancellation after claim cannot revoke or duplicate responsibility.
+        pub fn cancel(&mut self, path: &str) -> Option<Ledger> {
+            self.take(path, HandoffState::Returned)
+        }
+    }
     impl Ledger {
+        /// Move the complete ledger, including retained ancestry, into escrow.
+        pub fn offer(self) -> Handoff {
+            Handoff { ledger: Some(self), state: HandoffState::Offered }
+        }
         pub fn new(path: String, capacity: usize, limit: u64) -> Result<Self, &'static str> {
             if !digest(&path) || !(1..=MAX_SLOTS).contains(&capacity)
                 || limit == 0 || limit > i64::MAX as u64 {
@@ -455,6 +493,48 @@ pub mod occurrence {
                     assert!(ledger.primary(&p, &reused).is_none());
                     assert!(ledger.primary(&p, &leaf).is_none());
                 }
+            }
+        }
+        #[test]
+        fn handoff_preserves_causality_and_is_single_use() {
+            let p = "b".repeat(64);
+            let wrong = "c".repeat(64);
+            for cancel in [false, true] {
+                let mut ledger = Ledger::new(p.clone(), 2, 3).unwrap();
+                let root = ledger.issue_preserving(&p, origin()).unwrap();
+                assert!(ledger.trap(&p, &root));
+                let child = ledger.issue_cleanup_preserving(&p, &root, origin()).unwrap();
+                assert!(ledger.claim(&p, &root, RecoverableEvent::Err, origin().nominal));
+                assert!(ledger.discharge(&p, &root));
+                let mut offer = ledger.offer();
+                assert_eq!(offer.state(), HandoffState::Offered);
+                assert_eq!(offer.outstanding(), 1);
+                assert!(offer.claim(&wrong).is_none());
+                assert!(offer.cancel(&wrong).is_none());
+                assert_eq!(offer.outstanding(), 1);
+                let mut restored = if cancel {
+                    offer.cancel(&p).unwrap()
+                } else {
+                    offer.claim(&p).unwrap()
+                };
+                assert_eq!(offer.state(), if cancel { HandoffState::Returned } else { HandoffState::Claimed });
+                assert_eq!(offer.outstanding(), 0);
+                assert!(offer.claim(&p).is_none());
+                assert!(offer.cancel(&p).is_none());
+                assert_eq!(restored.issued(), 2);
+                assert_eq!(restored.outstanding(), 1);
+                assert_eq!(restored.effective_channel(&p, &root), Some(RecoverableEvent::Err));
+                assert_eq!(restored.primary(&p, &child).unwrap().sequence(), root.sequence());
+                assert!(!restored.retire(&p, &root));
+                assert!(restored.claim(&p, &child, RecoverableEvent::Throw, origin().nominal));
+                assert!(restored.discharge(&p, &child));
+                assert!(restored.retire(&p, &child));
+                assert!(restored.retire(&p, &root));
+                assert_eq!(restored.outstanding(), 0);
+                assert_eq!(restored.issue_preserving(&p, origin()).unwrap().sequence(), 3);
+                let mut second = restored.offer();
+                assert!(offer.cancel(&p).is_none());
+                assert_eq!(second.claim(&p).unwrap().outstanding(), 1);
             }
         }
         #[test]
