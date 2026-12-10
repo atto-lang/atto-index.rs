@@ -120,7 +120,7 @@ pub mod occurrence {
     use super::{advance, digest, effective_channel, live, state, Action, Obligation, RecoverableEvent, State, MAX_SLOTS};
     use std::sync::Arc;
     use super::supervisor_handoff_v1 as transfer;
-    pub use super::supervisor_handoff_v1::{Claim as HandoffClaim, Refusal as HandoffRefusal, Rejected as HandoffRejected};
+    pub use super::supervisor_handoff_v1::{Claim as HandoffClaim, Cancel as HandoffCancel, Refusal as HandoffRefusal, Rejected as HandoffRejected};
 
     #[derive(Clone, Debug)]
     pub struct Token {
@@ -201,6 +201,13 @@ pub mod occurrence {
                 return Err(HandoffRejected { reason: HandoffRefusal::NotSealed, value: ledger });
             }
             self.sender.offer(ledger)
+        }
+
+        /// Cancel an offered transfer, returning the identical sealed ledger.
+        /// The caller must retain responsibility and arrange a new valid
+        /// disposition; cancellation does not unseal or discharge any error.
+        pub fn cancel(&mut self) -> HandoffCancel<Ledger> {
+            self.sender.cancel()
         }
     }
     impl Ledger {
