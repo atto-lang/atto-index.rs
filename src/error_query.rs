@@ -6,15 +6,15 @@ use serde_json::{json, Value};
 const MAX_RESPONSE: usize = 256 * 1024;
 pub const TOOL: &str = "atto_index_error_flow";
 
-const OPS: [&str; 11] = ["snapshot","sites","origins","call_origins","selected_call",
-    "callers","origin_calls","destinations","sources","handlers","witness"];
+const OPS: [&str; 12] = ["snapshot","sites","origins","call_origins","selected_call",
+    "callers","origin_calls","destinations","sources","catch_origins","handlers","witness"];
 const BASE_FIELDS: [&str; 3] = ["op","unit","profile"];
 
 fn fields_for(op:&str)->Result<&'static [&'static str]>{
     match op{
         "snapshot"=>Ok(&[]),
         "sites"=>Ok(&["generation","graph_sha256","offset","limit"]),
-        "origins"|"call_origins"|"selected_call"|"callers"|"origin_calls"|"destinations"|"sources"=>
+        "origins"|"call_origins"|"selected_call"|"callers"|"origin_calls"|"destinations"|"sources"|"catch_origins"=>
             Ok(&["generation","graph_sha256","site","offset","limit"]),
         "handlers"=>Ok(&["generation","graph_sha256","site","depth","paths"]),
         "witness"=>Ok(&["generation","graph_sha256","site","origin"]),
@@ -41,7 +41,7 @@ fn schema_branches()->Vec<Value>{
 }
 
 pub fn tool() -> Value {
-    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); witness requires call site and origin. Candidates are not actual execution, coverage or recovery proofs.",
+    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); catch_origins returns conditional ordinary-throw candidates through direct local calls and requires a catch; witness requires call site and origin. Candidates are not actual execution, coverage or recovery proofs.",
       "inputSchema":{"type":"object","additionalProperties":false,
         "properties":{
           "op":{"type":"string","enum":OPS},
@@ -152,6 +152,12 @@ pub fn query(store:&Store,a:&Value)->Result<Value>{
         "origin_calls"=>page(g.may_calls_for_origin(&key(a,"site")?,h)?.links,offset,limit,link_json)?,
         "destinations"=>page(g.lexical().lexical_destinations(&key(a,"site")?)?.candidates,offset,limit,key_json)?,
         "sources"=>page(g.lexical().lexical_sources(&key(a,"site")?)?.candidates,offset,limit,key_json)?,
+        "catch_origins"=>{
+            let mut data=page(g.may_origins_for_catch(&key(a,"site")?,h)?.origins,offset,limit,key_json)?;
+            data["nominal_match"]=json!("UNKNOWN");
+            data["conditional_on_prior_catches_declining"]=json!(true);
+            data
+        }
         "handlers"=>{
             let r=g.candidate_handler_paths(&key(a,"site")?,h,
                 int(a,"depth",1,8,Some(4))? as usize,int(a,"paths",1,4,Some(2))? as usize)?;
@@ -304,6 +310,15 @@ mod tests{
         assert_eq!(r["unknown_remainder"],true);
         a["op"]=json!("sources");a["site"]=all[4]["key"].clone();
         assert_eq!(query(&s,&a).unwrap()["data"]["items"][0],all[3]["key"]);
+        a["op"]=json!("catch_origins");
+        let r=query(&s,&a).unwrap();
+        assert_eq!(r["data"]["items"][0],all[3]["key"]);
+        assert_eq!(r["data"]["candidate_count"],1);
+        assert_eq!(r["data"]["nominal_match"],"UNKNOWN");
+        assert_eq!(r["data"]["conditional_on_prior_catches_declining"],true);
+        assert_eq!(r["unknown_remainder"],true);
+        assert_eq!(r["proof_available"],false);
+        assert_eq!(crate::mcp::call_tool(&s,None,TOOL,&a).unwrap(),r);
         a["op"]=json!("handlers");a["site"]=all[3]["key"].clone();
         let r=query(&s,&a).unwrap();
         assert_eq!(r["data"]["paths"][0]["handlers"][0]["nominal_match"],"UNKNOWN");
