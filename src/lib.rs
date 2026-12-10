@@ -34,3 +34,13 @@ pub(crate) fn err<E: std::fmt::Display>(e: E) -> String {
 
 pub mod aql;
 mod query_budget;
+
+pub mod error_flow_reference;
+
+pub mod error_site_sidecar;
+
+pub mod error_call_sidecar;
+
+pub mod error_inventory_store;
+
+pub mod error_query;

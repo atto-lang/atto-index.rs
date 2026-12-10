@@ -222,6 +222,7 @@ impl Store {
     fn migrate(&self) -> Result<()> {
         self.conn.execute_batch(DDL).map_err(err)?;
         self.conn.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
+        self.conn.execute_batch(include_str!("../schema/error_inventory_v1.sql")).map_err(err)?;
         let v: Option<String> = self
             .conn
             .query_row(
