@@ -43,3 +43,4 @@ pub mod error_call_sidecar;
 pub mod error_inventory_store;
 
 pub mod error_query;
+mod checked_census;

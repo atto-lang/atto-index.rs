@@ -128,6 +128,35 @@ pub fn current(store: &Store, unit: &str, profile: Profile, expected_generation:
     })
 }
 
+
+/// Read-only admission against the live fact receipt and lexical graph in one
+/// SQLite snapshot. The caller supplies independently selected guest bytes
+/// and checked function ordinal. No persistent attachment, graph incarnation,
+/// source correspondence, producer authentication or runtime identity claim.
+pub fn admit_checked_census(store:&Store,unit:&str,profile:Profile,expected_generation:i64,
+    expected_graph:&str,guest:&[u8],function_index:u32,wire:&[u8])->Result<serde_json::Value>{
+    if guest.len()>64*1024*1024||wire.len()>1048576||!crate::checked_census::hex(expected_graph,64){
+        return Err("census input budget or graph pin".into());
+    }
+    store.read_snapshot(|s|{
+        let (binding,source)=bind(&s.conn,unit,expected_generation)?;
+        let row=saved(&s.conn,binding.unit_id)?.ok_or("missing lexical inventory")?;
+        if row.binding!=binding||row.profile!=label(profile)||row.graph_sha256!=expected_graph{
+            return Err("stale census parent graph".into());
+        }
+        let graph=CallInventory::decode(&row.sites,&row.calls,source.as_bytes(),unit,profile)?;
+        if graph.graph_sha256()!=expected_graph{return Err("corrupt census parent graph".into());}
+        let compiler:Option<String>=s.conn.query_row("SELECT compiler_git_sha FROM units WHERE id=?1",
+            [binding.unit_id],|r|r.get(0)).map_err(err)?;
+        let compiler=compiler.filter(|c|crate::checked_census::hex(c,40)).ok_or("exact compiler SHA required")?;
+        let pin=serde_json::json!({"producer":"RUST_CHECKED_CENSUS_V1","compiler":compiler,
+            "source":crate::update::hex_sha256(source.as_bytes()),"guest":crate::update::hex_sha256(guest),
+            "graph":expected_graph,"generation":expected_generation.to_string(),"unit":unit,
+            "profile":label(profile),"function_index":function_index});
+        crate::checked_census::decode(wire,&pin)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,6 +178,22 @@ mod tests {
     }
     fn attach(s:&mut Store, generation:i64) -> Publication {
         publish(s,UNIT,PROFILE,generation,None,SITES,CALLS).unwrap()
+    }
+    #[test]
+    fn checked_census_is_bound_to_current_stored_source_and_guest(){
+        let mut s=Store::open_memory().unwrap();
+        let mut f=facts(UNIT,SOURCE);f.compiler_git_sha=Some("a".repeat(40));
+        replace_unit(&mut s,&f,Some(SOURCE),8,0).unwrap();
+        let g=s.generation().unwrap();let p=attach(&mut s,g);
+        let guest=b"independent guest fixture";
+        let wire=format!("{{\"pin\":{{\"producer\":\"RUST_CHECKED_CENSUS_V1\",\"compiler\":\"{}\",\"source\":\"{}\",\"guest\":\"{}\",\"graph\":\"{}\",\"generation\":\"{}\",\"unit\":\"{}\",\"profile\":\"COMPATIBILITY\",\"function_index\":0}},\"nodes\":[{{\"kind\":\"RETURN\",\"targets\":[]}}],\"catches\":[],\"events\":[],\"opaque_regions\":0}}",
+            "a".repeat(40),crate::update::hex_sha256(SOURCE.as_bytes()),crate::update::hex_sha256(guest),p.graph_sha256,g,UNIT);
+        let r=admit_checked_census(&s,UNIT,PROFILE,g,&p.graph_sha256,guest,0,wire.as_bytes()).unwrap();
+        assert_eq!(r["proof_available"],false);
+        assert!(admit_checked_census(&s,UNIT,PROFILE,g,&p.graph_sha256,b"wrong",0,wire.as_bytes()).is_err());
+        assert!(admit_checked_census(&s,UNIT,PROFILE,g,&p.graph_sha256,guest,1,wire.as_bytes()).is_err());
+        replace_unit(&mut s,&facts("other.atto","other"),Some("other"),5,0).unwrap();
+        assert!(admit_checked_census(&s,UNIT,PROFILE,g,&p.graph_sha256,guest,0,wire.as_bytes()).is_err());
     }
     #[test]
     fn atomic_publish_cas_and_readback() {
