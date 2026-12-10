@@ -388,3 +388,197 @@ mod path_candidate_tests {
         }
     }
 }
+
+// --- Partial, entry-rooted path interchange, bound to the call inventory ---
+// This is not facts-v1, a compiler attestation, or a complete typed CFG.
+// Event tags preserve their channel; nominal payload/obligation identities,
+// guards, dynamic contexts and actual compiler correspondence are future work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoverableEvent { Throw, Raise, Err }
+
+#[derive(Clone, Debug)]
+pub struct PartialPathInventory {
+    graph_sha256: String,
+    wire_sha256: String,
+    root: crate::error_site_sidecar::SiteKey,
+    boundary: BoundaryKind,
+    nodes: Vec<PathNode>,
+    events: Vec<Option<RecoverableEvent>>,
+}
+
+fn canonical_path_number(s: &str, max: usize) -> Result<usize, String> {
+    if s.is_empty() || s.len() > 5 || !s.bytes().all(|b| b.is_ascii_digit())
+        || (s.len() > 1 && s.starts_with('0')) {
+        return Err("noncanonical path integer".into());
+    }
+    let n = s.parse::<usize>().map_err(|_| "invalid path integer".to_string())?;
+    if n > max { return Err("path integer budget".into()); }
+    Ok(n)
+}
+
+impl PartialPathInventory {
+    /// Exact call graph, lexical declaration root and independently expected
+    /// boundary must match. The caller's expected boundary is not authenticated
+    /// compiler evidence. Node 0 is the sole modeled entry.
+    pub fn decode(
+        wire: &[u8], graph: &crate::error_call_sidecar::CallInventory,
+        root: &crate::error_site_sidecar::SiteKey, boundary: BoundaryKind,
+    ) -> Result<Self, String> {
+        const MAX_NODES: usize = 4096;
+        const MAX_EDGES: usize = 32768;
+        if wire.len() > 512 * 1024 || !wire.is_ascii() {
+            return Err("path wire budget or encoding".into());
+        }
+        // Validate the exact root via the existing snapshot-qualified API.
+        graph.may_origins(root, graph.graph_sha256())?;
+        let body = std::str::from_utf8(wire).map_err(|_| "invalid path wire".to_string())?;
+        let mut lines = body.strip_suffix('\n').ok_or("missing path newline")?.split('\n');
+        let header = lines.next().ok_or("missing path header")?;
+        if header.len() > 128 { return Err("path header budget".into()); }
+        let boundary_label = match boundary { BoundaryKind::Callable => "CALLABLE", BoundaryKind::Closed => "CLOSED" };
+        let expected = format!("atto-path-outcomes-v1\t{}\t{}\t{}\t{}\tPARTIAL",
+            graph.graph_sha256(), root.module, root.declaration, boundary_label);
+        if header != expected { return Err("path header mismatch".into()); }
+        let mut nodes = Vec::new();
+        let mut events = Vec::new();
+        let mut edges = 0usize;
+        loop {
+            let line = lines.next().ok_or("missing path footer")?;
+            if line.len() > 24 * 1024 { return Err("path line budget".into()); }
+            let fields: Vec<_> = line.split('\t').collect();
+            match fields.as_slice() {
+                ["Z", n, e] => {
+                    if canonical_path_number(n, MAX_NODES)? != nodes.len()
+                        || canonical_path_number(e, MAX_EDGES)? != edges
+                        || nodes.is_empty() || lines.next().is_some() {
+                        return Err("incorrect path footer".into());
+                    }
+                    break;
+                }
+                ["N", id, kind, rest @ ..] => {
+                    if nodes.len() == MAX_NODES || canonical_path_number(id, MAX_NODES - 1)? != nodes.len() {
+                        return Err("unordered or excessive path nodes".into());
+                    }
+                    let event = match *kind {
+                        "THROW" => Some(RecoverableEvent::Throw),
+                        "RAISE" => Some(RecoverableEvent::Raise),
+                        "ERR" => Some(RecoverableEvent::Err),
+                        _ => None,
+                    };
+                    let node = if *kind == "STEP" || event.is_some() {
+                        if rest.is_empty() { return Err("empty path transition".into()); }
+                        edges = edges.checked_add(rest.len()).ok_or("path edge overflow")?;
+                        if edges > MAX_EDGES { return Err("path edge budget".into()); }
+                        let mut targets = Vec::with_capacity(rest.len());
+                        for target in rest {
+                            let n = canonical_path_number(target, MAX_NODES - 1)?;
+                            if targets.last().is_some_and(|&p| p >= n) {
+                                return Err("unordered or duplicate path edge".into());
+                            }
+                            targets.push(n);
+                        }
+                        PathNode::Step { recoverable_event: event.is_some(), targets }
+                    } else {
+                        if !rest.is_empty() { return Err("terminal path node has edges".into()); }
+                        match *kind {
+                            "RETURN" => PathNode::Return,
+                            "ERROR_RESPONSE" => PathNode::ErrorResponse,
+                            "PROPAGATE" => PathNode::Propagate,
+                            "PANIC" => PathNode::Panic,
+                            "CANCEL" => PathNode::Cancelled,
+                            "PENDING" => PathNode::Pending,
+                            "GAP" => PathNode::Gap,
+                            _ => return Err("unknown path node kind".into()),
+                        }
+                    };
+                    nodes.push(node);
+                    events.push(event);
+                }
+                _ => return Err("unknown path record".into()),
+            }
+        }
+        // Independently validates all endpoints, even on unreachable nodes.
+        path_candidates(&nodes, 0, boundary, false).ok_or("malformed path graph")?;
+        Ok(Self { graph_sha256: graph.graph_sha256().to_owned(),
+            wire_sha256: crate::update::hex_sha256(wire),
+            root: root.clone(), boundary, nodes, events })
+    }
+    pub fn graph_sha256(&self) -> &str { &self.graph_sha256 }
+    pub fn wire_sha256(&self) -> &str { &self.wire_sha256 }
+    pub fn root(&self) -> &crate::error_site_sidecar::SiteKey { &self.root }
+    pub fn boundary(&self) -> BoundaryKind { self.boundary }
+    pub fn events(&self) -> &[Option<RecoverableEvent>] { &self.events }
+    pub fn complete(&self) -> bool { false }
+    pub fn proof_available(&self) -> bool { false }
+    /// No wire-provided claim may upgrade completeness or feasibility.
+    pub fn candidates(&self) -> Result<PathCandidates, String> {
+        path_candidates(&self.nodes, 0, self.boundary, false).ok_or_else(|| "invalid decoded path graph".into())
+    }
+}
+
+#[cfg(test)]
+mod path_inventory_tests {
+    use super::*;
+    use crate::error_call_sidecar::CallInventory;
+    use crate::error_site_sidecar::Profile;
+    fn graph() -> CallInventory {
+        CallInventory::decode(
+            include_bytes!("../tests/fixtures/error-calls-sites-v1.tsv"),
+            include_bytes!("../tests/fixtures/error-calls-v1.tsv"),
+            b"fixture\n", "src/calls.atto", Profile::Compatibility,
+        ).unwrap()
+    }
+    fn wire(g: &CallInventory, body: &str) -> String {
+        format!("atto-path-outcomes-v1\t{}\t0\t0\tCLOSED\tPARTIAL\n{}", g.graph_sha256(), body)
+    }
+    const BODY: &str = "N\t0\tSTEP\t1\t2\t3\t4\nN\t1\tRETURN\nN\t2\tTHROW\t1\nN\t3\tRAISE\t5\nN\t4\tERR\t6\nN\t5\tPROPAGATE\nN\t6\tPANIC\nZ\t7\t7\n";
+    #[test]
+    fn partial_wire_keeps_events_and_both_return_histories() {
+        let g = graph();
+        let root = g.lexical().sites()[0].key.clone();
+        let w = wire(&g, BODY);
+        let inv = PartialPathInventory::decode(w.as_bytes(), &g, &root, BoundaryKind::Closed).unwrap();
+        let r = inv.candidates().unwrap();
+        assert!(r.happy_return && r.return_after_failure && r.forbidden_escape && r.panic);
+        assert!(r.unknown_remainder && !r.propagated);
+        assert!(!inv.complete() && !inv.proof_available());
+        assert_eq!(inv.events()[2..5], [Some(RecoverableEvent::Throw),
+            Some(RecoverableEvent::Raise), Some(RecoverableEvent::Err)]);
+        assert_eq!(inv.wire_sha256(), crate::update::hex_sha256(w.as_bytes()));
+    }
+
+    #[test]
+    fn stale_root_graph_boundary_and_complete_claim_reject() {
+        let g = graph();
+        let root = g.lexical().sites()[0].key.clone();
+        let w = wire(&g, BODY);
+        let mut wrong = root.clone();
+        wrong.snapshot = "0".repeat(64);
+        assert!(PartialPathInventory::decode(w.as_bytes(), &g, &wrong, BoundaryKind::Closed).is_err());
+        assert!(PartialPathInventory::decode(w.as_bytes(), &g, &root, BoundaryKind::Callable).is_err());
+        for bad in [w.replace(g.graph_sha256(), &"0".repeat(64)),
+                    w.replace("PARTIAL", "COMPLETE"), w.replace("\t0\t0\tCLOSED", "\t0\t1\tCLOSED")] {
+            assert!(PartialPathInventory::decode(bad.as_bytes(), &g, &root, BoundaryKind::Closed).is_err());
+        }
+    }
+
+    #[test]
+    fn canonical_wire_rejects_malformed_graphs() {
+        let g = graph();
+        let root = g.lexical().sites()[0].key.clone();
+        let w = wire(&g, BODY);
+        for bad in [w.replace("N\t0\t", "N\t00\t"),
+            w.replace("STEP\t1\t2", "STEP\t2\t1"),
+            w.replace("STEP\t1\t2", "STEP\t1\t1"),
+            w.replace("THROW\t1", "THROW\t99"),
+            w.replace("THROW\t1", "THROW"),
+            w.replace("RETURN\n", "RETURN\t0\n"),
+            w.replace("ERR\t6", "UNKNOWN\t6"),
+            w.replace("Z\t7\t7", "Z\t7\t6"),
+            w.replace("Z\t7\t7", "Z\t6\t7"),
+            w.trim_end().to_owned(), format!("{w}Z\t0\t0\n"),
+            w.replace("\n", "\r\n")] {
+            assert!(PartialPathInventory::decode(bad.as_bytes(), &g, &root, BoundaryKind::Closed).is_err(), "{bad}");
+        }
+    }
+}
