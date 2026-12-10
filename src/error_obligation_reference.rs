@@ -3,6 +3,9 @@
 use crate::error_flow_reference::{BoundaryKind, RecoverableEvent};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+#[path = "supervisor_handoff_v1.rs"]
+mod supervisor_handoff_v1;
+
 const MAX_SLOTS: usize = 4;
 const MAX_NODES: usize = 256;
 const MAX_EDGES: usize = 1024;
@@ -115,11 +118,13 @@ fn advance(bits:usize, action:&Action, inventory:&[Obligation])->Result<usize,Fi
 /// Not a serialized ID, authenticated handler receipt, or cross-thread authority.
 pub mod occurrence {
     use super::{advance, digest, effective_channel, live, state, Action, Obligation, RecoverableEvent, State, MAX_SLOTS};
-    use std::rc::Rc;
+    use std::sync::Arc;
+    use super::supervisor_handoff_v1 as transfer;
+    pub use super::supervisor_handoff_v1::{Claim as HandoffClaim, Refusal as HandoffRefusal, Rejected as HandoffRejected};
 
     #[derive(Clone, Debug)]
     pub struct Token {
-        owner: Rc<()>,
+        owner: Arc<()>,
         slot: usize,
         sequence: u64,
     }
@@ -168,23 +173,55 @@ pub mod occurrence {
 
     /// Reuse the existing one-slot transition rules, not an alternate checker.
     /// Bounded live storage; retired tokens cannot revive or discharge new errors.
+    /// Single mutable owner; Arc identity enables moving the frozen ledger across threads.
     pub struct Ledger {
-        owner: Rc<()>,
+        owner: Arc<()>,
         path: String,
         slots: [Option<Entry>; MAX_SLOTS],
         capacity: usize,
         limit: u64,
         issued: u64,
         emergency: Option<Contained>,
+        handoff_bound: bool,
+    }
+    /// Host-owned unique publisher bound to the originating ledger identity.
+    pub struct SupervisorPublisher {
+        owner: Arc<()>,
+        sender: transfer::Publisher<Ledger>,
+    }
+    pub type SupervisorReceiver = transfer::Receiver<Ledger>;
+    impl SupervisorPublisher {
+        /// Moves the entire sealed ledger, including original heap-backed strings.
+        /// Failed publication gives the caller back the identical owned ledger.
+        pub fn offer(&mut self, ledger: Ledger) -> Result<(), HandoffRejected<Ledger>> {
+            if !Arc::ptr_eq(&self.owner, &ledger.owner) {
+                return Err(HandoffRejected { reason: HandoffRefusal::WrongOwner, value: ledger });
+            }
+            if !ledger.sealed() {
+                return Err(HandoffRejected { reason: HandoffRefusal::NotSealed, value: ledger });
+            }
+            self.sender.offer(ledger)
+        }
     }
     impl Ledger {
+        /// Bind exactly once during actor setup, before admission. Receiver
+        /// possession is a capability, not supervisor authentication.
+        pub fn bind_supervisor(&mut self) -> Option<(SupervisorPublisher, SupervisorReceiver)> {
+            if self.issued != 0 || self.sealed() || self.handoff_bound { return None; }
+            let (sender, receiver) = transfer::channel();
+            self.handoff_bound = true;
+            Some((SupervisorPublisher { owner: Arc::clone(&self.owner), sender }, receiver))
+        }
+        pub fn retained_responsibility(&self) -> usize {
+            self.outstanding() + usize::from(self.sealed())
+        }
         pub fn new(path: String, capacity: usize, limit: u64) -> Result<Self, &'static str> {
             if !digest(&path) || !(1..=MAX_SLOTS).contains(&capacity)
                 || limit == 0 || limit > i64::MAX as u64 {
                 return Err("invalid occurrence ledger bounds");
             }
-            Ok(Self { owner: Rc::new(()), path, slots: std::array::from_fn(|_| None),
-                capacity, limit, issued: 0, emergency: None })
+            Ok(Self { owner: Arc::new(()), path, slots: std::array::from_fn(|_| None),
+                capacity, limit, issued: 0, emergency: None, handoff_bound: false })
         }
 
         pub fn issued(&self) -> u64 { self.issued }
@@ -260,7 +297,7 @@ pub mod occurrence {
             let Ok(bits) = advance(0, &Action::Issue(0), std::slice::from_ref(&origin)) else {
                 return Err(Unadmitted { reason: Refusal::InvalidOrigin, origin });
             };
-            let token = Token { owner: Rc::clone(&self.owner), slot, sequence };
+            let token = Token { owner: Arc::clone(&self.owner), slot, sequence };
             self.slots[slot] = Some(Entry { sequence, origin, bits, primary });
             self.issued = sequence;
             Ok(token)
@@ -272,7 +309,7 @@ pub mod occurrence {
             Some(&self.slots[self.resolve(path, token)?].as_ref()?.origin)
         }
         fn resolve(&self, path: &str, token: &Token) -> Option<usize> {
-            if self.path != path || !Rc::ptr_eq(&self.owner, &token.owner) || token.slot >= self.capacity {
+            if self.path != path || !Arc::ptr_eq(&self.owner, &token.owner) || token.slot >= self.capacity {
                 return None;
             }
             let e = self.slots[token.slot].as_ref()?;
@@ -308,7 +345,7 @@ pub mod occurrence {
                 return false;
             }
             if self.slots.iter().flatten().any(|entry|
-                entry.primary.as_ref().is_some_and(|p| Rc::ptr_eq(&p.owner, &token.owner)
+                entry.primary.as_ref().is_some_and(|p| Arc::ptr_eq(&p.owner, &token.owner)
                     && p.slot == token.slot && p.sequence == token.sequence)) {
                 return false;
             }
@@ -532,6 +569,48 @@ pub mod occurrence {
             assert_eq!(l.primary(&path, &c).unwrap().sequence(), p.sequence());
             assert_eq!(l.outstanding(), 2);
             assert!(!l.sealed());
+        }
+
+        #[test]
+        fn sealed_handoff_moves_owned_ledger_and_preserves_identity() {
+            let path = "b".repeat(64);
+            let mut l = Ledger::new(path.clone(), 1, 2).unwrap();
+            let (mut publisher, receiver) = l.bind_supervisor().unwrap();
+            assert!(l.bind_supervisor().is_none());
+            assert!(matches!(receiver.claim(), HandoffClaim::Empty));
+            let mut foreign = Ledger::new(path.clone(), 1, 2).unwrap();
+            let foreign_primary = foreign.try_issue(&path, origin()).unwrap();
+            assert!(matches!(foreign.admit_cleanup_or_contain(&path, &foreign_primary, origin()), Admission::Contained));
+            let rejected = match publisher.offer(foreign) {
+                Err(rejected) => rejected,
+                Ok(()) => panic!("foreign ledger admitted"),
+            };
+            assert_eq!(rejected.reason, HandoffRefusal::WrongOwner);
+            assert_eq!(rejected.value.retained_responsibility(), 2);
+            let rejected = match publisher.offer(l) {
+                Err(rejected) => rejected,
+                Ok(()) => panic!("unsealed ledger admitted"),
+            };
+            assert_eq!(rejected.reason, HandoffRefusal::NotSealed);
+            l = rejected.value;
+            let primary = l.try_issue(&path, origin()).unwrap();
+            let secondary = Obligation { channel: RecoverableEvent::Err, nominal: "d".repeat(64) };
+            let original_ptr = secondary.nominal.as_ptr() as usize;
+            assert!(matches!(l.admit_cleanup_or_contain(&path, &primary, secondary), Admission::Contained));
+            assert_eq!(l.retained_responsibility(), 2);
+            assert!(publisher.offer(l).is_ok());
+            drop(publisher);
+            let received = std::thread::spawn(move || {
+                let HandoffClaim::Acquired(mut held) = receiver.claim() else { panic!("missing ledger"); };
+                assert!(matches!(receiver.claim(), HandoffClaim::AlreadyClaimed));
+                assert_eq!(held.retained_responsibility(), 2);
+                assert_eq!(held.contained().unwrap().origin().nominal.as_ptr() as usize, original_ptr);
+                assert_eq!(held.contained().unwrap().primary().unwrap().sequence(), primary.sequence());
+                assert_eq!(held.origin(&path, &primary), Some(&origin()));
+                assert!(!held.retire(&path, &primary));
+                held
+            }).join().unwrap();
+            assert!(received.sealed());
         }
 
         #[test]
