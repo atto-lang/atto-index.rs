@@ -1,5 +1,6 @@
 //! `atto-index` CLI. Run `atto-index help` for usage.
 
+#[path = "../../src/local_web.rs"]
 mod local_web;
 use std::path::PathBuf;
 use std::process::ExitCode;
