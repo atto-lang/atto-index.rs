@@ -36,6 +36,7 @@ jobs:
           printf '%s\n' unsat unsat sat sat unsat sat sat sat > "$RUNNER_TEMP/scalar-rewrite-expected.log"
           diff -u "$RUNNER_TEMP/scalar-rewrite-expected.log" "$RUNNER_TEMP/scalar-rewrite.log"
       - run: cargo test --release --locked
+      - run: cargo test --manifest-path cli/Cargo.toml --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
           cargo build --release --locked

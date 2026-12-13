@@ -188,3 +188,7 @@ Remaining priorities:
 The host index is designed to add no guest GC, runtime linkage or JIT dependency and preserve full AOT compilation. This is a release acceptance requirement, not a claim of verified parity on every target. Keep static, observed, possible, proven and unknown evidence distinct.
 
 Typed AQL operations install a temporary SQLite progress hook (2,000 callbacks at 1,000 VM instructions, or a two-second elapsed-time check) and clear it on success/error/unwind. Read-only database busy timeout is 250 ms. These are cooperative SQLite limits, not a hard process-wide deadline or memory ceiling; direct non-AQL MCP tools, graph materialization and OS scheduling remain outside this guarantee.
+
+## CLI source layout
+
+The canonical CLI source is `cli/src/main.rs` with a standalone `cli/Cargo.toml`. The root manifest deliberately retains the same binary target pointing to that source for existing checkout builds, integration tests and launcher consumers. Build the separate CLI with `cargo build --manifest-path cli/Cargo.toml --locked`; it depends on the root library. There is no duplicate CLI implementation. The separate CLI lock must be maintained alongside root dependency changes. Registry packaging is not qualified by this layout change.
