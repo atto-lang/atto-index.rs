@@ -63,3 +63,12 @@ pub mod vector_entities;
 pub mod vector_retrieval;
 pub mod vector_git;
 pub mod vector_facts;
+
+/// Host-only hybrid retrieval and decision ranking; no proof authority.
+pub mod hybrid_rank;
+
+/// Host decision-provider boundary; no built-in network transport.
+pub mod decision_provider;
+
+/// Explicit typed retrieval-to-decision integration.
+pub mod vector_decision;
