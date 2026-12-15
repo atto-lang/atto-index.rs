@@ -57,3 +57,9 @@ pub mod nominal_snapshot_reference;
 
 /// Structural claim ledger; does not certify actual handler or recovery correspondence.
 pub mod nominal_claim_reference;
+
+pub mod vector;
+pub mod vector_entities;
+pub mod vector_retrieval;
+pub mod vector_git;
+pub mod vector_facts;

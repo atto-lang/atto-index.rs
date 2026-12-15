@@ -1,6 +1,7 @@
 //! `atto-index` CLI. Run `atto-index help` for usage.
 
 mod local_web;
+mod vector_cli;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -11,6 +12,17 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
+  atto-index vector changes REPO_DIR PARENT CHILD PATH...
+  atto-index vector declaration-changes REPO_DIR PARENT CHILD PATH BEFORE_FACTS AFTER_FACTS
+  atto-index vector history PARENT embed DB REPO_ID REPO_DIR CHILD DIM PATH...
+  Prefix read queries with vector history PARENT to query that profile.
+  atto-index vector embed DB REPO_ID REPO_DIR COMMIT DIM PATH...
+  atto-index vector facts embed DB REPO_ID REPO_DIR COMMIT DIM PATH FACTS.jsonl [PATH FACTS.jsonl ...]
+  Prefix search, related, graph, edges and receipts with vector facts to query this profile.
+  atto-index vector search DB REPO_ID COMMIT DIM QUERY K
+  atto-index vector related DB REPO_ID COMMIT DIM KIND KEY K
+  atto-index vector graph DB REPO_ID COMMIT DIM KIND KEY DEPTH LIMIT
+  atto-index vector edges DB REPO_ID COMMIT DIM K
   atto-index error-flow query DB REQUEST.json\n  atto-index error-flow publish-path DB REQUEST.json PATH.tsv\n  atto-index error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv\n      Operator-local partial error inventory; no proof authority.\n  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
@@ -212,6 +224,9 @@ fn error_flow_local(raw:&[String])->Result<Value,String>{
 
 fn run() -> Result<Value, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some("vector") {
+        return vector_cli::run(&raw[1..]);
+    }
     if raw.first().map(String::as_str)==Some("error-flow"){return error_flow_local(&raw);}
     // Strict local PR evidence commands: no arbitrary flags, Git fetch or execution.
     if local_pr_mode(&raw) {
