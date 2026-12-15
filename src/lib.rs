@@ -19,6 +19,8 @@ pub mod facts;
 pub mod ingest;
 pub mod mcp;
 pub mod parity;
+/// Candidate finite ontology interchange decoder; no fact authority.
+pub mod ontology_finite;
 pub mod observed;
 pub mod pr;
 pub mod local_aql;
