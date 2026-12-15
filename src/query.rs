@@ -640,16 +640,47 @@ impl<'a> Index<'a> {
     }
 
     pub fn references(&self, input: &str, limit: usize) -> Result<Value> {
+        // The exact count, page, enrichment and generation must describe
+        // one committed snapshot, including for direct CLI/library callers.
+        // MCP already owns a read transaction; do not nest it.
+        if self.conn.is_autocommit() {
+            let tx = self.conn.unchecked_transaction().map_err(err)?;
+            let answer = self.references_snapshot(input, limit)?;
+            tx.commit().map_err(err)?;
+            Ok(answer)
+        } else {
+            self.references_snapshot(input, limit)
+        }
+    }
+
+    fn references_snapshot(&self, input: &str, limit: usize) -> Result<Value> {
         let (t, others) = self.resolve_one(input)?;
-        let rows = match &t {
-            Target::Binding(k) => self.all("SELECT r.access, r.line, r.col, r.guard, u.path unit FROM refs r JOIN units u ON u.id=r.unit_id WHERE r.binding=?1 ORDER BY r.line, r.col", &[k])?,
-            Target::Field(k) => self.all("SELECT r.access, r.line, r.col, r.guard, r.fn, u.path unit FROM field_refs r JOIN units u ON u.id=r.unit_id WHERE r.field=?1 ORDER BY u.path, r.line", &[k])?,
-            Target::Function(k) => self.all("SELECT 'call' access, c.line, c.col, c.guard, c.fn, c.call_kind, u.path unit FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee=?1 ORDER BY u.path, c.line", &[k])?,
+        let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        // Count the same joined multiset as the page; never DISTINCT away
+        // duplicate semantic facts. rowid only breaks ties within this
+        // snapshot and is not an exported semantic identity or cursor.
+        let (count_sql, page_sql, key) = match &t {
+            Target::Binding(k) => (
+                "SELECT count(*) FROM refs r JOIN units u ON u.id=r.unit_id WHERE r.binding=?1",
+                "SELECT r.access, r.line, r.col, r.guard, u.path unit FROM refs r JOIN units u ON u.id=r.unit_id WHERE r.binding=?1 ORDER BY r.line, r.col, r.rowid LIMIT ?2",
+                k,
+            ),
+            Target::Field(k) => (
+                "SELECT count(*) FROM field_refs r JOIN units u ON u.id=r.unit_id WHERE r.field=?1",
+                "SELECT r.access, r.line, r.col, r.guard, r.fn, u.path unit FROM field_refs r JOIN units u ON u.id=r.unit_id WHERE r.field=?1 ORDER BY u.path, r.line, r.rowid LIMIT ?2",
+                k,
+            ),
+            Target::Function(k) => (
+                "SELECT count(*) FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee=?1",
+                "SELECT 'call' access, c.line, c.col, c.guard, c.fn, c.call_kind, u.path unit FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee=?1 ORDER BY u.path, c.line, c.rowid LIMIT ?2",
+                k,
+            ),
             Target::Location { .. } => return Err("references needs a binding, field or function, not a location".into()),
         };
-        let total = rows.len();
+        let total: i64 = self.conn.query_row(count_sql, [key], |r| r.get(0)).map_err(err)?;
+        let rows = self.all(page_sql, &[key, &sql_limit])?;
         let mut items = Vec::new();
-        for mut r in rows.into_iter().take(limit) {
+        for mut r in rows {
             let g = r.get("guard").and_then(Value::as_str).map(str::to_string);
             let unit = sv(&r, "unit").to_string();
             r.insert("text".into(), json!(self.line_text(&unit, iv(&r, "line"))?));
@@ -660,8 +691,9 @@ impl<'a> Index<'a> {
             r.remove("guard");
             items.push(Value::Object(r));
         }
+        let returned = i64::try_from(items.len()).map_err(err)?;
         Ok(
-            json!({"target": t.json(), "references": items, "total": total, "truncated": total > limit,
+            json!({"target": t.json(), "references": items, "total": total, "truncated": total > returned,
             "other_matches": others.iter().take(10).map(Target::json).collect::<Vec<_>>(), "snapshot": self.snapshot()?}),
         )
     }
