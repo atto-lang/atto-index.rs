@@ -34,7 +34,13 @@ jobs:
           python3 -O formal/dependency_edges.py
           python3 formal/web_policy_model.py
           node tests/web_browser.test.js
+          node formal/borrow_forwarding_model.mjs
           node formal/source_bound_model.mjs
+          node formal/straightline_scalar_cfg_semantics.mjs
+          node formal/ssa_dominance_model.mjs
+          node tests/ssa-evidence-v1.test.mjs
+          node tests/scalar-cfg-ssa-bridge.test.mjs
+          node tests/scalar-cfg-byte-binding.test.mjs
       - name: Verify five-producer pair inventory
         run: |
           sudo apt-get update && sudo apt-get install -y z3
@@ -48,6 +54,16 @@ jobs:
         run: |
           z3 -smt2 formal/six_pair_inventory.smt2 > /tmp/six-parity-pairs
           printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/six-parity-pairs
+      - name: Prove conditional scalar rewrite and interval admission
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 30s z3 formal/checked-scalar-rewrite-v1.smt2 > "$RUNNER_TEMP/scalar-rewrite.log"
+          cat "$RUNNER_TEMP/scalar-rewrite.log"
+          printf '%s\n' unsat unsat sat sat unsat sat sat sat > "$RUNNER_TEMP/scalar-rewrite-expected.log"
+          diff -u "$RUNNER_TEMP/scalar-rewrite-expected.log" "$RUNNER_TEMP/scalar-rewrite.log"
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
