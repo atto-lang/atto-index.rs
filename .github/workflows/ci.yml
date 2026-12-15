@@ -35,6 +35,10 @@ jobs:
           cat "$RUNNER_TEMP/scalar-rewrite.log"
           printf '%s\n' unsat unsat sat sat unsat sat sat sat > "$RUNNER_TEMP/scalar-rewrite-expected.log"
           diff -u "$RUNNER_TEMP/scalar-rewrite-expected.log" "$RUNNER_TEMP/scalar-rewrite.log"
+      - name: Grouped HTAP publication reference
+        run: |
+          python3 formal/htap_grouped_publication.py
+          python3 -O formal/htap_grouped_publication.py
       - name: Verify HTAP page and count invariants
         run: |
           set -euo pipefail

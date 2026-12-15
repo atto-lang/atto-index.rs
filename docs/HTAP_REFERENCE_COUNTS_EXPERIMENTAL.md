@@ -27,3 +27,21 @@ cases; one million physically stored rows; median count scan 32.795 ms versus
 missing-count and overflow rejection, integrity check. REPLACE with recursive
 triggers disabled produced a counterexample; enabling them repaired that case.
 Not a production benchmark or a general guarantee. 
+
+## Grouped per-unit alternative
+
+The test-only formal/htap_grouped_publication.py reference compares old and
+new per-unit multisets in a single IMMEDIATE transaction. Debit previous
+contributions, replace the unit, credit the new grouped contributions, then
+publish the generation. A no-op or stale writer must not publish a successor.
+An exception rolls back the complete transaction. This avoids dependence on
+row-trigger conflict-policy behavior; production adoption still requires
+all writer entry points, catalog admission, exact fact identity rather than
+the reference's simplified projection, bounded memory, and migration tests.
+The reference assumes the count table starts consistent and writes are
+exclusive to the modeled API; it does not detect arbitrary external corruption.
+
+Locally executed in normal and optimized Python with SQLite 3.46.1:
+1,000 three-operation sequences, 3,000 committed/no-op transitions, 1,000
+rollback controls, 1,000 stale-generation controls, WAL old/new readers,
+and generation exhaustion. No Rust or live compiler execution implied.
