@@ -6,6 +6,7 @@ on:
       - 'tests/parity/test_pair_digest.py'
       - 'formal/parity_pair_rank.smt2'
       - 'formal/parity_seven_inventory.smt2'
+      - 'formal/parity_cache_invalidation.smt2'
       - '.github/workflows/parity-inventory-audit.yml'
 permissions:
   contents: read
@@ -37,4 +38,6 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat sat sat | diff - /tmp/parity-rank
           z3 -smt2 formal/parity_seven_inventory.smt2 > /tmp/parity-seven
           printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/parity-seven
+          timeout 30s z3 -smt2 formal/parity_cache_invalidation.smt2 > /tmp/parity-cache
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat | diff - /tmp/parity-cache
           echo HOST_INVENTORY_ONLY_NOT_COMPILER_PARITY
