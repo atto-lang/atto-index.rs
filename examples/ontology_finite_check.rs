@@ -11,6 +11,12 @@ fn nibble(byte: u8) -> u8 {
 }
 
 fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let expected_count = match args.as_slice() {
+        [] => 2588,
+        [mode] if mode == "grounding" => 516,
+        _ => panic!("usage: ontology_finite_check [grounding]"),
+    };
     let stdin = io::stdin();
     let mut reader = stdin.lock();
     let mut count = 0;
@@ -35,8 +41,8 @@ fn main() {
         };
         assert_eq!(actual, expected, "{id}");
         count += 1;
-        assert!(count <= 2588, "unexpected extra fixture rows");
+        assert!(count <= expected_count, "unexpected extra fixture rows");
     }
-    assert_eq!(count, 2588, "incomplete corpus");
+    assert_eq!(count, expected_count, "incomplete corpus");
     println!("Rust finite ontology IR checks: {count}");
 }
