@@ -51,3 +51,51 @@ No runner writes this database yet. First step: import the existing SMT
 obligations from one formal directory (atto-spec `formal/`) for one package and
 serve `obligations` over MCP against a real database. No "verified" wording in
 any answer until a proof row with a named tool and executed result backs it.
+
+## Portable agent evidence handoff (proposed)
+
+An external specialist may exchange evidence with another agent, but it
+cannot grant itself authority by returning a result labelled PROVEN. This
+extends #122's diagnostic agent-profile receipts and does not duplicate that
+catalog, #196's ontology IR or #51's producer inventory. Coordinate the
+execution side with atto-co/atto-external-mcp-server.rs#96.
+
+Define an exact, versioned context identity over the source tree and source
+bytes, compiler binary/configuration and backend/target, static snapshot and
+manifest, obligation identity and statement digest, checker version/config
+and assumptions, and the coverage scope. Use a canonical schema and
+domain-separated SHA-256; the byte profile must be agreed before a wire API
+is advertised. Do not substitute a declared context hash for an independent
+expected identity. The checker receipt additionally binds the certificate
+bytes and actual execution result. Signed or locally authenticated receipts
+are an input to a trusted verifier, not proof of theorem truth by themselves.
+
+The previous proposed tables and tools are discovery only until these gates
+exist. Keep external declarations, runtime observations, compiler results,
+bounded-model results and independently checked proof results distinct.
+Only a trusted checker of the exact matching artifact, current context and
+full stated obligation may support a PROVEN classification **within its
+explicit assumptions**. A bounded model may support a separately labelled
+bounded claim, never a universal one. Failure, missing proof bytes, stale
+scope, unexecuted/unknown checker, partial coverage and conflicting facts
+remain explicit; do not turn them into success. Never infer capabilities,
+tool access, automatic patch application or merge authorization from the
+proof classification. Store externally advertised agent metadata separately
+from compiler-owned facts, and return only approved bounded envelopes to
+the hosted MCP service; no raw SQLite or cross-tenant cache.
+
+The initial host model `formal/agent_evidence_admission.smt2` abstracts the
+entire context as a 256-bit digest. It checks exact independently expected
+context and certificate binding, trusted execution, result, scope completeness
+and bounded/unbounded separation. Expected output: six UNSAT safety queries
+then four SAT positive/negative controls. Actual local libz3 execution
+matched. This is only an admission predicate model, **not** a proof of hash
+collision resistance, authentication, checker correctness, SQLite transactions
+or compiler refinement. Native index CI and real producer/consumer
+qualification remain NOT_EXECUTED.
+
+For backend parity, require separate receipts for Java JVM and Native,
+LLVM, Wasm, .NET Native AOT, Forge, Cranelift, Rust, JS, HDL; a shared
+source-only report or a proof about one backend cannot promote another.
+Keep guest execution and host metadata validation distinct, and require
+matching semantic obligation identities and explicit unsupported cells.
