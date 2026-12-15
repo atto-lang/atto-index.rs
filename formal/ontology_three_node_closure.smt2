@@ -1,0 +1,50 @@
+; Finite three-node positive transitive closure only. No production refinement claim.
+(set-logic QF_BV)
+(define-fun edge ((m (_ BitVec 9)) (i (_ BitVec 9))) Bool
+  (not (= (bvand m (bvshl #b000000001 i)) #b000000000)))
+(define-fun subset ((a (_ BitVec 9)) (b (_ BitVec 9))) Bool
+  (= (bvand a b) a))
+(define-fun step ((r (_ BitVec 9)) (e (_ BitVec 9))) (_ BitVec 9)
+  (bvor r (concat
+    (ite (or (and (edge r #b000000110) (edge e #b000000010)) (and (edge r #b000000111) (edge e #b000000101)) (and (edge r #b000001000) (edge e #b000001000))) #b1 #b0)
+    (ite (or (and (edge r #b000000110) (edge e #b000000001)) (and (edge r #b000000111) (edge e #b000000100)) (and (edge r #b000001000) (edge e #b000000111))) #b1 #b0)
+    (ite (or (and (edge r #b000000110) (edge e #b000000000)) (and (edge r #b000000111) (edge e #b000000011)) (and (edge r #b000001000) (edge e #b000000110))) #b1 #b0)
+    (ite (or (and (edge r #b000000011) (edge e #b000000010)) (and (edge r #b000000100) (edge e #b000000101)) (and (edge r #b000000101) (edge e #b000001000))) #b1 #b0)
+    (ite (or (and (edge r #b000000011) (edge e #b000000001)) (and (edge r #b000000100) (edge e #b000000100)) (and (edge r #b000000101) (edge e #b000000111))) #b1 #b0)
+    (ite (or (and (edge r #b000000011) (edge e #b000000000)) (and (edge r #b000000100) (edge e #b000000011)) (and (edge r #b000000101) (edge e #b000000110))) #b1 #b0)
+    (ite (or (and (edge r #b000000000) (edge e #b000000010)) (and (edge r #b000000001) (edge e #b000000101)) (and (edge r #b000000010) (edge e #b000001000))) #b1 #b0)
+    (ite (or (and (edge r #b000000000) (edge e #b000000001)) (and (edge r #b000000001) (edge e #b000000100)) (and (edge r #b000000010) (edge e #b000000111))) #b1 #b0)
+    (ite (or (and (edge r #b000000000) (edge e #b000000000)) (and (edge r #b000000001) (edge e #b000000011)) (and (edge r #b000000010) (edge e #b000000110))) #b1 #b0)
+  )))
+(declare-const e (_ BitVec 9))
+(declare-const s (_ BitVec 9))
+(define-fun r1 () (_ BitVec 9) (step e e))
+(define-fun r2 () (_ BitVec 9) (step r1 e))
+; Extensivity.
+(push)
+(assert (not (subset e r2)))
+(check-sat)
+(pop)
+; Fixed point for all 512 edge sets.
+(push)
+(assert (not (= (step r2 e) r2)))
+(check-sat)
+(pop)
+; Least closed superset: any closed superset of e includes r2.
+(push)
+(assert (subset e s))
+(assert (= (step s e) s))
+(assert (not (subset r2 s)))
+(check-sat)
+(pop)
+; Mutation: prematurely returning after one propagation can be incomplete.
+(push)
+(assert (not (= (step r1 e) r1)))
+(check-sat)
+(pop)
+; Mutation: arbitrary edge insertion need not be in least model.
+(push)
+(assert (= e #b000000000))
+(assert (not (subset (bvor r2 #b000000001) r2)))
+(check-sat)
+(pop)
