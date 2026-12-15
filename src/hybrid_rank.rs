@@ -9,6 +9,8 @@ pub const MAX_RESULTS: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
+    /// Caller-authorized repository/workspace identity, not an authentication token.
+    pub workspace: Digest,
     pub snapshot: Digest,
     pub predicate: Digest,
     pub provider_profile: Digest,
@@ -24,6 +26,7 @@ pub enum Decision {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Receipt {
     pub scope: Scope,
+    pub key: String,
     pub input: Digest,
     pub decision: Decision,
 }
@@ -31,6 +34,7 @@ pub struct Receipt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub key: String,
+    pub workspace: Digest,
     pub snapshot: Digest,
     pub input: Digest,
     pub lexical_rank: Option<u16>,
@@ -96,11 +100,11 @@ pub fn rank(
         if !keys.insert(candidate.key.clone()) {
             return Err(RankError::DuplicateKey);
         }
-        if candidate.snapshot != scope.snapshot {
+        if candidate.workspace != scope.workspace || candidate.snapshot != scope.snapshot {
             return Err(RankError::ScopeMismatch);
         }
         if let Some(receipt) = &candidate.decision {
-            if &receipt.scope != scope || receipt.input != candidate.input {
+            if &receipt.scope != scope || receipt.key != candidate.key || receipt.input != candidate.input {
                 return Err(RankError::ScopeMismatch);
             }
             if matches!(receipt.decision, Decision::ScoreBps(s) if s > 10_000) {
@@ -138,6 +142,7 @@ mod tests {
 
     fn scope() -> Scope {
         Scope {
+            workspace: [5; 32],
             snapshot: [1; 32],
             predicate: [2; 32],
             provider_profile: [3; 32],
@@ -147,6 +152,7 @@ mod tests {
     fn candidate(key: &str, rank: u16) -> Candidate {
         Candidate {
             key: key.into(),
+            workspace: scope().workspace,
             snapshot: scope().snapshot,
             input: [4; 32],
             lexical_rank: Some(rank),
@@ -156,9 +162,10 @@ mod tests {
         }
     }
 
-    fn receipt(decision: Decision) -> Receipt {
+    fn receipt(key: &str, decision: Decision) -> Receipt {
         Receipt {
             scope: scope(),
+            key: key.into(),
             input: [4; 32],
             decision,
         }
@@ -195,9 +202,9 @@ mod tests {
     fn decision_is_opt_in_and_unknown_is_not_zero() {
         let a = candidate("a", 1);
         let mut b = candidate("b", 2);
-        b.decision = Some(receipt(Decision::ScoreBps(0)));
+        b.decision = Some(receipt("b", Decision::ScoreBps(0)));
         let mut c = candidate("c", 3);
-        c.decision = Some(receipt(Decision::Abstain));
+        c.decision = Some(receipt("c", Decision::Abstain));
         let input = vec![a, b, c];
         let normal = rank(&scope(), input.clone(), 3, false).unwrap();
         assert_eq!(normal[0].candidate.key, "a");
@@ -208,14 +215,16 @@ mod tests {
 
     #[test]
     fn rejects_stale_and_malformed_receipts_even_below_limit() {
-        for field in 0..4 {
+        for field in 0..6 {
             let mut bad = candidate("bad", 2);
-            let mut r = receipt(Decision::ScoreBps(9000));
+            let mut r = receipt("bad", Decision::ScoreBps(9000));
             match field {
                 0 => r.scope.snapshot[0] ^= 1,
                 1 => r.scope.predicate[0] ^= 1,
                 2 => r.scope.provider_profile[0] ^= 1,
-                _ => r.input[0] ^= 1,
+                3 => r.input[0] ^= 1,
+                4 => r.scope.workspace[0] ^= 1,
+                _ => r.key.push('x'),
             }
             bad.decision = Some(r);
             assert_eq!(
@@ -224,8 +233,42 @@ mod tests {
             );
         }
         let mut bad = candidate("bad", 1);
-        bad.decision = Some(receipt(Decision::ScoreBps(10001)));
+        bad.decision = Some(receipt("bad", Decision::ScoreBps(10001)));
         assert_eq!(rank(&scope(), vec![bad], 1, true), Err(RankError::InvalidDecision));
+    }
+
+    #[test]
+    fn exhaustive_binding_product() {
+        // Eight independent validity dimensions. Every nonempty defect mask
+        // must be rejected, even when the result limit would hide the bad row.
+        for mask in 0u16..256 {
+            let mut c = candidate("bound", 2);
+            let mut r = receipt("bound", Decision::ScoreBps(5000));
+            if mask & 1 != 0 { c.workspace[0] ^= 1; }
+            if mask & 2 != 0 { c.snapshot[0] ^= 1; }
+            if mask & 4 != 0 { r.scope.workspace[0] ^= 1; }
+            if mask & 8 != 0 { r.scope.snapshot[0] ^= 1; }
+            if mask & 16 != 0 { r.scope.predicate[0] ^= 1; }
+            if mask & 32 != 0 { r.scope.provider_profile[0] ^= 1; }
+            if mask & 64 != 0 { r.key.push('x'); }
+            if mask & 128 != 0 { r.input[0] ^= 1; }
+            c.decision = Some(r);
+            for rerank in [false, true] {
+                let result = rank(&scope(), vec![candidate("a", 1), c.clone()], 1, rerank);
+                assert_eq!(result.is_ok(), mask == 0, "mask {mask}, rerank {rerank}");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_same_content_replay_and_over_budget() {
+        let mut other = candidate("other", 1);
+        other.decision = Some(receipt("original", Decision::ScoreBps(5000)));
+        assert_eq!(rank(&scope(), vec![other], 1, true), Err(RankError::ScopeMismatch));
+        let oversized = (0..=MAX_CANDIDATES)
+            .map(|i| candidate(&i.to_string(), 1))
+            .collect();
+        assert_eq!(rank(&scope(), oversized, 1, false), Err(RankError::Budget));
     }
 
     #[test]
