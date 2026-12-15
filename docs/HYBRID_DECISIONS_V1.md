@@ -1,0 +1,7 @@
+# Hybrid decision ranking (host reference, draft)
+
+Retain vector retrieval from #54 (isolated vector store, cosine oracle, lexical and graph inputs). This independent module does not replace its storage or embedding provider. Fuse lexical, vector and ontology ranks in fixed-point reciprocal rank units; optionally rerank with Jev-style provider judgments. Scores are not comparable across model profiles and are not evidence of correctness. No candidate may be admitted across a different caller-selected snapshot, predicate, provider profile or input digest. Digest equality does not authenticate the issuer. Callers must bind canonical bytes and workspace identity before invoking this API. Model-supplied data is untrusted. No API calls, credentials, source disclosure, persistence, fact writes or proof/capability promotion.
+
+No provider or CLI/MCP wiring is implemented. The future adapter should be operator configured, local by default, with explicit outbound data authorization, canonical payload hashing, bounded batching, timeouts, cancellation, and model revision pinning. Missing score and explicit abstention remain distinct from zero. Reranking is opt-in; coverage/recall is not implied by top-k. #193 proof-aware MCP design remains independent; no proof labels added. #54 must be reconciled at integration, not duplicated.
+
+Test: cargo test --locked --lib hybrid_rank (NOT_EXECUTED until actual run). Bounded permutation regression covers 64 input rank pairs and their reversals, not a proof of full system behavior.
