@@ -79,22 +79,41 @@ MAIN_ONLY=[
  ("main_arithmetic",b"fnc main(): int { return (2 + 3) * 4; }\n",[["function","main/0","main",0,"top","int",False]])
 ]
 
-def plan(with_js, with_net=False, with_seven=False):
+# Independently pinned bytes, shared with native producer regression suites.
+FIXTURE_SHA256 = {
+    "scalar_order": "756f8285f014e359ed807203848eebfadfa5d9f1eed56926a69abc6b386c0808",
+    "scalar_order_multiline": "ecfc11313a22e6c23a2534de8a3eab295681968482455dd0f2f8b147b880030b",
+    "main_precedence": "e42464360ffa360b263bc74f74ef485e6a9e4eb9dff601ead2c4576982622576",
+    "scalar_chain": "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6",
+    "int_order": "efc616bcd76ee5ea8699ccc0463f75adeac3da7d1a9fe5a960756031a945904f",
+    "main_literal": "713db5035a2aa2cccbe473e6f85874d6184c19f3bdc088c200a7e1fb0bd30bc6",
+    "main_arithmetic": "9196a61de9c4710bdf32e658de396c521ad2abb2e3d03ce711ae449ac7aa5a2f",
+}
+
+# Keep both pinned scalar_order spellings and the seven-producer precedence case.
+MULTILINE_BOOL = ("scalar_order_multiline", b"fnc choose(bool enabled, int first, int second): int {\n  if enabled {\n    return first;\n  }\n  return second;\n}\nfnc main(): int { return choose(true, 21, 42); }\n", FIXTURES[0][2])
+PRECEDENCE = ("main_precedence", b"fnc main(): int { return 2 + 3 * 4; }\n", MAIN_ONLY[1][2])
+
+def plan(with_js, with_net=False, with_seven=False, with_cranelift=False):
     if with_seven:
-        if not with_js or not with_net: raise RuntimeError('seven-producer profile requires JS and NET')
-        return ('rs','java','llvm','js','net','cranelift','forge'), [FIXTURES[1],INT_ORDER,("main_arithmetic",b"fnc main(): int { return 2 + 3 * 4; }\n",[["function","main/0","main",0,"top","int",False]])]
+        if not (with_js and with_net): raise RuntimeError("seven-producer profile requires JS and NET")
+        return ("rs","java","llvm","js","net","cranelift","forge"), [FIXTURES[1],INT_ORDER,PRECEDENCE,MAIN_ONLY[1]]
+    if with_cranelift:
+        if not (with_js and with_net): raise RuntimeError("six-producer profile requires JS and NET")
+        return ("rs","java","llvm","js","net","cranelift"), MAIN_ONLY
     if with_net:
         if not with_js: raise RuntimeError("five-producer profile requires JS")
         return ("rs","java","llvm","js","net"), MAIN_ONLY
-    return (("rs","java","llvm","js"),[FIXTURES[1],INT_ORDER]) if with_js else (("rs","java","llvm"),FIXTURES)
+    return (("rs","java","llvm","js"),[FIXTURES[1],INT_ORDER]) if with_js else (("rs","java","llvm"),FIXTURES+[MULTILINE_BOOL])
 
 def main():
-    if sys.argv[1:] not in ([],["--with-js"],["--with-net"],["--with-seven"]):
-        raise RuntimeError("usage: triad.py [--with-js | --with-net | --with-seven]")
+    if sys.argv[1:] not in ([],["--with-js"],["--with-net"],["--with-cranelift"],["--with-seven"]):
+        raise RuntimeError("usage: triad.py [--with-js | --with-net | --with-cranelift | --with-seven]")
     with_seven=sys.argv[1:]==["--with-seven"]
-    with_net=with_seven or sys.argv[1:]==["--with-net"]
+    with_cranelift=with_seven or sys.argv[1:]==["--with-cranelift"]
+    with_net=with_cranelift or sys.argv[1:]==["--with-net"]
     with_js=with_net or sys.argv[1:]==["--with-js"]
-    producers,fixtures=plan(with_js,with_net,with_seven)
+    producers,fixtures=plan(with_js,with_net,with_seven,with_cranelift)
     rs=executable("ATTOC")
     llvm=executable("LLVM_ATTOC")
     java=executable("JAVA","java")
@@ -111,19 +130,23 @@ def main():
     if with_net:
         net=executable("NET_ATTOC")
         identities["net"]={"path":net,"sha256":sha(Path(net).read_bytes())}
-    if with_seven:
+    if with_cranelift:
         cranelift=executable("CRANELIFT_ATTOC")
+        identities["cranelift"]={"path":cranelift,"sha256":sha(Path(cranelift).read_bytes())}
+    if with_seven:
         forge=executable("FORGE_ATTOC")
-        identities.update({k:{"path":p,"sha256":sha(Path(p).read_bytes())} for k,p in [("cranelift",cranelift),("forge",forge)]})
+        identities["forge"]={"path":forge,"sha256":sha(Path(forge).read_bytes())}
     evidence=[]
     with tempfile.TemporaryDirectory(prefix="atto-triad-") as temp:
         root=Path(temp)
         for name,source,expected in fixtures:
+            if sha(source)!=FIXTURE_SHA256.get(name):
+                raise RuntimeError(f"fixture byte identity mismatch: {name}")
             src=root/(name+".atto")
             src.write_bytes(source)
             # Exercise the shared logical identity contract through every CLI.
             logical=('src/日本語/é 😀 "quoted"/scalar_chain.atto' if name=="scalar_chain" else
-                     'src/日本語/é 😀 "quoted"/main_arithmetic' if name=="main_arithmetic" else "src/"+src.name)
+                     'src/日本語/é 😀 "quoted"/main_arithmetic' if name in ("main_arithmetic","main_precedence") else "src/"+src.name)
             paths={k:root/(name+"."+k+".jsonl") for k in producers}
             frozen={src:sha(source)}
             commands={
@@ -135,8 +158,9 @@ def main():
                 commands["js"]=[node,js,"--index-facts-v1",str(src),logical]
             if with_net:
                 commands["net"]=[net,"--index-facts-v1",str(src),logical]
-            if with_seven:
+            if with_cranelift:
                 commands["cranelift"]=[cranelift,"--index-facts-v1",str(src),logical]
+            if with_seven:
                 commands["forge"]=[forge,"--index-facts-v1",str(src),logical]
             declarations={}
             # Independent fixture rows pin each projected interface. These
@@ -190,7 +214,7 @@ def main():
             raise RuntimeError(f"executable changed during test: {key}")
     print(json.dumps({"scope":"closed-scalar-declarations-v1","full_fact_parity":False,
                       "fixtures":evidence,"executables":identities,"required_producers":producers,
-                      "unsupported_profiles": ["JS bool declarations; HDL and delegated browser compiler excluded from hosted integer comparison"] if with_seven else ["JS bool declarations and .NET multi-function declarations not admitted by quintet"] if with_net else ["JS bool declarations not admitted by quartet"] if with_js else [],
+                      "unsupported_profiles": ["JS bool declarations; HDL and delegated browser compiler excluded from hosted integer comparison"] if with_seven else ["Six-producer gate covers only single-main integer declarations"] if with_cranelift else ["JS bool declarations and .NET multi-function declarations not admitted by quintet"] if with_net else ["JS bool declarations not admitted by quartet"] if with_js else [],
                       "limits":"Launcher and JS entrypoint digests do not attest classpath/import closure; exact builds and dynamic dependencies need independent provenance; no guest execution"},indent=2))
 
 if __name__=="__main__":
