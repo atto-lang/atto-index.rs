@@ -69,3 +69,6 @@ pub mod hybrid_rank;
 
 /// Host decision-provider boundary; no built-in network transport.
 pub mod decision_provider;
+
+/// Explicit typed retrieval-to-decision integration.
+pub mod vector_decision;
