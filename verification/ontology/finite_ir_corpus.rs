@@ -16,7 +16,14 @@ fn main() {
             u8::from_str_radix(s, 16).expect("hex digit")
         }).collect();
         let actual = match decode(&bytes) {
-            Ok(_) => "COMPLETE",
+            Ok(doc) => {
+                // Read the decoded rule fields as well as the status.
+                for rule in &doc.rules {
+                    assert!(!rule.id.is_empty() && !rule.head.is_empty());
+                    assert!(rule.body.iter().all(|atom| !atom.is_empty()));
+                }
+                "COMPLETE"
+            }
             Err(DecodeError::Invalid) => "INVALID",
             Err(DecodeError::Indeterminate) => "INDETERMINATE",
         };
