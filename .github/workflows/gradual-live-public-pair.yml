@@ -1,0 +1,70 @@
+name: Gradual live Rust JS compiler pair (public pinned sources)
+on:
+  pull_request:
+    paths:
+      - 'tools/gradual-scalar-live-parity.mjs'
+      - 'tools/gradual-scalar-audit.mjs'
+      - 'formal/gradual_scalar_audit.mjs'
+      - 'formal/scalar_cfg_checker.mjs'
+      - '.github/workflows/gradual-live-public-pair.yml'
+permissions:
+  contents: read
+jobs:
+  public-pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      RUST_HEAD: '92e4640ade1cb3efcd9d59124ee7705a30b6ce28'
+      RUST_TREE: '33caec13febff27a6aa78909272751566e71c8fc'
+      JS_HEAD: '4d943d8f5e42325222e0ab8a0cbb68b96b188f9a'
+      JS_TREE: 'e3048d2dec0af9d21bf187698d1c43c4855213d4'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Fetch only pinned public compiler trees without credentials
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          fetch_public() {
+            local repo="$1" sha="$2" tree="$3" path="$4"
+            git init -q "$path"
+            git -C "$path" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 "https://github.com/atto-lang/$repo.git" "$sha"
+            git -C "$path" checkout --detach FETCH_HEAD
+            test "$(git -C "$path" rev-parse HEAD)" = "$sha"
+            test "$(git -C "$path" rev-parse 'HEAD^{tree}')" = "$tree"
+            test -z "$(git -C "$path" status --porcelain)"
+            printf 'PUBLIC_COMPILER_PIN %s %s %s\n' "$repo" "$sha" "$tree"
+          }
+          fetch_public atto-source.rs "$RUST_HEAD" "$RUST_TREE" "$RUNNER_TEMP/atto-rust"
+          fetch_public atto-source.js "$JS_HEAD" "$JS_TREE" "$RUNNER_TEMP/atto-js"
+      - name: Build actual Rust compiler and execute exact-source differential guests
+        run: |
+          set -euo pipefail
+          rustc --version
+          node --version
+          cargo build --locked --manifest-path "$RUNNER_TEMP/atto-rust/Cargo.toml" --bin attoc --target-dir "$RUNNER_TEMP/atto-rust-target"
+          node tools/gradual-scalar-live-parity.mjs "$RUNNER_TEMP/atto-rust-target/debug/attoc" "$RUNNER_TEMP/atto-js/bin/oreslang-jsc.mjs" | tee "$RUNNER_TEMP/atto-live-parity.json"
+          node --input-type=module - "$RUNNER_TEMP/atto-live-parity.json" <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const r=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+          assert.equal(r.status,'LOCAL_SELECTED_PROFILE_EXECUTED');
+          assert.equal(r.check_elision,false);
+          assert.deepEqual(r.fixtures.map(f=>f.fixture),['add','subtract','multiply','intermediate']);
+          for(const f of r.fixtures) {
+            const want=f.fixture==='intermediate'?'overflow':42;
+            assert.equal(f.rust.guest_result,want);
+            assert.equal(f.js.guest_result,want);
+            assert.equal(f.rust.model_agreement,'MODEL_AGREEMENT_ONLY');
+          }
+          console.log('LIVE_PAIR_EXECUTED fixtures=4 guests=8 model_comparisons=4');
+          JS
