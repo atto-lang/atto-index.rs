@@ -3,7 +3,7 @@ import itertools
 import hashlib
 
 def pair_inventory(producers, declarations, receipts):
-    if len(producers) not in (3, 4, 5, 6) or len(set(producers)) != len(producers):
+    if len(producers) not in (3, 4, 5, 6, 7) or len(set(producers)) != len(producers):
         raise ValueError("invalid producer inventory")
     if set(declarations) != set(producers):
         raise ValueError("incomplete declaration inventory")

@@ -24,7 +24,7 @@ fn fields(service: Service, name: &str) -> Option<&'static [Field]> {
         (Service::Index, "atto_index_references") => &[("target", Text, true), ("limit", Limit, false)],
         (Service::Index, "atto_index_callers" | "atto_index_callees") => &[("target", Text, true), ("depth", Depth, false), ("limit", Limit, false)],
         (Service::Index, "atto_index_coverage_maps") => &[("after", Cursor, false), ("limit", Limit, false)],
-        (Service::Index, "atto_index_coverage_gaps") => &[("map_id", Digest, true), ("after", Ordinal, false), ("limit", Limit, false)],
+        (Service::Index, "atto_index_coverage_gaps" | "atto_index_coverage_links") => &[("map_id", Digest, true), ("after", Ordinal, false), ("limit", Limit, false)],
         _ => return None,
     })
 }
