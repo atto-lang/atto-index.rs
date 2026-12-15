@@ -395,3 +395,114 @@ mod tests {
         assert_eq!(positive_closure(joins, ClosureBudget { bindings: 1, ..closure_budget() }), Err(DecodeError::Indeterminate));
     }
 }
+
+
+#[cfg(test)]
+mod refinement {
+    use super::*;
+
+    fn budget() -> ClosureBudget {
+        ClosureBudget { facts: 4096, bindings: 4096, work: 1_000_000 }
+    }
+
+    #[test]
+    fn every_two_atom_program_matches_intersection_of_closed_models() {
+        let ids = ["a", "b"];
+        let mut cases = 0;
+        let mut witnesses = 0;
+        for program in 0u16..256 {
+            for initial in 0u16..4 {
+                let mut least = 3;
+                for model in 0u16..4 {
+                    if model & initial != initial { continue; }
+                    let closed = (0..8).all(|i| {
+                        program & (1 << i) == 0
+                            || (model & (i & 3)) != (i & 3)
+                            || model & (1 << (i >> 2)) != 0
+                    });
+                    if closed { least &= model; witnesses += 1; }
+                }
+                let mut wire = String::from("ATTO-ONTOLOGY-FINITE/1\nR|a\nR|b\n");
+                for (i, id) in ids.iter().enumerate() {
+                    if initial & (1 << i) != 0 { wire.push_str(&format!("F|{id}\n")); }
+                }
+                for i in 0usize..8 {
+                    if program & (1 << i) == 0 { continue; }
+                    wire.push_str(&format!("Q|r{i}|{}", ids[i >> 2]));
+                    for (j, id) in ids.iter().enumerate() {
+                        if i & (1 << j) != 0 { wire.push_str(&format!("|{id}")); }
+                    }
+                    wire.push('\n');
+                }
+                let got = positive_closure(wire.as_bytes(), budget()).unwrap();
+                let expected: BTreeSet<_> = ids.iter().enumerate()
+                    .filter(|(i, _)| least & (1u16 << *i) != 0)
+                    .map(|(_, id)| vec![(*id).to_owned()]).collect();
+                let actual: BTreeSet<_> = got.asserted.union(&got.derived).cloned().collect();
+                assert_eq!(actual, expected, "program {program}, initial {initial}");
+                assert!(got.asserted.is_disjoint(&got.derived));
+                if got.work_used > 1 {
+                    let cut = ClosureBudget { work: got.work_used - 1, ..budget() };
+                    assert_eq!(positive_closure(wire.as_bytes(), cut), Err(DecodeError::Indeterminate));
+                    let exact = ClosureBudget { work: got.work_used, ..budget() };
+                    assert_eq!(positive_closure(wire.as_bytes(), exact).unwrap(), got);
+                }
+                cases += 1;
+            }
+        }
+        assert_eq!((cases, witnesses), (1024, 1344));
+    }
+
+    fn value<'a>(t: &'a str, x: &'a str, y: &'a str) -> &'a str {
+        match t { "?x" => x, "?y" => y, _ => t }
+    }
+    fn ty(t: &str) -> &str { if t == "a" { "A" } else { "B" } }
+
+    #[test]
+    fn typed_rule_grounding_and_all_four_initial_subsets() {
+        let types = ["A", "B"];
+        let terms = ["a", "b", "?x", "?y"];
+        let ids = ["a", "b"];
+        let mut cases = 0;
+        let mut accepted = 0;
+        for a in types { for b in types { for c in types {
+            for h in terms { for l in terms { for r in terms {
+                let mut assignments = Vec::new();
+                for x in ids { for y in ids {
+                    if ty(value(h,x,y)) == a && ty(value(l,x,y)) == b && ty(value(r,x,y)) == c {
+                        assignments.push((x,y));
+                    }
+                }}
+                let legal = (!h.starts_with('?') || h == l || h == r) && !assignments.is_empty();
+                for mask in 0..4 {
+                    let p = if b == "A" { "a" } else { "b" };
+                    let q = if c == "A" { "a" } else { "b" };
+                    let mut wire = format!("ATTO-ONTOLOGY-FINITE/1\nC|a|A\nC|b|B\nR|h|{a}\nR|p|{b}\nR|q|{c}\n");
+                    if mask & 1 != 0 { wire.push_str(&format!("F|p|{p}\n")); }
+                    if mask & 2 != 0 { wire.push_str(&format!("F|q|{q}\n")); }
+                    wire.push_str(&format!("Q|r|h,{h}|p,{l}|q,{r}\n"));
+                    let got = positive_closure(wire.as_bytes(), budget());
+                    if !legal { assert_eq!(got, Err(DecodeError::Invalid)); }
+                    else {
+                        let got = got.unwrap();
+                        let mut expected = BTreeSet::new();
+                        if mask & 1 != 0 { expected.insert(vec!["p".to_owned(), p.to_owned()]); }
+                        if mask & 2 != 0 { expected.insert(vec!["q".to_owned(), q.to_owned()]); }
+                        if mask == 3 {
+                            for &(x,y) in &assignments {
+                                if value(l,x,y) == p && value(r,x,y) == q {
+                                    expected.insert(vec!["h".to_owned(), value(h,x,y).to_owned()]);
+                                }
+                            }
+                        }
+                        let actual: BTreeSet<_> = got.asserted.union(&got.derived).cloned().collect();
+                        assert_eq!(actual, expected, "{wire}");
+                        accepted += 1;
+                    }
+                    cases += 1;
+                }
+            }}}
+        }}}
+        assert_eq!((cases, accepted), (2048, 400));
+    }
+}
