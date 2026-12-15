@@ -38,6 +38,7 @@ fn s(props: &[(&str, &str, &str)], required: &[&str]) -> Value {
 pub fn tools() -> Value {
     const T: &str = "Target: a function qname (`process`), `fn#binding` (`process#payable`), a binding name, `Owner.field`, a `file.atto:LINE` location, or a qualified key from an earlier answer.";
     json!([
+        crate::error_query::tool(),
         {"name":"execute_aql","description":"Execute bounded typed AQL v0; no SQL","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":8192}},"required":["query"],"additionalProperties":false}},
         {"name":"atto_index_resolve","description":format!("Resolve a name or source location to indexed entities (functions, bindings, fields); for a location also returns the enclosing function, its branch conditions and bindings used on that line. {T}"),
          "inputSchema": s(&[("target","string","entity or location"),("limit","integer","max matches (default 20)")], &["target"])},
@@ -55,6 +56,10 @@ pub fn tools() -> Value {
          "inputSchema": s(&[("at","string","file.atto:LINE")], &["at"])},
         {"name":"atto_index_related","description":"Value lineage independent of names: origins (up), descendants (down) or both, across function and actor boundaries (copy/move/borrow/derive/argument/return/send). Each result labels DIRECT_FLOW, RETURN_FLOW or DERIVED; none proves value equality.",
          "inputSchema": s(&[("target","string",T),("direction","string","up | down | both (default both)"),("max_depth","integer","default 12"),("limit","integer","default 100")], &["target"])},
+        {"name":"atto_index_observed_slice","description":"Coverage-constrained static slice: the slice from a line, with every statement labelled OBSERVED / NOT_OBSERVED / UNKNOWN from runtime evidence of maps bound to this index's manifest (needs --attach runtime=...). NOT_OBSERVED is not unreachable.",
+         "inputSchema": s(&[("at","string","file.atto:LINE"),("direction","string","backward | forward (default backward)"),("max_depth","integer","default 12"),("limit","integer","default 200")], &["at"])},
+        {"name":"atto_index_explain_non_execution","description":"Why didn't this line run in the observed tests? Reports the line's evidence, whether its function was entered, the guard chain with which guarded regions ever ran, the first blocking guard (a condition never satisfied in the observed runs), and call sites when the function was never entered. Needs --attach runtime=....",
+         "inputSchema": s(&[("at","string","file.atto:LINE")], &["at"])},
         {"name":"atto_index_slice","description":"Program slice from a line: backward = values and conditions that influence it; forward = values and statements it influences (data + control dependence).",
          "inputSchema": s(&[("at","string","file.atto:LINE"),("direction","string","backward | forward (default backward)"),("max_depth","integer","default 12"),("limit","integer","default 200")], &["at"])},
         {"name":"atto_index_effects","description":"Direct and transitive effects of a function (io, suspension, actor spawn/send) with the call chain that causes each.",
@@ -93,6 +98,10 @@ pub fn call_tool(
     name: &str,
     a: &Value,
 ) -> Result<Value> {
+    // Error flow owns its read transaction and must not nest it.
+    if name == crate::error_query::TOOL {
+        return crate::error_query::query(store,a);
+    }
     if name == "execute_aql" {
         let q=crate::aql::parse(crate::aql::Service::Index,crate::aql::query_text(a)?)?;
         return call_tool(store,root,&q.name,&q.args);
@@ -159,6 +168,13 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
             num(a, "max_depth", 12),
             num(a, "limit", 200),
         ),
+        "atto_index_observed_slice" => ix.observed_slice(
+            text(a, "at")?,
+            a.get("direction").and_then(Value::as_str) != Some("forward"),
+            num(a, "max_depth", 12),
+            num(a, "limit", 200),
+        ),
+        "atto_index_explain_non_execution" => ix.explain_non_execution(text(a, "at")?),
         "atto_index_effects" => ix.effects(text(a, "target")?, num(a, "depth", 8)),
         "atto_index_actors" => ix.actors(a.get("name").and_then(Value::as_str)),
         "atto_index_impact" => {
