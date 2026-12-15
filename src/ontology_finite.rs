@@ -165,6 +165,118 @@ pub fn decode(bytes: &[u8]) -> Result<FiniteOntology, DecodeError> {
     Ok(doc)
 }
 
+/// Resource limits for the reference evaluator, not a process-wide sandbox.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClosureBudget {
+    pub facts: usize,
+    pub bindings: usize,
+    pub work: usize,
+}
+
+/// Closed over the admitted positive rules only. Neither set is authoritative,
+/// and absence is not false (the wire profile has no completeness declaration).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Closure {
+    pub asserted: BTreeSet<Vec<String>>,
+    pub derived: BTreeSet<Vec<String>>,
+    pub work_used: usize,
+}
+
+fn charge(left: &mut usize) -> Result<(), DecodeError> {
+    *left = left.checked_sub(1).ok_or(DecodeError::Indeterminate)?;
+    Ok(())
+}
+
+/// Bounded least fixed point over validated canonical wire bytes. Re-decode at
+/// the boundary instead of trusting a caller-mutable FiniteOntology. A limit
+/// hit never returns partial success, and no rules can call host code.
+pub fn positive_closure(bytes: &[u8], budget: ClosureBudget) -> Result<Closure, DecodeError> {
+    use DecodeError::{Indeterminate, Invalid};
+    if !(1..=4096).contains(&budget.facts)
+        || !(1..=4096).contains(&budget.bindings)
+        || !(1..=1_000_000).contains(&budget.work)
+    {
+        return Err(Indeterminate);
+    }
+    let doc = decode(bytes)?;
+    let asserted: BTreeSet<_> = doc.facts.into_iter().collect();
+    if asserted.len() > budget.facts {
+        return Err(Indeterminate);
+    }
+    let mut all = asserted.clone();
+    let mut left = budget.work;
+    loop {
+        // Rules in a round see only the preceding snapshot. Keep new facts
+        // bounded before insertion, not after materializing an unbounded join.
+        let mut next = BTreeSet::new();
+        for rule in &doc.rules {
+            charge(&mut left)?;
+            let mut envs = BTreeSet::from([BTreeMap::<String, String>::new()]);
+            for pattern in &rule.body {
+                let mut joined = BTreeSet::new();
+                for env in &envs {
+                    for fact in &all {
+                        charge(&mut left)?;
+                        if fact[0] != pattern[0] {
+                            continue;
+                        }
+                        let mut candidate = env.clone();
+                        let mut matched = true;
+                        for (term, value) in pattern[1..].iter().zip(&fact[1..]) {
+                            if variable(term) {
+                                match candidate.get(term) {
+                                    Some(previous) if previous != value => {
+                                        matched = false;
+                                        break;
+                                    }
+                                    Some(_) => {}
+                                    None => {
+                                        candidate.insert(term.clone(), value.clone());
+                                    }
+                                }
+                            } else if term != value {
+                                matched = false;
+                                break;
+                            }
+                        }
+                        if matched && joined.insert(candidate) && joined.len() > budget.bindings {
+                            return Err(Indeterminate);
+                        }
+                    }
+                }
+                envs = joined;
+                if envs.is_empty() {
+                    break;
+                }
+            }
+            for env in envs {
+                charge(&mut left)?;
+                let mut fact = Vec::with_capacity(rule.head.len());
+                for term in &rule.head {
+                    if variable(term) {
+                        fact.push(env.get(term).ok_or(Invalid)?.clone());
+                    } else {
+                        fact.push(term.clone());
+                    }
+                }
+                if !all.contains(&fact) && next.insert(fact)
+                    && all.len() + next.len() > budget.facts
+                {
+                    return Err(Indeterminate);
+                }
+            }
+        }
+        if next.is_empty() {
+            return Ok(Closure {
+                derived: all.difference(&asserted).cloned().collect(),
+                asserted,
+                work_used: budget.work - left,
+            });
+        }
+        all.extend(next);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +337,61 @@ mod tests {
             let mutant = wire.replace("C|a|N\n", "C|a|N\nC|a|N\n");
             assert_eq!(decode(mutant.as_bytes()), Err(DecodeError::Invalid));
         }
+    }
+
+    fn closure_budget() -> ClosureBudget {
+        ClosureBudget { facts: 128, bindings: 128, work: 100_000 }
+    }
+
+    #[test]
+    fn exhaustive_reachability_against_warshall() {
+        let ids = ["a", "b", "c"];
+        for mask in 0u16..512 {
+            let mut wire = String::from("ATTO-ONTOLOGY-FINITE/1\nC|a|N\nC|b|N\nC|c|N\nR|e|N|N\nR|r|N|N\n");
+            let mut expected = [[false; 3]; 3];
+            for i in 0..9 {
+                if mask & (1 << i) != 0 {
+                    expected[i / 3][i % 3] = true;
+                    wire.push_str(&format!("F|e|{}|{}\n", ids[i / 3], ids[i % 3]));
+                }
+            }
+            wire.push_str("Q|b|r,?x,?y|e,?x,?y\nQ|t|r,?x,?z|r,?x,?y|e,?y,?z\n");
+            for k in 0..3 {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        expected[i][j] |= expected[i][k] && expected[k][j];
+                    }
+                }
+            }
+            let result = positive_closure(wire.as_bytes(), closure_budget()).unwrap();
+            for i in 0..3 {
+                for j in 0..3 {
+                    let fact = vec!["r".into(), ids[i].into(), ids[j].into()];
+                    assert_eq!(result.derived.contains(&fact), expected[i][j], "mask {mask}");
+                }
+            }
+            assert_eq!(result.asserted.len(), mask.count_ones() as usize);
+            assert!(result.derived.is_disjoint(&result.asserted));
+            assert_eq!(result, positive_closure(wire.as_bytes(), closure_budget()).unwrap());
+        }
+    }
+
+    #[test]
+    fn exhaustion_and_ground_rules() {
+        let result = positive_closure(BASE.as_bytes(), closure_budget()).unwrap();
+        assert!(result.derived.contains(&vec!["reach".into(), "a".into(), "b".into()]));
+        for budget in [
+            ClosureBudget { work: 1, ..closure_budget() },
+            ClosureBudget { facts: 1, ..closure_budget() },
+        ] {
+            assert_eq!(positive_closure(BASE.as_bytes(), budget), Err(DecodeError::Indeterminate));
+        }
+        let wire = b"ATTO-ONTOLOGY-FINITE/1\nC|a|N\nC|b|N\nR|e|N|N\nR|p\nF|e|a|b\nQ|ground|p\nQ|loop|p|e,?x,?x\n";
+        let result = positive_closure(wire, closure_budget()).unwrap();
+        assert_eq!(result.derived, BTreeSet::from([vec!["p".into()]]));
+        let without_ground = b"ATTO-ONTOLOGY-FINITE/1\nC|a|N\nC|b|N\nR|e|N|N\nR|p\nF|e|a|b\nQ|loop|p|e,?x,?x\n";
+        assert!(positive_closure(without_ground, closure_budget()).unwrap().derived.is_empty());
+        let joins = b"ATTO-ONTOLOGY-FINITE/1\nC|a|N\nC|b|N\nR|e|N\nR|p|N\nF|e|a\nF|e|b\nQ|r|p,?x|e,?x\n";
+        assert_eq!(positive_closure(joins, ClosureBudget { bindings: 1, ..closure_budget() }), Err(DecodeError::Indeterminate));
     }
 }
