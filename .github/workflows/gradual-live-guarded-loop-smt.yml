@@ -1,0 +1,130 @@
+name: Live guarded loop caller SMT parity
+on:
+  pull_request:
+    paths:
+      - 'tests/gradual-loop-caller-compiler.test.mjs'
+      - 'formal/gradual_loop_caller_smt.mjs'
+      - 'formal/gradual_unit_loop_smt.mjs'
+      - 'formal/scalar_cfg_checker.mjs'
+      - 'tools/gradual-scalar-net-parity.mjs'
+      - 'formal/gradual_scalar_audit.mjs'
+      - '.github/workflows/gradual-live-guarded-loop-smt.yml'
+permissions:
+  contents: read
+jobs:
+  guarded-loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - producer: atto-source.java
+            head: 7a98f8039c8c7a418bc935c7d80f15827d2028f2
+            tree: f4844a9d69d4b54953ce2fa70fd66d21b8d50bd3
+          - producer: atto-source.cranelift
+            head: bf06d38448428f75a667f89f260c57246e2daa92
+            tree: 6738b0558ba559638f182740f7b61ea5b0fea305
+          - producer: atto-source.js
+            head: 4d943d8f5e42325222e0ab8a0cbb68b96b188f9a
+            tree: e3048d2dec0af9d21bf187698d1c43c4855213d4
+          - producer: atto-source.llvm
+            head: d83bda4941c162c189291ad363f80b46d2553d9d
+            tree: 88bd73f8acfff3a83d38e8e86e22b33cc8ed74f4
+          - producer: atto-source.forge
+            head: 4c45c9bd11b1e057002803d96ed3e969322d4207
+            tree: 89d94901da10ced9d97a08b7eb8a8344099c0e25
+          - producer: atto-source.net
+            head: f350c13cafc48cacd5c891ae4cfbcbcae6e373ce
+            tree: feff54b6ad4a294d4e50d8e0a1e37c00bd133fcb
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      PRODUCER: ${{ matrix.producer }}
+      COMPILER_HEAD: ${{ matrix.head }}
+      COMPILER_TREE: ${{ matrix.tree }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Verify exact trees and install solver
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          root="$RUNNER_TEMP/compiler"
+          git init -q "$root"
+          git -C "$root" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 "https://github.com/atto-lang/$PRODUCER.git" "$COMPILER_HEAD"
+          git -C "$root" checkout --detach FETCH_HEAD
+          test "$(git -C "$root" rev-parse HEAD)" = "$COMPILER_HEAD"
+          test "$(git -C "$root" rev-parse 'HEAD^{tree}')" = "$COMPILER_TREE"
+          test -z "$(git -C "$root" status --porcelain)"
+          printf 'PUBLIC_COMPILER_PIN %s %s %s\n' "$PRODUCER" "$COMPILER_HEAD" "$COMPILER_TREE"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        if: matrix.producer == 'atto-source.java'
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+      - name: Build Java exporter and verify actual guarded-loop CFG
+        if: matrix.producer == 'atto-source.java'
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/compiler"
+          mvn -B -ntp -f "$root/pom.xml" -DskipTests compile
+          mvn -B -ntp -f "$root/pom.xml" org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath -Dmdep.outputFile="$RUNNER_TEMP/cp.txt"
+          test -s "$RUNNER_TEMP/cp.txt"
+          node tests/gradual-loop-caller-compiler.test.mjs --producer "$PRODUCER" "$(command -v z3)" "$(command -v java)" -cp "$root/target/classes:$(cat "$RUNNER_TEMP/cp.txt")" dev.oreslang.launcher.OresMain | tee "$RUNNER_TEMP/guarded-loop.log"
+          grep -Fx "GUARDED_LOOP_PRODUCER_EXECUTED producer=$PRODUCER fixtures=4 queries=8 MODEL_ONLY" "$RUNNER_TEMP/guarded-loop.log"
+      - name: Build Cranelift exporter and verify actual guarded-loop CFG
+        if: matrix.producer == 'atto-source.cranelift'
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path "$RUNNER_TEMP/compiler/Cargo.toml" --target-dir "$RUNNER_TEMP/target" --bin orescranelift
+          node tests/gradual-loop-caller-compiler.test.mjs --producer "$PRODUCER" "$(command -v z3)" "$RUNNER_TEMP/target/debug/orescranelift" | tee "$RUNNER_TEMP/guarded-loop.log"
+          grep -Fx "GUARDED_LOOP_PRODUCER_EXECUTED producer=$PRODUCER fixtures=4 queries=8 MODEL_ONLY" "$RUNNER_TEMP/guarded-loop.log"
+      - name: Verify JavaScript exporter guarded-loop CFG
+        if: matrix.producer == 'atto-source.js'
+        run: |
+          set -euo pipefail
+          node tests/gradual-loop-caller-compiler.test.mjs --producer "$PRODUCER" "$(command -v z3)" "$(command -v node)" "$RUNNER_TEMP/compiler/bin/oreslang-jsc.mjs" | tee "$RUNNER_TEMP/guarded-loop.log"
+          grep -Fx "GUARDED_LOOP_PRODUCER_EXECUTED producer=$PRODUCER fixtures=4 queries=8 MODEL_ONLY" "$RUNNER_TEMP/guarded-loop.log"
+      - name: Build LLVM exporter and verify guarded-loop CFG
+        if: matrix.producer == 'atto-source.llvm'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y build-essential cmake clang llvm-dev
+          cmake -S "$RUNNER_TEMP/compiler" -B "$RUNNER_TEMP/llvm-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build "$RUNNER_TEMP/llvm-build" --target oreslang-llvmc --parallel 2
+          node tests/gradual-loop-caller-compiler.test.mjs --producer "$PRODUCER" "$(command -v z3)" "$RUNNER_TEMP/llvm-build/oreslang-llvmc" | tee "$RUNNER_TEMP/guarded-loop.log"
+          grep -Fx "GUARDED_LOOP_PRODUCER_EXECUTED producer=$PRODUCER fixtures=4 queries=8 MODEL_ONLY" "$RUNNER_TEMP/guarded-loop.log"
+      - name: Build Forge exporter and verify guarded-loop CFG
+        if: matrix.producer == 'atto-source.forge'
+        run: |
+          set -euo pipefail
+          cmake -S "$RUNNER_TEMP/compiler" -B "$RUNNER_TEMP/forge-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build "$RUNNER_TEMP/forge-build" --target oresforge --parallel 2
+          node tests/gradual-loop-caller-compiler.test.mjs --producer "$PRODUCER" "$(command -v z3)" "$RUNNER_TEMP/forge-build/oresforge" | tee "$RUNNER_TEMP/guarded-loop.log"
+          grep -Fx "GUARDED_LOOP_PRODUCER_EXECUTED producer=$PRODUCER fixtures=4 queries=8 MODEL_ONLY" "$RUNNER_TEMP/guarded-loop.log"
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        if: matrix.producer == 'atto-source.net'
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build .NET NativeAOT exporter and verify guarded-loop CFG
+        if: matrix.producer == 'atto-source.net'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y clang zlib1g-dev binutils
+          node tools/gradual-scalar-net-parity.mjs "$RUNNER_TEMP/compiler" | tee "$RUNNER_TEMP/net-parity.log"
+          grep -Fx 'LIVE_NET_EXECUTED fixtures=4 native_guests=4 independent_cfg_models=4' "$RUNNER_TEMP/net-parity.log"
+          cd "$RUNNER_TEMP/compiler"
+          node "$GITHUB_WORKSPACE/tests/gradual-loop-caller-compiler.test.mjs" --producer "$PRODUCER" "$(command -v z3)" "$RUNNER_TEMP/compiler/artifacts/compiler/linux-x64/oresnet" | tee "$RUNNER_TEMP/guarded-loop.log"
+          grep -Fx "GUARDED_LOOP_PRODUCER_EXECUTED producer=$PRODUCER fixtures=4 queries=8 MODEL_ONLY" "$RUNNER_TEMP/guarded-loop.log"

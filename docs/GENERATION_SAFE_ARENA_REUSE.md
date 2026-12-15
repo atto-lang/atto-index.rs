@@ -1,0 +1,9 @@
+# Generation-safe deterministic arena reuse (reference)
+
+Run `node formal/generation_safe_arena_reuse.mjs`.
+
+A physical two-slot arena with lowest-free-slot allocation is refined against an independent append-only abstract allocation/loan history. Allocation generations and loan epochs are both bounded to two and never wrap; exhaustion retires a slot or prevents new borrowing. Two linear owner positions, at most one active shared or mutable loan per allocation; drops and moves require no active loan. Owner operations require the current slot and generation; loan operations also require the current epoch. No raw copied owner capabilities, concurrent interleavings, allocation failure after preparation, destructor side effects, memory ordering or unbounded counter theorem are modeled.
+
+The exhaustive reachable-state exploration checked 799 states, 52,734 attempted transitions, 4,028 accepted and 48,706 rejected transitions, including 228 reuse edges, 18,368 stale-generation and 1,968 stale-loan-epoch rejection observations. Nine states have all slots retired and no live allocations. Five mutations (ignore generation, ignore active loan, wrap generation, choose last free, ignore loan epoch) differ from the reference. Every admitted state conserves allocation identities and accounts for all retired/live resources. Rejected actions preserve input state.
+
+The projection quotients retired history and checks representative transitions; the abstract transition depends only on the projected current state and number of historical allocation/loan generations. This is a bounded sequential reference, not an implemented allocator or proof of emitted runtime cleanup. A real allocator must independently bind the checked model to allocation/transfer/drop instructions, actual slot metadata, atomicity and artifact execution. The current Rust class bump allocator remains unchanged.

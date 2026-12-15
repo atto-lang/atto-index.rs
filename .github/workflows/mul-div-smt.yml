@@ -1,0 +1,32 @@
+name: Signed wide-product and quotient bounds SMT
+on:
+  pull_request:
+    paths:
+      - 'formal/mul_div_contract.smt2'
+      - 'formal/mul_div_contract.expected'
+      - '.github/workflows/mul-div-smt.yml'
+permissions:
+  contents: read
+jobs:
+  smt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Install solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+      - name: Verify mathematical obligations and controls at exact head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          z3 --version
+          z3 -smt2 formal/mul_div_contract.smt2 | tee "$RUNNER_TEMP/mul-div-results"
+          diff -u formal/mul_div_contract.expected "$RUNNER_TEMP/mul-div-results"
+          echo SMT_MUL_DIV_CONTRACT proofs=6 counterexamples=4 feasibility=1 scope=representation_and_quotient_bounds_only
