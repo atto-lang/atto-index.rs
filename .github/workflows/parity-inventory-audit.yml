@@ -3,13 +3,16 @@ on:
   pull_request:
     paths:
       - 'tests/parity/pair_inventory.py'
+      - 'tests/parity/test_pair_digest.py'
+      - 'formal/parity_pair_rank.smt2'
+      - 'formal/parity_seven_inventory.smt2'
       - '.github/workflows/parity-inventory-audit.yml'
 permissions:
   contents: read
 jobs:
   inventory-audit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -24,4 +27,14 @@ jobs:
           python3 --version
           python3 tests/parity/pair_inventory.py
           python3 -O tests/parity/pair_inventory.py
+          python3 -B tests/parity/test_pair_digest.py
+          python3 -B -O tests/parity/test_pair_digest.py
+      - name: Verify scoped pair rank and seven-producer inventory laws
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y z3
+          z3 -smt2 formal/parity_pair_rank.smt2 > /tmp/parity-rank
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat | diff - /tmp/parity-rank
+          z3 -smt2 formal/parity_seven_inventory.smt2 > /tmp/parity-seven
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/parity-seven
           echo HOST_INVENTORY_ONLY_NOT_COMPILER_PARITY
