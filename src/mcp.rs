@@ -61,6 +61,7 @@ fn s(props: &[(&str, &str, &str)], required: &[&str]) -> Value {
 pub fn tools() -> Value {
     const T: &str = "Target: a function qname (`process`), `fn#binding` (`process#payable`), a binding name, `Owner.field`, a `file.atto:LINE` location, or a qualified key from an earlier answer.";
     json!([
+        crate::error_query::tool(),
         {"name":"execute_aql","description":"Execute bounded typed AQL v0; no SQL","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":8192}},"required":["query"],"additionalProperties":false}},
         {"name":"atto_index_resolve","description":format!("Resolve a name or source location to indexed entities (functions, bindings, fields); for a location also returns the enclosing function, its branch conditions and bindings used on that line. {T}"),
          "inputSchema": s(&[("target","string","entity or location"),("limit","integer","max matches (default 20)")], &["target"])},
@@ -120,6 +121,7 @@ pub fn call_tool(
     name: &str,
     a: &Value,
 ) -> Result<Value> {
+    // Error flow owns its read transaction and must not nest it.
     if name == "execute_aql" {
         let q=crate::aql::parse(crate::aql::Service::Index,crate::aql::query_text(a)?)?;
         return call_tool(store,root,&q.name,&q.args);
@@ -134,6 +136,10 @@ pub fn call_tool(
     // adapters above resolve to a typed leaf before entering either scope.
     crate::query::with_materialization_budget(|| {
         store.with_query_budget(|| {
+            // Error inventory reads own their snapshot, like coverage.
+            if name == crate::error_query::TOOL {
+                return crate::error_query::query(store, a);
+            }
             // Coverage helpers own their complete multi-database read transaction.
             if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links") {
                 return call_tool_snapshot(store,root,name,a);
@@ -440,6 +446,11 @@ fn admit_tool(catalog: &Value, name: &str, args: &Value) -> Result<()> {
         .as_array()
         .and_then(|entries| entries.iter().find(|entry| entry["name"].as_str() == Some(name)))
         .ok_or("unknown or disabled MCP tool")?;
+    // Error-flow uses operation-specific nested site keys. Admit before
+    // any opt-in refresh or database access.
+    if name == crate::error_query::TOOL {
+        return crate::error_query::admit_args(args);
+    }
     let schema = &entry["inputSchema"];
     let properties = schema["properties"].as_object().ok_or("invalid tool schema")?;
     let args = args.as_object().ok_or("MCP arguments must be an object")?;
@@ -491,6 +502,26 @@ mod admission_tests {
                 assert!(admit_tool(&catalog, "unregistered_tool", &json!({})).is_err());
             }
         }
+    }
+
+    #[test]
+    fn error_flow_nested_admission_preserves_current_main_tool() {
+        let catalog = available_tools(false, false);
+        let name = crate::error_query::TOOL;
+        let mut request = json!({
+            "op":"origins","unit":"a.atto","profile":"STRICT","generation":0,
+            "graph_sha256":"0".repeat(64),
+            "site":{"snapshot":"0".repeat(64),"module":0,"declaration":0,"node":0}
+        });
+        assert!(admit_tool(&catalog, name, &request).is_ok());
+        request["site"]["node"] = json!(4096);
+        assert!(admit_tool(&catalog, name, &request).is_err());
+        request["site"]["node"] = json!(0);
+        request["limit"] = json!(101);
+        assert!(admit_tool(&catalog, name, &request).is_err());
+        request["limit"] = json!(1);
+        request["extra"] = json!(true);
+        assert!(admit_tool(&catalog, name, &request).is_err());
     }
 
     #[test]

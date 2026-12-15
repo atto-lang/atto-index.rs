@@ -62,12 +62,17 @@ pub fn compare(left: &str, right: &str) -> Result<Value> {
     let right = crate::facts::parse(right)?;
     let declared_full = |u: &crate::facts::Unit| {
         let functions: Vec<_> = u.records.iter().filter(|r| r["kind"] == "function").collect();
-        u.outcome == "accepted" && !functions.is_empty()
+        u.outcome == "accepted" && u.diagnostic.is_none() && !functions.is_empty()
             && functions.iter().all(|r| r["coverage"] == "full"
-                && r["gaps"].as_array().is_some_and(Vec::is_empty))
+                && r["gaps"].as_array().is_some_and(Vec::is_empty)
+                && r.get("rejected").is_some_and(Value::is_null))
     };
-    let distinct_producer_labels = !left.compiler.is_empty() && !right.compiler.is_empty()
+    let valid_name = |name: &str| !name.is_empty()
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control());
+    let distinct_producer_labels = valid_name(&left.compiler) && valid_name(&right.compiler)
         && left.compiler != right.compiler;
+    let producer_versions_present = !left.compiler_version.trim().is_empty()
+        && !right.compiler_version.trim().is_empty();
     let matching_source_claim = left.path == right.path && left.sha256 == right.sha256
         && left.sha256.len() == 64 && left.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     let full_declared_profile = declared_full(&left) && declared_full(&right);
@@ -102,8 +107,9 @@ pub fn compare(left: &str, right: &str) -> Result<Value> {
         "equal": equal,
         "distinct_producer_labels": distinct_producer_labels,
         "matching_source_claim": matching_source_claim,
+        "producer_versions_present": producer_versions_present,
         "full_declared_profile": full_declared_profile,
-        "parity_candidate": equal && distinct_producer_labels && matching_source_claim && full_declared_profile,
+        "parity_candidate": equal && distinct_producer_labels && producer_versions_present && matching_source_claim && full_declared_profile,
         "parity_certified": false,
         "by_kind": by_kind.iter().map(|(k, (l, r, m))| json!({"kind": k, "left": l, "right": r, "matched": m})).collect::<Vec<_>>(),
         "only_left": only_left, "only_right": only_right,

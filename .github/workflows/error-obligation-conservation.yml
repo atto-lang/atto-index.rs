@@ -1,0 +1,83 @@
+name: Error obligation conservation
+on:
+  pull_request:
+    paths:
+      - 'formal/error_obligation_reference.mjs'
+      - 'formal/error_obligation_witness_reference.mjs'
+      - 'formal/error_obligation_annotation_reference.mjs'
+      - 'formal/error_obligation_conservation.smt2'
+      - 'src/error_obligation_reference.rs'
+      - 'src/error_obligation_sidecar.rs'
+      - 'src/error_flow_reference.rs'
+      - 'schema/error_inventory_v1.sql'
+      - 'src/error_inventory_store.rs'
+      - 'src/error_query.rs'
+      - 'src/main.rs'
+      - 'tests/error_flow_cli.rs'
+      - '.github/workflows/error-obligation-conservation.yml'
+permissions:
+  contents: read
+jobs:
+  conservation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Check exact head and pinned model blobs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/error_obligation_reference.mjs)" = \
+            361fe09d4f74071c1094e747e683e8e3f326e680
+          test "$(git hash-object formal/error_obligation_conservation.smt2)" = \
+            03b0adec7d0567ca6be185de36f28297815165e1
+          test "$(git hash-object formal/error_obligation_witness_reference.mjs)" = \
+            dc00356e55fc97fdfc4e66a298ad0cbd5b469892
+          git hash-object src/error_obligation_reference.rs
+      - name: Independent finite transition and boundary model
+        run: |
+          set -euo pipefail
+          node formal/error_obligation_reference.mjs > "$RUNNER_TEMP/obligation-finite.json"
+          printf '%s\n' '{"checks":6144,"admitted":1792,"denied":4352,"isolated":5376,"exits":2048,"transferCandidates":64,"closedDenied":1024,"otherOutstanding":1792}' \
+            | diff - "$RUNNER_TEMP/obligation-finite.json"
+          cat "$RUNNER_TEMP/obligation-finite.json"
+      - name: Bounded finding witness oracle
+        run: |
+          set -euo pipefail
+          node formal/error_obligation_witness_reference.mjs > "$RUNNER_TEMP/obligation-witness.json"
+          printf '%s\n' '{"graphs":500094,"witnesses":581330,"omitted":56136}' \
+            | diff - "$RUNNER_TEMP/obligation-witness.json"
+          cat "$RUNNER_TEMP/obligation-witness.json"
+      - name: Obligation annotation admission oracle
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/error_obligation_annotation_reference.mjs)" = ec8685a4d2d58ece6bb04e1c36f4014297443bc6
+          node formal/error_obligation_annotation_reference.mjs > "$RUNNER_TEMP/obligation-annotation.json"
+          printf '%s\n' '{"checked":165888,"accepted":24,"rejected":165864}' \
+            | diff - "$RUNNER_TEMP/obligation-annotation.json"
+          cat "$RUNNER_TEMP/obligation-annotation.json"
+      - name: Abstract conservation laws
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/error_obligation_conservation.smt2 \
+            > "$RUNNER_TEMP/obligation-smt-results"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat \
+            | diff - "$RUNNER_TEMP/obligation-smt-results"
+          cat "$RUNNER_TEMP/obligation-smt-results"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Execute bounded Rust obligation tests
+        run: |
+          set -euo pipefail
+          cargo test --locked --lib error_obligation_reference
+          cargo test --locked --lib error_obligation_sidecar
+          cargo test --locked --lib error_inventory_store
+          cargo test --locked --test error_flow_cli
+          echo ABSTRACT_OBLIGATIONS_AND_BOUNDED_RUST_REFERENCE_ONLY
