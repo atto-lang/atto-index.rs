@@ -1,6 +1,4 @@
 // Standalone Rust host test driver, deliberately independent of cargo dependencies.
-#[path = "../../src/ontology_finite.rs"]
-mod ontology_finite;
 use ontology_finite::{decode, DecodeError};
 use std::io::{self, BufRead};
 
