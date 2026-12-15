@@ -27,6 +27,8 @@ jobs:
           cargo test --locked --lib hybrid_rank
           cargo test --locked --lib decision_provider
           node formal/decision_batch_model.mjs
+          cargo test --locked --lib vector_decision
+          node formal/vector_decision_bridge_model.mjs
       - name: Prove bounded model and execute negative controls
         run: |
           set -euo pipefail
