@@ -29,5 +29,6 @@ jobs:
           cat "$RUNNER_TEMP/vectors.tsv" "$RUNNER_TEMP/grounding.tsv" > "$RUNNER_TEMP/combined.tsv"
           rustc --edition=2021 -D warnings --test src/ontology_finite.rs -o "$RUNNER_TEMP/decoder-unit"
           "$RUNNER_TEMP/decoder-unit"
-          rustc --edition=2021 -D warnings verification/ontology/finite_ir_corpus.rs -o "$RUNNER_TEMP/decoder-corpus"
+          rustc --edition=2021 -D warnings --crate-name ontology_finite --crate-type rlib src/ontology_finite.rs -o "$RUNNER_TEMP/libontology_finite.rlib"
+          rustc --edition=2021 -D warnings --extern ontology_finite="$RUNNER_TEMP/libontology_finite.rlib" verification/ontology/finite_ir_corpus.rs -o "$RUNNER_TEMP/decoder-corpus"
           "$RUNNER_TEMP/decoder-corpus" < "$RUNNER_TEMP/combined.tsv"
