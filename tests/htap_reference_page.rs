@@ -44,3 +44,51 @@ fn high_fanout_reference_pages_preserve_exact_multiset_counts() {
     assert_eq!(absent["truncated"], false);
     assert!(absent["references"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn historical_rust_java_reference_cardinality_matches_independent_fact_oracle() {
+    use atto_index::{facts, ingest, parity};
+    use std::collections::BTreeMap;
+
+    for (source, rust, java) in [
+        (include_str!("parity/bools.atto"), include_str!("parity/bools.rs.jsonl"), include_str!("parity/bools.java.jsonl")),
+        (include_str!("parity/chain.atto"), include_str!("parity/chain.rs.jsonl"), include_str!("parity/chain.java.jsonl")),
+        (include_str!("parity/nested.atto"), include_str!("parity/nested.rs.jsonl"), include_str!("parity/nested.java.jsonl")),
+        (include_str!("parity/pay.atto"), include_str!("parity/pay.rs.jsonl"), include_str!("parity/pay.java.jsonl")),
+        (include_str!("parity/reassign.atto"), include_str!("parity/reassign.rs.jsonl"), include_str!("parity/reassign.java.jsonl")),
+    ] {
+        // These are checked-in historical facts, not freshly executed compilers.
+        assert_eq!(parity::compare_source_bound(rust, java, source.as_bytes()).unwrap()["source_bound_profile_match"], true);
+        let mut inventories = Vec::new();
+        for stream in [rust, java] {
+            let unit = facts::parse(stream).unwrap();
+            let mut store = Store::open_memory().unwrap();
+            ingest::replace_unit(&mut store, &unit, Some(source), 0, 0).unwrap();
+            let ix = Index::new(&store.conn);
+            let mut inventory = BTreeMap::new();
+            for record in &unit.records {
+                let (kind, field) = match record["kind"].as_str() {
+                    Some("function") => ("call", "callee"),
+                    Some("binding") => ("ref", "binding"),
+                    _ => continue,
+                };
+                let id = record["id"].as_str().unwrap();
+                let expected = unit.records.iter().filter(|r| {
+                    r["kind"].as_str() == Some(kind) && r[field].as_str() == Some(id)
+                }).count();
+                let key = format!("{}::{}", unit.path, id);
+                assert!(inventory.insert(key.clone(), expected).is_none());
+                for limit in [0, 1, 10] {
+                    let result = ix.references(&key, limit).unwrap();
+                    assert_eq!(result["total"].as_u64(), Some(expected as u64), "{key}");
+                    assert_eq!(result["references"].as_array().unwrap().len(), expected.min(limit), "{key}");
+                    assert_eq!(result["truncated"], expected > limit, "{key}");
+                }
+            }
+            assert!(!inventory.is_empty());
+            assert!(inventory.values().any(|count| *count > 0));
+            inventories.push(inventory);
+        }
+        assert_eq!(inventories[0], inventories[1]);
+    }
+}
