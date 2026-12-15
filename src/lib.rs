@@ -57,3 +57,6 @@ pub mod nominal_snapshot_reference;
 
 /// Structural claim ledger; does not certify actual handler or recovery correspondence.
 pub mod nominal_claim_reference;
+
+/// Host-only hybrid retrieval and decision ranking; no proof authority.
+pub mod hybrid_rank;
