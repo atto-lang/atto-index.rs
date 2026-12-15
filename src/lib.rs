@@ -60,3 +60,6 @@ pub mod nominal_claim_reference;
 
 /// Host-only hybrid retrieval and decision ranking; no proof authority.
 pub mod hybrid_rank;
+
+/// Host decision-provider boundary; no built-in network transport.
+pub mod decision_provider;
