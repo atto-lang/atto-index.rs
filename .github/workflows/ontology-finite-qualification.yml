@@ -40,3 +40,9 @@ jobs:
           python3 verification/ontology/ontology_finite_ir_vectors.py > "$RUNNER_TEMP/vectors.tsv"
           echo "aee5344ca2f4c155775ff6f7e8c28ecfdf4e4199cd8972d355e96a85958acd1e  $RUNNER_TEMP/vectors.tsv" | sha256sum -c -
           cargo run --locked --example ontology_finite_check < "$RUNNER_TEMP/vectors.tsv"
+      - name: Shared exact grounding and limit controls
+        run: |
+          set -euo pipefail
+          python3 verification/ontology/ontology_finite_ir_grounding_v1.py > "$RUNNER_TEMP/grounding.tsv"
+          echo "c22fee23382cd61de374384231dbcbc946c62e544d0e98bdbc1713f5c9500218  $RUNNER_TEMP/grounding.tsv" | sha256sum -c -
+          cargo run --locked --example ontology_finite_check -- grounding < "$RUNNER_TEMP/grounding.tsv"
