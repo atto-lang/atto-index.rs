@@ -45,3 +45,32 @@ Locally executed in normal and optimized Python with SQLite 3.46.1:
 1,000 three-operation sequences, 3,000 committed/no-op transitions, 1,000
 rollback controls, 1,000 stale-generation controls, WAL old/new readers,
 and generation exhaustion. No Rust or live compiler execution implied.
+
+## 100-million-row scale reference (2026-12-15)
+
+Synthetic disk-backed SQLite 3.46.1, WAL, synchronous FULL, no concurrent
+writer during the scan. Schema: facts(id INTEGER PRIMARY KEY, target INTEGER
+NOT NULL, weight INTEGER NOT NULL). Insert exactly 100,000,000 rows, with
+id from 1 to 100,000,000, target=id%16 and weight=id%97, in one-million-row
+transactions. Five 20M batches took 12.877, 11.024, 11.769, 14.997, 11.679
+seconds (sum 62.346s). Main-file bytes after seed: 1,290,063,872.
+
+Query each disjoint 20M primary-key range using SELECT target,count(*),
+sum(weight) FROM facts WHERE id>? AND id<=? GROUP BY target ORDER BY target.
+All five result sets matched independent residue-class arithmetic oracles;
+16 combined groups, count=100000000, weight sum=4799999433. Total SQL scan
+time 42.3182s (five separate connections; fixed data, not a cross-snapshot
+analytics protocol). No production index schema or representative data
+distribution. This establishes physical scale only, not a production SLO.
+
+Materialize the 16 precomputed groups into a count/sum table keyed by target:
+2000 point lookups, median 2.224 microseconds, p95 3.005 microseconds.
+This excludes scan/bootstrap time. A subsequent one-row writer transaction
+inserted id 100000001 and incremented the corresponding count/sum in 1.63ms.
+An independently opened WAL reader pinned the old count and maximum id;
+after its transaction ended, both reflected the new commit. One-writer
+smoke test, not concurrent throughput qualification. No billion-row claim.
+
+formal/htap_grouped_commit.smt2: local libz3 returned six UNSAT safety
+queries and two SAT mutant controls. Abstract transition assumes exact
+prior aggregate and serialized writers; not a SQL/Rust refinement proof.
