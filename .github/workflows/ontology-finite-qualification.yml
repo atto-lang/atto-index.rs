@@ -1,0 +1,42 @@
+name: Native ontology host qualification
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head and test Rust module
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          rustc --version
+          rustc --edition=2021 --test src/ontology_finite.rs -o "$RUNNER_TEMP/module-tests"
+          "$RUNNER_TEMP/module-tests"
+          cargo test --locked --lib ontology_finite
+      - name: Prove bounded model and execute negative controls
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 30s z3 formal/ontology_three_node_closure.smt2 > "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+      - name: Shared exact byte corpus
+        run: |
+          set -euo pipefail
+          python3 verification/ontology/ontology_finite_ir_vectors.py > "$RUNNER_TEMP/vectors.tsv"
+          echo "aee5344ca2f4c155775ff6f7e8c28ecfdf4e4199cd8972d355e96a85958acd1e  $RUNNER_TEMP/vectors.tsv" | sha256sum -c -
+          cargo run --locked --example ontology_finite_check < "$RUNNER_TEMP/vectors.tsv"
