@@ -1,0 +1,57 @@
+name: Compiler-derived nested unit-loop admission
+on:
+  pull_request:
+    paths:
+      - 'formal/gradual_nested_loop_admission.mjs'
+      - 'tests/gradual-nested-loop-admission.test.mjs'
+      - 'tests/gradual-nested-loop-compiler.test.mjs'
+      - 'formal/scalar_cfg_checker.mjs'
+      - 'formal/gradual_nested_unit_loop.smt2'
+      - 'formal/gradual_nested_unit_loop.expected.txt'
+      - '.github/workflows/gradual-nested-loop-admission.yml'
+permissions:
+  contents: read
+jobs:
+  nested-loop-admission:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      RUST_HEAD: '92e4640ade1cb3efcd9d59124ee7705a30b6ce28'
+      RUST_TREE: '33caec13febff27a6aa78909272751566e71c8fc'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Verify exact head and conditional model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          node 'tests/gradual-nested-loop-admission.test.mjs' | tee "$RUNNER_TEMP/admission.log"
+          grep -Fx 'NESTED_LOOP_ADMISSION_PASS accepted=576 rejected=22 CONDITIONAL_MODEL_ONLY' "$RUNNER_TEMP/admission.log"
+          grep -Fx 'NESTED_LOOP_RELABEL_PASS accepted=16128 rejected=616 CONDITIONAL_MODEL_ONLY' "$RUNNER_TEMP/admission.log"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 -smt2 formal/gradual_nested_unit_loop.smt2 > "$RUNNER_TEMP/nested.actual" 2> "$RUNNER_TEMP/nested.stderr"
+          test ! -s "$RUNNER_TEMP/nested.stderr"
+          diff -u formal/gradual_nested_unit_loop.expected.txt "$RUNNER_TEMP/nested.actual"
+      - name: Verify pinned public Rust compiler and emitted CFG
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/atto-rust"
+          git init -q "$root"
+          git -C "$root" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git "$RUST_HEAD"
+          git -C "$root" checkout --detach FETCH_HEAD
+          test "$(git -C "$root" rev-parse HEAD)" = "$RUST_HEAD"
+          test "$(git -C "$root" rev-parse 'HEAD^{tree}')" = "$RUST_TREE"
+          test -z "$(git -C "$root" status --porcelain)"
+          cargo build --locked --manifest-path "$root/Cargo.toml" --bin attoc --target-dir "$RUNNER_TEMP/atto-rust-target"
+          node 'tests/gradual-nested-loop-compiler.test.mjs' "$RUNNER_TEMP/atto-rust-target/debug/attoc" | tee "$RUNNER_TEMP/nested.log"
+          grep -Fx 'NESTED_LOOP_COMPILER_ADMISSION_PASS fixtures=2 CONDITIONAL_MODEL_ONLY' "$RUNNER_TEMP/nested.log"

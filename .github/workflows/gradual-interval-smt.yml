@@ -1,0 +1,36 @@
+name: Gradual interval SMT soundness
+on:
+  pull_request:
+    paths:
+      - 'formal/gradual_interval_soundness.smt2'
+      - 'formal/gradual_guard_soundness.smt2'
+      - 'formal/gradual_scalar_audit.mjs'
+      - '.github/workflows/gradual-interval-smt.yml'
+permissions:
+  contents: read
+jobs:
+  interval-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Install solver and check exact-head mathematical obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/gradual_interval_soundness.smt2 > "$RUNNER_TEMP/interval-results"
+          printf '%s\n' sat unsat unsat unsat sat sat sat sat unsat sat | diff - "$RUNNER_TEMP/interval-results"
+          cat "$RUNNER_TEMP/interval-results"
+          echo INTERVAL_MATH_ONLY_4_PROOFS_6_SAT_CONTROLS_NO_CHECK_ELISION
+          timeout 60s z3 -smt2 formal/gradual_guard_soundness.smt2 > "$RUNNER_TEMP/guard-results"
+          printf '%s\n' sat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/guard-results"
+          cat "$RUNNER_TEMP/guard-results"
+          echo GUARD_MATH_ONLY_8_PROOFS_4_SAT_CONTROLS_NO_CHECK_ELISION

@@ -18,7 +18,9 @@ mod strict_json;
 pub mod coverage;
 pub mod dependencies;
 pub mod dependency_store;
+pub mod incremental_reachability;
 pub mod proof_reference;
+pub mod escape_reference;
 pub mod facts;
 pub mod ingest;
 pub mod mcp;
@@ -39,3 +41,25 @@ pub(crate) fn err<E: std::fmt::Display>(e: E) -> String {
 
 pub mod aql;
 mod query_budget;
+
+pub mod error_flow_reference;
+
+pub mod error_site_sidecar;
+
+pub mod error_call_sidecar;
+
+pub mod error_inventory_store;
+
+pub mod error_query;
+
+// Host-only reference; never promotes a partial error inventory to a proof.
+pub mod error_obligation_reference;
+
+// Annotation-only child of the admitted partial path inventory.
+pub mod error_obligation_sidecar;
+
+/// Structural nominal matching only; no compiler proof or discharge authority.
+pub mod nominal_snapshot_reference;
+
+/// Structural claim ledger; does not certify actual handler or recovery correspondence.
+pub mod nominal_claim_reference;

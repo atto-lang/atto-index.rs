@@ -38,6 +38,7 @@ fn s(props: &[(&str, &str, &str)], required: &[&str]) -> Value {
 pub fn tools() -> Value {
     const T: &str = "Target: a function qname (`process`), `fn#binding` (`process#payable`), a binding name, `Owner.field`, a `file.atto:LINE` location, or a qualified key from an earlier answer.";
     json!([
+        crate::error_query::tool(),
         {"name":"atto_index_agent_scalar_call_footprint","description":"Correlate declared resolved scalar calls and recompute syntactic hazard closure; no proof or edit authority","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["source","expected","receipt"],"additionalProperties":false}},
         {"name":"atto_index_agent_scalar_runtime","description":"Correlate declared scalar guest execution witnesses and separately pinned outcome expectations; no runtime execution or authority","inputSchema":{"type":"object","properties":{"comparison_request":{"type":"object"},"expected":{"type":"object"},"observation":{"type":"object"}},"required":["comparison_request","expected","observation"],"additionalProperties":false}},
         {"name":"atto_index_agent_scalar_rewrite","description":"Correlate declared accepted scalar rewrite comparison with pinned source and receipt identities; no equivalence or apply authority","inputSchema":{"type":"object","properties":{"before_source":{"type":"string"},"after_source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["before_source","after_source","expected","receipt"],"additionalProperties":false}},
@@ -108,6 +109,10 @@ pub fn call_tool(
     name: &str,
     a: &Value,
 ) -> Result<Value> {
+    // Error flow owns its read transaction and must not nest it.
+    if name == crate::error_query::TOOL {
+        return crate::error_query::query(store,a);
+    }
     if let Some(result) = crate::agent_profile::discovery_tool(name, a) {
         return result;
     }

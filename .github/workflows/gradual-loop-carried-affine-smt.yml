@@ -1,0 +1,35 @@
+name: Loop-carried affine accumulator SMT
+on:
+  pull_request:
+    paths:
+      - 'formal/gradual_loop_carried_affine.smt2'
+      - 'formal/gradual_loop_carried_affine.expected.txt'
+      - '.github/workflows/gradual-loop-carried-affine-smt.yml'
+permissions:
+  contents: read
+jobs:
+  loop-carried-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head loop-carried reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          sha256sum 'formal/gradual_loop_carried_affine.smt2' 'formal/gradual_loop_carried_affine.expected.txt'
+          z3 -smt2 'formal/gradual_loop_carried_affine.smt2' > "$RUNNER_TEMP/affine.actual" 2> "$RUNNER_TEMP/affine.stderr"
+          test ! -s "$RUNNER_TEMP/affine.stderr"
+          diff -u 'formal/gradual_loop_carried_affine.expected.txt' "$RUNNER_TEMP/affine.actual"
+          cat "$RUNNER_TEMP/affine.actual"
+          sha256sum "$RUNNER_TEMP/affine.actual"
+          echo 'LOOP_CARRIED_AFFINE_REFERENCE_PASS queries=12 unsat=6 sat=6 MODEL_ONLY'

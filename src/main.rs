@@ -22,7 +22,7 @@ USAGE
   atto-index agent-scalar-runtime REQUEST_JSON   Correlate declared runtime witnesses.
   atto-index agent-scalar-call-footprint REQUEST_JSON   Correlate resolved scalar call footprint.
   atto-index agent-evidence STATIC_DB REQUEST_JSON [RUNTIME_DB]   Correlate declared evidence.
-  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
+  atto-index error-flow query DB REQUEST.json\n  atto-index error-flow publish-path DB REQUEST.json PATH.tsv\n  atto-index error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv\n      Operator-local partial error inventory; no proof authority.\n  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
   atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto
@@ -147,8 +147,83 @@ fn validate_git_pr(raw: &[String]) -> Result<(), String> {
     }
 }
 
+// Operator-local file I/O only; never called from MCP.
+fn bounded_error_file(path:&str,max:usize)->Result<Vec<u8>,String>{
+    use std::io::Read;
+    let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
+    if !file.metadata().map_err(|e|e.to_string())?.is_file(){
+        return Err("error-flow input must be a regular file".into());
+    }
+    let mut bytes=Vec::new();
+    file.take((max+1) as u64).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>max{return Err("error-flow input exceeds budget".into());}
+    Ok(bytes)
+}
+fn error_flow_local(raw:&[String])->Result<Value,String>{
+    use atto_index::{error_query,error_inventory_store};
+    if raw.iter().skip(1).any(|a|a.is_empty()||a.starts_with('-')){
+        return Err("error-flow requires exact positional arguments".into());
+    }
+    match raw.get(1).map(String::as_str){
+        Some("query") if raw.len()==4=>{
+            let request:Value=serde_json::from_slice(&bounded_error_file(&raw[3],65536)?)
+                .map_err(|e|e.to_string())?;
+            let store=Store::open_readonly(std::path::Path::new(&raw[2]))?;
+            error_query::query(&store,&request)
+        }
+        Some("publish-obligations") if raw.len()==5=>{
+            let request:Value=serde_json::from_slice(&bounded_error_file(&raw[3],65536)?)
+                .map_err(|e|e.to_string())?;
+            let wire=bounded_error_file(&raw[4],65536)?;
+            let db=std::path::Path::new(&raw[2]);
+            if !db.is_file(){return Err("existing index database required".into());}
+            let mut store=Store::open(db)?;
+            error_query::publish_obligations_local(&mut store,&request,&wire)
+        }
+        Some("publish-sparse-obligations") if raw.len()==5=>{
+            let request:Value=serde_json::from_slice(&bounded_error_file(&raw[3],65536)?)
+                .map_err(|e|e.to_string())?;
+            let wire=bounded_error_file(&raw[4],64*1024)?;
+            let db=std::path::Path::new(&raw[2]);
+            if !db.is_file(){return Err("existing index database required".into());}
+            let mut store=Store::open(db)?;
+            error_query::publish_sparse_obligations_local(&mut store,&request,&wire)
+        }
+        Some("publish-path") if raw.len()==5=>{
+            let request:Value=serde_json::from_slice(&bounded_error_file(&raw[3],65536)?)
+                .map_err(|e|e.to_string())?;
+            let wire=bounded_error_file(&raw[4],512*1024)?;
+            let db=std::path::Path::new(&raw[2]);
+            if !db.is_file(){return Err("existing index database required".into());}
+            let mut store=Store::open(db)?;
+            error_query::publish_path_local(&mut store,&request,&wire)
+        }
+        Some("publish") if raw.len()==9=>{
+            let profile=error_query::profile(&raw[4])?;
+            let generation=raw[5].parse::<i64>().map_err(|_|"invalid generation")?;
+            if generation<0 || generation.to_string()!=raw[5]{
+                return Err("expected canonical nonnegative generation".into());
+            }
+            let prior=if raw[6]=="none"{None}else{Some(error_query::digest(&raw[6])?)};
+            let sites=bounded_error_file(&raw[7],3*1024*1024)?;
+            let calls=bounded_error_file(&raw[8],512*1024)?;
+            // Refuse to create an empty database by typo.
+            let db=std::path::Path::new(&raw[2]);
+            if !db.is_file(){return Err("existing index database required".into());}
+            let mut store=Store::open(db)?;
+            let receipt=error_inventory_store::publish(&mut store,&raw[3],profile,generation,prior,&sites,&calls)?;
+            Ok(json!({"status":"PARTIAL","unit":raw[3],"profile":raw[4],
+                "generation":receipt.generation,"graph_sha256":receipt.graph_sha256,
+                "changed":receipt.changed,"complete":false,"proof_available":false,
+                "unknown_remainder":true}))
+        }
+        _=>Err("usage: atto-index error-flow query DB REQUEST.json | error-flow publish-path DB REQUEST.json PATH.tsv | error-flow publish-obligations DB REQUEST.json OBLIGATIONS.tsv | error-flow publish-sparse-obligations DB REQUEST.json OBLIGATIONS.tsv | error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv".into())
+    }
+}
+
 fn run() -> Result<Value, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str)==Some("error-flow"){return error_flow_local(&raw);}
     if raw.first().map(String::as_str) == Some("agent-profile") {
         if raw.len() != 1 {
             return Err("usage: atto-index agent-profile".into());

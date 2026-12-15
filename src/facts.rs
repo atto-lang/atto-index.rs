@@ -57,6 +57,24 @@ pub fn validate_source_identity(unit:&Unit)->Result<()>{
     }
     Ok(())
 }
+/// These facts are authoritative compiler metadata, not consumer defaults.
+pub(crate) fn validate_semantic_fields(record: &Value) -> Result<()> {
+    let (string_field, bool_field) = match record.get("kind").and_then(Value::as_str) {
+        Some("function") => ("ret", "suspends"),
+        Some("binding") => ("type", "mutable"),
+        _ => return Ok(()),
+    };
+    if !record.get(string_field).and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return Err(format!("missing or invalid compiler semantic field '{string_field}'"));
+    }
+    if !record.get(bool_field).is_some_and(Value::is_boolean) {
+        return Err(format!("missing or invalid compiler semantic field '{bool_field}'"));
+    }
+    Ok(())
+}
+
 pub fn parse(text: &str) -> Result<Unit> {
     let mut lines = text
         .lines()
@@ -100,6 +118,7 @@ pub fn parse(text: &str) -> Result<Unit> {
         if !KINDS.contains(&kind) {
             return Err(format!("facts line {n}: unknown record kind '{kind}'"));
         }
+        validate_semantic_fields(&v).map_err(|e| format!("facts line {n}: {e}"))?;
         if kind == "function" {
             if !fns.insert(s(&v, "id", n)?.to_string()) {
                 return Err(format!("facts line {n}: duplicate function identity"));
