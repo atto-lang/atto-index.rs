@@ -206,3 +206,42 @@ fn equal_projection_is_not_certified_parity() {
     assert_eq!(partial["full_declared_profile"], false);
     assert_eq!(partial["parity_candidate"], false);
 }
+
+#[test]
+fn unbound_candidate_rejects_equal_but_contradictory_profiles() {
+    use serde_json::{json, Value};
+    let left = read("pay.rs.jsonl");
+    let right = read("pay.java.jsonl");
+    let change = |text: &str, mode: u8| -> String {
+        let mut rows: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        match mode {
+            0 => rows[0]["diagnostic"] = json!("contradictory diagnostic"),
+            1 => rows[0]["compiler_version"] = json!(" "),
+            2 => rows[0]["compiler"] = json!(format!("{} ", rows[0]["compiler"].as_str().unwrap())),
+            3 => for row in rows.iter_mut().filter(|r| r["kind"] == "function") {
+                row.as_object_mut().unwrap().remove("rejected");
+            },
+            4 => for row in rows.iter_mut().filter(|r| r["kind"] == "function") {
+                row["rejected"] = json!("rejected body");
+            },
+            _ => unreachable!(),
+        }
+        rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")
+    };
+    assert_eq!(atto_index::parity::compare(&left, &right).unwrap()["parity_candidate"], true);
+    for mode in 0..5 {
+        // A one-sided contradictory profile must fail regardless of which
+        // producer supplies it. Some mutations also change the projection.
+        let changed_left = change(&left, mode);
+        let changed_right = change(&right, mode);
+        for (a, b) in [(&changed_left, &right), (&left, &changed_right)] {
+            let one_sided = atto_index::parity::compare(a, b).unwrap();
+            assert_eq!(one_sided["parity_candidate"], false, "one-sided mode {mode}");
+            assert_eq!(one_sided["parity_certified"], false);
+        }
+        let report = atto_index::parity::compare(&changed_left, &changed_right).unwrap();
+        assert_eq!(report["equal"], true, "mode {mode}");
+        assert_eq!(report["parity_candidate"], false, "mode {mode}");
+        assert_eq!(report["parity_certified"], false);
+    }
+}

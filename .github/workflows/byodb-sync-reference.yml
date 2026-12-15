@@ -1,0 +1,47 @@
+name: BYODB sync reference and PostgreSQL schema
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  schema:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['14', '16', '17']
+    services:
+      pg:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_PASSWORD: disposable-ci-only
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify candidate identity
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD HEAD^{tree}
+          sha256sum migrations/postgres/0001_sync_v0.sql tests/sync/postgres_schema_smoke.sql tests/sync/publication_prefix_reference.mjs
+      - name: Execute finite model
+        run: node tests/sync/publication_prefix_reference.mjs
+      - name: Execute actual PostgreSQL migration and rollback smoke
+        env:
+          CONTAINER: ${{ job.services.pg.id }}
+        run: |
+          set -eu
+          docker exec -i "$CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres < migrations/postgres/0001_sync_v0.sql
+          docker exec -i "$CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres < tests/sync/postgres_schema_smoke.sql
+          test "$(docker exec "$CONTAINER" psql -X -At -v ON_ERROR_STOP=1 -U postgres -c 'SELECT count(*) FROM atto_index_sync_v0.repositories')" = 0
+          echo POSTGRES_SCHEMA_SMOKE_PASS

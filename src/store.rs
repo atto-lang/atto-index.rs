@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS unit_fact_receipts (
   unit_id INTEGER PRIMARY KEY REFERENCES units(id) ON DELETE CASCADE,
   fact_sha256 TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS unit_local_fact_bundles (
+  unit_id INTEGER PRIMARY KEY REFERENCES units(id) ON DELETE CASCADE,
+  payload_sha256 TEXT NOT NULL CHECK(length(payload_sha256)=64 AND payload_sha256 NOT GLOB '*[^0-9a-f]*'),
+  payload BLOB NOT NULL CHECK(typeof(payload)='blob' AND length(payload) BETWEEN 1 AND 67108864)
+);
 CREATE TABLE IF NOT EXISTS functions (
   unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
   key TEXT NOT NULL PRIMARY KEY,
@@ -217,6 +222,7 @@ impl Store {
     fn migrate(&self) -> Result<()> {
         self.conn.execute_batch(DDL).map_err(err)?;
         self.conn.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
+        self.conn.execute_batch(include_str!("../schema/error_inventory_v1.sql")).map_err(err)?;
         let v: Option<String> = self
             .conn
             .query_row(
@@ -244,18 +250,34 @@ impl Store {
                 r.get(0)
             })
             .map_err(err)?;
-        g.parse().map_err(err)
+        Self::parse_generation(&g)
+    }
+
+    fn parse_generation(raw: &str) -> Result<i64> {
+        let value: i64 = raw.parse().map_err(err)?;
+        if value < 0 || value.to_string() != raw {
+            return Err("invalid canonical index generation".into());
+        }
+        Ok(value)
     }
 
     pub(crate) fn bump_generation(tx: &rusqlite::Transaction<'_>) -> Result<i64> {
-        tx.execute("UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key='generation'", [])
-            .map_err(err)?;
-        let g: String = tx
+        let raw: String = tx
             .query_row("SELECT value FROM meta WHERE key='generation'", [], |r| {
                 r.get(0)
             })
             .map_err(err)?;
-        g.parse().map_err(err)
+        let next = Self::parse_generation(&raw)?
+            .checked_add(1)
+            .ok_or("index generation exhausted")?;
+        let changed = tx.execute(
+            "UPDATE meta SET value=?1 WHERE key='generation' AND value=?2",
+            params![next.to_string(), raw],
+        ).map_err(err)?;
+        if changed != 1 {
+            return Err("index generation changed; retry".into());
+        }
+        Ok(next)
     }
 
     /// (path, sha256, size, mtime_ns, compiler_version) for every unit.
@@ -298,5 +320,62 @@ impl Store {
             )
             .map_err(err)?;
         Ok(())
+    }
+}
+
+
+#[cfg(test)]
+mod canonical_generation_regressions {
+    use super::*;
+
+    fn raw(store: &Store) -> String {
+        store.conn.query_row(
+            "SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)
+        ).unwrap()
+    }
+
+    #[test]
+    fn malformed_generation_is_never_normalized_or_advanced() {
+        let mut store = Store::open_memory().unwrap();
+        for bad in ["bogus", "-1", "-0", "+1", "01", "1e3", " 1", "1 ", "",
+                    "9223372036854775808", "18446744073709551615"] {
+            store.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'", [bad]).unwrap();
+            assert!(store.generation().is_err(), "read accepted {bad:?}");
+            let tx = store.conn.transaction().unwrap();
+            assert!(Store::bump_generation(&tx).is_err(), "write accepted {bad:?}");
+            // Even if the caller commits after the error, the generation was untouched.
+            tx.commit().unwrap();
+            assert_eq!(raw(&store), bad);
+        }
+    }
+
+    #[test]
+    fn maximum_generation_is_reachable_but_cannot_wrap_or_change() {
+        let mut store = Store::open_memory().unwrap();
+        store.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'",
+            [(i64::MAX - 1).to_string()]).unwrap();
+        let tx = store.conn.transaction().unwrap();
+        assert_eq!(Store::bump_generation(&tx).unwrap(), i64::MAX);
+        tx.commit().unwrap();
+        assert_eq!(store.generation().unwrap(), i64::MAX);
+        let tx = store.conn.transaction().unwrap();
+        assert!(Store::bump_generation(&tx).is_err());
+        tx.commit().unwrap();
+        assert_eq!(raw(&store), i64::MAX.to_string());
+    }
+
+    #[test]
+    fn generation_update_rolls_back_and_missing_metadata_fails_closed() {
+        let mut store = Store::open_memory().unwrap();
+        let tx = store.conn.transaction().unwrap();
+        assert_eq!(Store::bump_generation(&tx).unwrap(), 1);
+        tx.rollback().unwrap();
+        assert_eq!(store.generation().unwrap(), 0);
+        store.conn.execute("DELETE FROM meta WHERE key='generation'", []).unwrap();
+        assert!(store.generation().is_err());
+        let tx = store.conn.transaction().unwrap();
+        assert!(Store::bump_generation(&tx).is_err());
+        tx.commit().unwrap();
+        assert!(store.generation().is_err());
     }
 }
