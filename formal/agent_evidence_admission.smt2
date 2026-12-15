@@ -1,0 +1,28 @@
+; Abstract proof-import admission, not verification of an actual certificate.
+(set-logic QF_BV)
+(declare-const expected (_ BitVec 256))
+(declare-const declared (_ BitVec 256))
+(declare-const independently_checked (_ BitVec 256))
+(declare-const evidence (_ BitVec 256))
+(declare-const checked_evidence (_ BitVec 256))
+(declare-const trusted Bool)
+(declare-const executed Bool)
+(declare-const successful Bool)
+(declare-const complete Bool)
+(declare-const bounded Bool)
+(declare-const model_claim Bool)
+(define-fun bound () Bool (and (distinct expected (_ bv0 256)) (= expected declared) (= expected independently_checked) (distinct evidence (_ bv0 256)) (= evidence checked_evidence)))
+(define-fun proven () Bool (and bound trusted executed successful complete (not bounded)))
+; Failed, unexecuted, unauthenticated, incomplete and bounded results cannot be universal proofs.
+(push)(assert proven)(assert (not trusted))(check-sat)(pop)
+(push)(assert proven)(assert (or (not executed) (not successful)))(check-sat)(pop)
+(push)(assert proven)(assert (or (not complete) bounded))(check-sat)(pop)
+(push)(assert proven)(assert (or (distinct expected declared) (distinct expected independently_checked)))(check-sat)(pop)
+(push)(assert proven)(assert (or (= expected (_ bv0 256)) (= evidence (_ bv0 256)) (distinct evidence checked_evidence)))(check-sat)(pop)
+; Model claim does not affect the classification predicate.
+(push)(assert model_claim)(assert (not trusted))(assert proven)(check-sat)(pop)
+; Positive and mutation controls.
+(push)(assert proven)(check-sat)(pop)
+(push)(assert (and bound executed successful complete (not bounded) (not trusted)))(assert (not proven))(check-sat)(pop)
+(push)(assert (and trusted executed successful complete (not bounded) (distinct expected declared)))(assert (not proven))(check-sat)(pop)
+(push)(assert (and bound trusted executed successful complete bounded))(assert (not proven))(check-sat)(pop)
