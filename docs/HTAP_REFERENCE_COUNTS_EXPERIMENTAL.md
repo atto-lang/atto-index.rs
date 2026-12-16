@@ -74,3 +74,30 @@ smoke test, not concurrent throughput qualification. No billion-row claim.
 formal/htap_grouped_commit.smt2: local libz3 returned six UNSAT safety
 queries and two SAT mutant controls. Abstract transition assumes exact
 prior aggregate and serialized writers; not a SQL/Rust refinement proof.
+
+## Mixed workload and snapshot identity
+
+The reproducible synthetic WAL benchmark formal/htap_mixed_workload.py
+uses 1M narrow physical records, synchronous FULL, 200 baseline commits
+and 200 commits while an independent OLAP reader pins its old snapshot.
+Each fact insertion, grouped count/sum increment and generation increment
+is one transaction. Both normal and optimized Python passed exact group
+agreement, old/new snapshot checks and integrity_check on SQLite 3.46.1.
+Observed baseline/mixed p95 (ms): normal 2.109/2.074, optimized 1.674/2.106;
+WAL at end of pinned writer batch 2,472,032 bytes each. Measurements are
+environment-specific, not pass/fail SLOs or a representative production workload.
+The reader stays pinned while the writer batch executes; this is not sustained
+multi-reader throughput qualification.
+
+The snapshot fence SMT reference assumes one trusted committed state per
+(incarnation, generation) and atomic fact/summary publication. Three UNSAT
+checks and two SAT negative controls demonstrate why generation alone or
+incarnation alone cannot identify a summary. This is an abstract admission
+model, not proof that the production database meets those assumptions.
+Coordinate incarnation admission with #184 and schema/generation #138–145.
+
+Added native test exercising the test-only trigger prototype through real
+replace_unit, apply_refresh and remove_units, including stale generation and
+failure at the final generation update. Historical Rust/Java input fixtures
+are not live producer executions. Native test is authored, not executed.
+No production summary migration or query behavior changed.

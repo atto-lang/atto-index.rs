@@ -68,3 +68,47 @@ fn experimental_counts_reject_missing_debit_and_integer_overflow() {
     tx.rollback().unwrap();
     check(&s.conn);
 }
+
+#[test]
+fn experimental_rollup_tracks_real_ingest_refresh_and_removal() {
+    use atto_index::{facts, ingest};
+    let mut s = Store::open_memory().unwrap();
+    s.conn.execute_batch("PRAGMA recursive_triggers=ON;").unwrap();
+    let rust = facts::parse(include_str!("parity/chain.rs.jsonl")).unwrap();
+    let java = facts::parse(include_str!("parity/chain.java.jsonl")).unwrap();
+    let source = include_str!("parity/chain.atto");
+    ingest::replace_unit(&mut s, &rust, Some(source), 0, 0).unwrap();
+    let tx = s.conn.unchecked_transaction().unwrap();
+    tx.execute_batch(SQL).unwrap();
+    tx.commit().unwrap();
+    check(&s.conn);
+    let base = s.generation().unwrap();
+    let retry = ingest::replace_unit(&mut s, &rust, Some(source), 0, 0).unwrap();
+    assert_eq!(retry.generation, base);
+    check(&s.conn);
+
+    // Failure after the staged replacement must roll back facts, totals and generation.
+    s.conn.execute_batch("CREATE TRIGGER fail_htap_generation BEFORE UPDATE ON meta
+        WHEN OLD.key='generation' BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+    let before: (i64, String) = s.conn.query_row(
+        "SELECT count(*),compiler FROM units", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert!(ingest::replace_unit(&mut s, &java, Some(source), 0, 0).is_err());
+    assert_eq!(s.generation().unwrap(), base);
+    let after: (i64, String) = s.conn.query_row(
+        "SELECT count(*),compiler FROM units", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!(before, after);
+    check(&s.conn);
+    s.conn.execute_batch("DROP TRIGGER fail_htap_generation;").unwrap();
+
+    let path = java.path.clone();
+    let prepared = ingest::PreparedUnit { unit: java, source: source.to_owned(), size: 0, mtime_ns: 0 };
+    let (_, _, committed) = ingest::apply_refresh(&mut s, base, &[prepared], &[]).unwrap();
+    assert_eq!(committed, base+1);
+    check(&s.conn);
+    assert!(ingest::apply_refresh(&mut s, base, &[], &[path.clone()]).is_err());
+    assert_eq!(s.generation().unwrap(), committed);
+    check(&s.conn);
+    assert_eq!(s.remove_units(&[path]).unwrap(), 1);
+    check(&s.conn);
+    assert_eq!(s.conn.query_row("SELECT count(*) FROM htap_ref_counts", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+}
