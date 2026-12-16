@@ -4,6 +4,8 @@ on:
     paths:
       - 'tests/parity/pair_inventory.py'
       - 'tests/parity/test_pair_digest.py'
+      - 'tests/parity/test_profile_plan.py'
+      - 'tests/parity/triad.py'
       - 'tests/parity/cache_plan.py'
       - 'formal/parity_pair_rank.smt2'
       - 'formal/parity_seven_inventory.smt2'
@@ -31,6 +33,8 @@ jobs:
           python3 -O tests/parity/pair_inventory.py
           python3 -B tests/parity/test_pair_digest.py
           python3 -B -O tests/parity/test_pair_digest.py
+          python3 -B tests/parity/test_profile_plan.py
+          python3 -B -O tests/parity/test_profile_plan.py
           python3 -B tests/parity/cache_plan.py
           python3 -B -O tests/parity/cache_plan.py
       - name: Verify scoped pair rank and seven-producer inventory laws
