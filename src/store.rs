@@ -238,7 +238,7 @@ impl Store {
             Self::parse_generation(&raw)?;
         } else {
             let nonempty: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%')",
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*')",
                 [], |r| r.get(0)).map_err(err)?;
             if nonempty {
                 return Err("unversioned nonempty database; rebuild index".into());
@@ -434,6 +434,19 @@ mod dependency_migration_tests {
         s.conn.execute("INSERT INTO dep_snapshot_v1 VALUES(1,7,'new','facts')",[]).unwrap();
         s.migrate().unwrap();
         assert_eq!(s.conn.query_row("SELECT facts_sha256 FROM dep_snapshot_v1",[],|r|r.get::<_,String>(0)).unwrap(),"facts");
+    }
+
+    #[test]
+    fn foreign_sqlite_prefix_table_is_not_an_empty_database() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE sqliteX_foreign(payload TEXT);
+            INSERT INTO sqliteX_foreign VALUES('preserve');").unwrap();
+        let s = Store { conn };
+        assert!(s.migrate().is_err());
+        assert_eq!(s.conn.query_row("SELECT payload FROM sqliteX_foreign", [],
+            |r| r.get::<_, String>(0)).unwrap(), "preserve");
+        assert_eq!(s.conn.query_row("SELECT count(*) FROM sqlite_master WHERE name='meta'",
+            [], |r| r.get::<_,i64>(0)).unwrap(), 0);
     }
 
     #[test]
