@@ -1,0 +1,76 @@
+name: Live conditional phi SMT parity
+on:
+  pull_request:
+    paths:
+      - 'tools/gradual-live-phi-smt.mjs'
+      - 'formal/gradual_path_smt.mjs'
+      - 'formal/scalar_cfg_checker.mjs'
+      - '.github/workflows/gradual-live-phi-smt.yml'
+permissions:
+  contents: read
+jobs:
+  phi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - producer: atto-source.java
+            head: 7a98f8039c8c7a418bc935c7d80f15827d2028f2
+            tree: f4844a9d69d4b54953ce2fa70fd66d21b8d50bd3
+          - producer: atto-source.cranelift
+            head: bf06d38448428f75a667f89f260c57246e2daa92
+            tree: 6738b0558ba559638f182740f7b61ea5b0fea305
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      PRODUCER: ${{ matrix.producer }}
+      COMPILER_HEAD: ${{ matrix.head }}
+      COMPILER_TREE: ${{ matrix.tree }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Verify exact trees and install solver
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          root="$RUNNER_TEMP/compiler"
+          git init -q "$root"
+          git -C "$root" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 "https://github.com/atto-lang/$PRODUCER.git" "$COMPILER_HEAD"
+          git -C "$root" checkout --detach FETCH_HEAD
+          test "$(git -C "$root" rev-parse HEAD)" = "$COMPILER_HEAD"
+          test "$(git -C "$root" rev-parse 'HEAD^{tree}')" = "$COMPILER_TREE"
+          test -z "$(git -C "$root" status --porcelain)"
+          printf 'PUBLIC_COMPILER_PIN %s %s %s\n' "$PRODUCER" "$COMPILER_HEAD" "$COMPILER_TREE"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        if: matrix.producer == 'atto-source.java'
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+      - name: Build Java exporter and verify actual phi CFG
+        if: matrix.producer == 'atto-source.java'
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/compiler"
+          mvn -B -ntp -f "$root/pom.xml" -DskipTests compile
+          mvn -B -ntp -f "$root/pom.xml" org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath -Dmdep.outputFile="$RUNNER_TEMP/cp.txt"
+          test -s "$RUNNER_TEMP/cp.txt"
+          node tools/gradual-live-phi-smt.mjs "$PRODUCER" "$(command -v z3)" "$(command -v java)" -cp "$root/target/classes:$(cat "$RUNNER_TEMP/cp.txt")" dev.oreslang.launcher.OresMain
+      - name: Build Cranelift exporter and verify actual phi CFG
+        if: matrix.producer == 'atto-source.cranelift'
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path "$RUNNER_TEMP/compiler/Cargo.toml" --target-dir "$RUNNER_TEMP/target" --bin orescranelift
+          node tools/gradual-live-phi-smt.mjs "$PRODUCER" "$(command -v z3)" "$RUNNER_TEMP/target/debug/orescranelift"

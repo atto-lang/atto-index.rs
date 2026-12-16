@@ -1,0 +1,35 @@
+name: Gradual scalar CFG model audit
+on:
+  pull_request:
+    paths:
+      - 'formal/gradual_scalar_audit.mjs'
+      - 'formal/scalar_cfg_checker.mjs'
+      - 'tests/gradual-scalar-audit.test.mjs'
+      - 'tools/gradual-scalar-audit.mjs'
+      - 'tools/gradual-scalar-live-parity.mjs'
+      - 'docs/GRADUAL_SCALAR_CFG_AUDIT_V1.md'
+      - '.github/workflows/gradual-scalar-audit.yml'
+permissions:
+  contents: read
+jobs:
+  model-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Execute exact-head host model tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node --version
+          node tests/gradual-scalar-audit.test.mjs
+          node --check tools/gradual-scalar-live-parity.mjs
+          if node tools/gradual-scalar-live-parity.mjs > "$RUNNER_TEMP/live-out" 2> "$RUNNER_TEMP/live-err"; then exit 1; fi
+          test ! -s "$RUNNER_TEMP/live-out"
+          grep -q 'usage: node tools/gradual-scalar-live-parity.mjs' "$RUNNER_TEMP/live-err"
+          echo HOST_MODEL_ONLY_NOT_COMPILER_PARITY
