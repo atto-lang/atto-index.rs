@@ -35,7 +35,11 @@ jobs:
           git rev-parse HEAD HEAD^{tree}
           sha256sum migrations/postgres/0001_sync_v0.sql tests/sync/postgres_schema_smoke.sql tests/sync/publication_prefix_reference.mjs
       - name: Execute finite model
-        run: node tests/sync/publication_prefix_reference.mjs
+        run: |
+          node tests/sync/publication_prefix_reference.mjs
+          node tests/sync/cache_identity_reference.mjs
+          python3 tests/sync/local_bundle_sqlite_reference.py
+          python3 -O tests/sync/local_bundle_sqlite_reference.py
       - name: Execute actual PostgreSQL migration and rollback smoke
         env:
           CONTAINER: ${{ job.services.pg.id }}
