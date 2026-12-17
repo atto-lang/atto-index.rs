@@ -27,6 +27,16 @@ pub struct Replay {
     pub exit: Exit,
 }
 
+/// Candidate selected-handler metadata. Not authenticated compiler evidence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandlerBinding {
+    pub claim_node: usize,
+    pub slot: usize,
+    pub channel: RecoverableEvent,
+    pub handler_site: usize,
+    pub handler: Key,
+}
+
 /// Exact-nominal graph claims only. Every discharge needs a separate modeled
 /// disposition. Graph node IDs are structural sites, not compiler-selected IDs.
 /// A successful replay is a candidate trace, never a verified boundary outcome.
@@ -34,6 +44,26 @@ pub fn replay(
     snapshot: &Snapshot, inventory: &[Obligation], origins: &[Origin],
     nodes: &[Node], boundary: BoundaryKind, path: &[usize],
     dispositions: &[Option<Disposition>],
+) -> Result<Replay, String> {
+    replay_inner(snapshot, inventory, origins, nodes, boundary, path, dispositions, None)
+}
+
+/// Require exactly one binding for every graph claim, including unreachable
+/// nodes. The graph's nominal digest denotes the original error, not the
+/// selected handler type. Only a structural YES can admit a bound claim.
+/// The caller still supplies all metadata: this is not compiler authentication.
+pub fn replay_bound(
+    snapshot: &Snapshot, inventory: &[Obligation], origins: &[Origin],
+    nodes: &[Node], boundary: BoundaryKind, path: &[usize],
+    dispositions: &[Option<Disposition>], bindings: &[HandlerBinding],
+) -> Result<Replay, String> {
+    replay_inner(snapshot, inventory, origins, nodes, boundary, path, dispositions, Some(bindings))
+}
+
+fn replay_inner(
+    snapshot: &Snapshot, inventory: &[Obligation], origins: &[Origin],
+    nodes: &[Node], boundary: BoundaryKind, path: &[usize],
+    dispositions: &[Option<Disposition>], bindings: Option<&[HandlerBinding]>,
 ) -> Result<Replay, String> {
     if path.is_empty() || path.len() > 128 || path[0] != 0
         || dispositions.len() != path.len() || origins.len() != inventory.len()
@@ -49,10 +79,32 @@ pub fn replay(
             return Err("nominal inventory mismatch".into());
         }
     }
+    let mut by_node = vec![None; nodes.len()];
+    if let Some(bindings) = bindings {
+        if bindings.len() > nodes.len() { return Err("handler binding budget".into()); }
+        for b in bindings {
+            match nodes.get(b.claim_node) {
+                Some(Node::Step { action: Action::Claim { slot, channel, .. }, .. })
+                    if *slot == b.slot && *channel == b.channel
+                    && b.handler_site < 4096
+                    && snapshot.key(b.handler.ordinal).as_ref() == Some(&b.handler) => {},
+                _ => return Err("invalid handler binding".into()),
+            }
+            if by_node[b.claim_node].replace(b).is_some() {
+                return Err("duplicate handler binding".into());
+            }
+        }
+        for (id, node) in nodes.iter().enumerate() {
+            if matches!(node, Node::Step { action: Action::Claim { .. }, .. })
+                && by_node[id].is_none() {
+                return Err("missing handler binding".into());
+            }
+        }
+    }
     // Ephemeral path binding, internal to this replay. Not a wire digest.
-    let binding = hex_sha256(format!("{}:{:?}:{:?}:{:?}", snapshot.digest(), inventory, nodes, path).as_bytes());
+    let binding = hex_sha256(format!("{}:{:?}:{:?}:{:?}:{:?}", snapshot.digest(), inventory, nodes, path, bindings).as_bytes());
     let mut ledger = Ledger::new(snapshot, &binding, origins.to_vec())?;
-    let mut claim_sites = [None; 4];
+    let mut claims: [Option<(Key, usize)>; 4] = [None, None, None, None];
     for (i, &id) in path.iter().enumerate() {
         let node = nodes.get(id).ok_or("invalid replay node")?;
         match node {
@@ -71,14 +123,18 @@ pub fn replay(
                         if *nominal != nominal_digest(&origin.payload) {
                             return Err("graph claim identity mismatch".into());
                         }
-                        let accepted = ledger.claim(&binding, *slot, channel(*effective), &origin.payload, id);
-                        if accepted { claim_sites[*slot] = Some(id); }
+                        let (handler, site) = match by_node[id] {
+                            Some(b) => (&b.handler, b.handler_site),
+                            None => (&origin.payload, id),
+                        };
+                        let accepted = ledger.claim(&binding, *slot, channel(*effective), handler, site);
+                        if accepted { claims[*slot] = Some((handler.clone(), site)); }
                         accepted
                     }
                     Action::Discharge(slot) => {
-                        let site = claim_sites[*slot].ok_or("missing claim site")?;
+                        let (handler, site) = claims[*slot].as_ref().ok_or("missing claim site")?;
                         let disposition = dispositions[i].ok_or("missing explicit disposition")?;
-                        ledger.discharge(&binding, *slot, &origins[*slot].payload, site, disposition)
+                        ledger.discharge(&binding, *slot, handler, *site, disposition)
                     }
                 };
                 if !admitted { return Err("ledger rejected graph transition".into()); }
@@ -145,5 +201,53 @@ mod tests {
         assert!(replay(&foreign, &inventory, &origins, &nodes, BoundaryKind::Closed, &path, &dispositions).is_err());
         dispositions[2] = Some(Disposition::Dismissed);
         assert!(replay(&s, &inventory, &origins, &nodes, BoundaryKind::Closed, &path, &dispositions).is_err());
+    }
+
+    #[test]
+    fn bound_claim_requires_complete_local_binding_and_compatible_handler() {
+        let scope = "a".repeat(64);
+        let types = [
+            Type { id: 0, parents: vec![] },
+            Type { id: 1, parents: vec![0] },
+            Type { id: 2, parents: vec![0] },
+        ];
+        let s = validate(&scope, &types, true).unwrap();
+        let payload = s.key(1).unwrap();
+        let nominal = nominal_digest(&payload);
+        let origins = [Origin { channel: Channel::Throw, payload, mode: Payload::Exact }];
+        let inventory = [Obligation { channel: RecoverableEvent::Throw, nominal: nominal.clone() }];
+        let step = |action, target| Node::Step { action, targets: vec![target] };
+        let nodes = [
+            step(Action::Issue(0), 1),
+            step(Action::Trap(0), 2),
+            step(Action::Claim { slot: 0, channel: RecoverableEvent::Err, nominal }, 3),
+            step(Action::Discharge(0), 4),
+            Node::Exit(Exit::Return),
+        ];
+        let path = [0,1,2,3,4];
+        let dispositions = [None,None,None,Some(Disposition::Recovered),None];
+        let binding = HandlerBinding { claim_node: 2, slot: 0, channel: RecoverableEvent::Err,
+            handler_site: 42, handler: s.key(0).unwrap() };
+        let run = |bs: &[HandlerBinding]| replay_bound(&s, &inventory, &origins, &nodes,
+            BoundaryKind::Closed, &path, &dispositions, bs);
+        let result = run(std::slice::from_ref(&binding)).unwrap();
+        assert_eq!(result.states, vec![State::Discharged]);
+        assert_eq!(result.converted_slots, vec![0]);
+        assert_eq!(result.outstanding, 0);
+        assert!(run(&[]).is_err());
+        assert!(run(&[binding.clone(), binding.clone()]).is_err());
+        for b in [
+            HandlerBinding { handler: s.key(2).unwrap(), ..binding.clone() },
+            HandlerBinding { claim_node: 1, ..binding.clone() },
+            HandlerBinding { slot: 1, ..binding.clone() },
+            HandlerBinding { handler_site: 4096, ..binding.clone() },
+            HandlerBinding { channel: RecoverableEvent::Throw, ..binding.clone() },
+            HandlerBinding { handler: validate(&"b".repeat(64), &types, true).unwrap().key(0).unwrap(),
+                ..binding.clone() },
+        ] {
+            assert!(run(&[b]).is_err());
+        }
+        assert!(replay_bound(&s, &inventory, &origins, &nodes, BoundaryKind::Closed,
+            &path, &[None;5], &[binding]).is_err());
     }
 }
