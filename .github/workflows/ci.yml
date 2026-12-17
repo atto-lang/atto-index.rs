@@ -37,6 +37,26 @@ jobs:
           cat "$RUNNER_TEMP/scalar-rewrite.log"
           printf '%s\n' unsat unsat sat sat unsat sat sat sat > "$RUNNER_TEMP/scalar-rewrite-expected.log"
           diff -u "$RUNNER_TEMP/scalar-rewrite-expected.log" "$RUNNER_TEMP/scalar-rewrite.log"
+      - name: Grouped HTAP publication reference
+        run: |
+          python3 formal/htap_grouped_publication.py
+          python3 -O formal/htap_grouped_publication.py
+      - name: Verify HTAP page and count invariants
+        run: |
+          set -euo pipefail
+          timeout 30s z3 formal/htap_reference_page.smt2 > "$RUNNER_TEMP/htap-page.log"
+          diff -u formal/htap_reference_page.expected.txt "$RUNNER_TEMP/htap-page.log"
+          timeout 30s z3 formal/htap_count_invariant.smt2 > "$RUNNER_TEMP/htap-count.log"
+          diff -u formal/htap_count_invariant.expected.txt "$RUNNER_TEMP/htap-count.log"
+          timeout 30s z3 formal/htap_grouped_commit.smt2 > "$RUNNER_TEMP/htap-grouped.log"
+          diff -u formal/htap_grouped_commit.expected.txt "$RUNNER_TEMP/htap-grouped.log"
+      - name: Verify snapshot identity and mixed WAL publication
+        run: |
+          set -euo pipefail
+          timeout 30s z3 formal/htap_snapshot_fence.smt2 > "$RUNNER_TEMP/htap-fence.log"
+          diff -u formal/htap_snapshot_fence.expected.txt "$RUNNER_TEMP/htap-fence.log"
+          python3 formal/htap_mixed_workload.py
+          python3 -O formal/htap_mixed_workload.py
       - run: cargo test --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |

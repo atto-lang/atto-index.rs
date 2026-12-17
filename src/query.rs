@@ -22,6 +22,147 @@ pub struct Index<'a> {
 
 type Row = Map<String, Value>;
 
+// Per-statement materialization admission. The charge is a conservative
+// logical payload allowance, not a measurement of allocator or SQLite memory.
+const MAX_MATERIALIZED_ROWS: usize = 16_384;
+const MAX_MATERIALIZED_COLUMNS: usize = 256;
+const MAX_CELL_BYTES: usize = 1024 * 1024;
+const MAX_MATERIALIZED_CHARGE: usize = 8 * 1024 * 1024;
+
+fn charge(used: usize, cost: usize, cap: usize) -> Result<usize> {
+    let remaining = cap.checked_sub(used).ok_or("index materialization budget exhausted")?;
+    if cost > remaining {
+        return Err("index materialization budget exhausted".into());
+    }
+    used.checked_add(cost).ok_or_else(|| "index materialization budget exhausted".into())
+}
+
+// A synchronous typed request may execute many statements. Charge copied
+// rows cumulatively across those statements. This scope is thread-local,
+// never shared between concurrent requests, and cannot be nested.
+const MAX_REQUEST_MATERIALIZATION_CHARGE: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+enum MaterializationScope {
+    Inactive,
+    Active(usize),
+    Exhausted,
+}
+
+thread_local! {
+    static MATERIALIZATION_SCOPE: std::cell::Cell<MaterializationScope> =
+        const { std::cell::Cell::new(MaterializationScope::Inactive) };
+}
+
+struct ResetMaterialization;
+impl Drop for ResetMaterialization {
+    fn drop(&mut self) {
+        MATERIALIZATION_SCOPE.with(|scope| scope.set(MaterializationScope::Inactive));
+    }
+}
+
+fn scoped_charge(cost: usize) -> Result<()> {
+    MATERIALIZATION_SCOPE.with(|scope| match scope.get() {
+        MaterializationScope::Inactive => Ok(()),
+        MaterializationScope::Exhausted => Err("index request materialization budget exhausted".into()),
+        MaterializationScope::Active(remaining) => match remaining.checked_sub(cost) {
+            Some(next) => {
+                scope.set(MaterializationScope::Active(next));
+                Ok(())
+            }
+            None => {
+                scope.set(MaterializationScope::Exhausted);
+                Err("index request materialization budget exhausted".into())
+            }
+        },
+    })
+}
+
+fn materialization_scope<T>(cap: usize, query: impl FnOnce() -> Result<T>) -> Result<T> {
+    MATERIALIZATION_SCOPE.with(|scope| {
+        if !matches!(scope.get(), MaterializationScope::Inactive) {
+            return Err("nested index materialization budget scope".into());
+        }
+        scope.set(MaterializationScope::Active(cap));
+        Ok::<(), String>(())
+    })?;
+    let _reset = ResetMaterialization;
+    let result = query();
+    if MATERIALIZATION_SCOPE.with(|scope| matches!(scope.get(), MaterializationScope::Exhausted)) {
+        return Err("index request materialization budget exhausted".into());
+    }
+    result
+}
+
+pub(crate) fn with_materialization_budget<T>(query: impl FnOnce() -> Result<T>) -> Result<T> {
+    materialization_scope(MAX_REQUEST_MATERIALIZATION_CHARGE, query)
+}
+
+fn preflight_row(
+    row: &rusqlite::Row<'_>,
+    names: &[String],
+    used: &mut usize,
+) -> Result<()> {
+    let mut next = charge(*used, 64, MAX_MATERIALIZED_CHARGE)?;
+    // Preflight every cell before allocating any owned values for this row.
+    for (i, name) in names.iter().enumerate() {
+        let v = row.get_ref(i).map_err(err)?;
+        let payload = match v {
+            ValueRef::Text(bytes) => {
+                if bytes.len() > MAX_CELL_BYTES {
+                    return Err("index cell budget exhausted".into());
+                }
+                // Lossy UTF-8 conversion can expand an invalid byte to U+FFFD.
+                bytes.len().checked_mul(3).ok_or("index cell budget exhausted")?
+            }
+            _ => 32,
+        };
+        next = charge(next, 64, MAX_MATERIALIZED_CHARGE)?;
+        next = charge(next, name.len(), MAX_MATERIALIZED_CHARGE)?;
+        next = charge(next, payload, MAX_MATERIALIZED_CHARGE)?;
+    }
+    scoped_charge(next - *used)?;
+    *used = next;
+    Ok(())
+}
+
+// Shared typed SQL collection for coverage queries. Preserve the original
+// rusqlite type checks and decoding while admitting each row before copying.
+pub(crate) fn collect_bounded<T, P: rusqlite::Params>(
+    stmt: &mut rusqlite::Statement<'_>,
+    params: P,
+    mut decode: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    if stmt.column_count() > MAX_MATERIALIZED_COLUMNS {
+        return Err("index column budget exhausted".into());
+    }
+    let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let mut rows = stmt.query(params).map_err(err)?;
+    let mut out = Vec::new();
+    let mut used = 0;
+    while let Some(row) = rows.next().map_err(err)? {
+        if out.len() >= MAX_MATERIALIZED_ROWS {
+            return Err("index row budget exhausted".into());
+        }
+        preflight_row(row, &names, &mut used)?;
+        out.push(decode(row).map_err(err)?);
+    }
+    Ok(out)
+}
+
+fn materialize_row(
+    row: &rusqlite::Row<'_>,
+    names: &[String],
+    used: &mut usize,
+) -> Result<Row> {
+    preflight_row(row, names, used)?;
+    let mut result = Map::new();
+    for (i, name) in names.iter().enumerate() {
+        result.insert(name.clone(), to_json(row.get_ref(i).map_err(err)?));
+    }
+    Ok(result)
+}
+
 fn to_json(v: ValueRef<'_>) -> Value {
     match v {
         ValueRef::Null => Value::Null,
@@ -84,6 +225,33 @@ impl Target {
 
 const ENTRY_QNAMES: &[&str] = &["main"];
 
+// Bound pending graph work separately from the requested output limit.
+// Exhaustion is an error, not a complete answer with silently omitted edges.
+const MAX_PENDING_GRAPH_ITEMS: usize = 4096;
+
+fn reserve_graph_item(pending: usize) -> Result<()> {
+    if pending >= MAX_PENDING_GRAPH_ITEMS {
+        Err("index graph worklist budget exhausted".into())
+    } else {
+        Ok(())
+    }
+}
+
+
+// Limit retained graph identity sets as well as pending work. Re-visiting
+// an existing identity consumes no new slot, even at the exact boundary.
+const MAX_RETAINED_GRAPH_ITEMS: usize = 4096;
+
+fn insert_graph_item<T: Ord>(items: &mut BTreeSet<T>, value: T) -> Result<bool> {
+    if items.contains(&value) {
+        return Ok(false);
+    }
+    if items.len() >= MAX_RETAINED_GRAPH_ITEMS {
+        return Err("index retained graph budget exhausted".into());
+    }
+    Ok(items.insert(value))
+}
+
 impl<'a> Index<'a> {
     pub fn new(conn: &'a Connection) -> Self {
         Index { conn }
@@ -91,15 +259,18 @@ impl<'a> Index<'a> {
 
     pub fn all(&self, sql: &str, params: &[&dyn ToSql]) -> Result<Vec<Row>> {
         let mut st = self.conn.prepare_cached(sql).map_err(err)?;
+        if st.column_count() > MAX_MATERIALIZED_COLUMNS {
+            return Err("index column budget exhausted".into());
+        }
         let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
         let mut rows = st.query(params).map_err(err)?;
         let mut out = Vec::new();
+        let mut used = 0;
         while let Some(r) = rows.next().map_err(err)? {
-            let mut m = Map::new();
-            for (i, n) in names.iter().enumerate() {
-                m.insert(n.clone(), to_json(r.get_ref(i).map_err(err)?));
+            if out.len() >= MAX_MATERIALIZED_ROWS {
+                return Err("index row budget exhausted".into());
             }
-            out.push(m);
+            out.push(materialize_row(r, &names, &mut used)?);
         }
         Ok(out)
     }
@@ -469,16 +640,47 @@ impl<'a> Index<'a> {
     }
 
     pub fn references(&self, input: &str, limit: usize) -> Result<Value> {
+        // The exact count, page, enrichment and generation must describe
+        // one committed snapshot, including for direct CLI/library callers.
+        // MCP already owns a read transaction; do not nest it.
+        if self.conn.is_autocommit() {
+            let tx = self.conn.unchecked_transaction().map_err(err)?;
+            let answer = self.references_snapshot(input, limit)?;
+            tx.commit().map_err(err)?;
+            Ok(answer)
+        } else {
+            self.references_snapshot(input, limit)
+        }
+    }
+
+    fn references_snapshot(&self, input: &str, limit: usize) -> Result<Value> {
         let (t, others) = self.resolve_one(input)?;
-        let rows = match &t {
-            Target::Binding(k) => self.all("SELECT r.access, r.line, r.col, r.guard, u.path unit FROM refs r JOIN units u ON u.id=r.unit_id WHERE r.binding=?1 ORDER BY r.line, r.col", &[k])?,
-            Target::Field(k) => self.all("SELECT r.access, r.line, r.col, r.guard, r.fn, u.path unit FROM field_refs r JOIN units u ON u.id=r.unit_id WHERE r.field=?1 ORDER BY u.path, r.line", &[k])?,
-            Target::Function(k) => self.all("SELECT 'call' access, c.line, c.col, c.guard, c.fn, c.call_kind, u.path unit FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee=?1 ORDER BY u.path, c.line", &[k])?,
+        let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        // Count the same joined multiset as the page; never DISTINCT away
+        // duplicate semantic facts. rowid only breaks ties within this
+        // snapshot and is not an exported semantic identity or cursor.
+        let (count_sql, page_sql, key) = match &t {
+            Target::Binding(k) => (
+                "SELECT count(*) FROM refs r JOIN units u ON u.id=r.unit_id WHERE r.binding=?1",
+                "SELECT r.access, r.line, r.col, r.guard, u.path unit FROM refs r JOIN units u ON u.id=r.unit_id WHERE r.binding=?1 ORDER BY r.line, r.col, r.rowid LIMIT ?2",
+                k,
+            ),
+            Target::Field(k) => (
+                "SELECT count(*) FROM field_refs r JOIN units u ON u.id=r.unit_id WHERE r.field=?1",
+                "SELECT r.access, r.line, r.col, r.guard, r.fn, u.path unit FROM field_refs r JOIN units u ON u.id=r.unit_id WHERE r.field=?1 ORDER BY u.path, r.line, r.rowid LIMIT ?2",
+                k,
+            ),
+            Target::Function(k) => (
+                "SELECT count(*) FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee=?1",
+                "SELECT 'call' access, c.line, c.col, c.guard, c.fn, c.call_kind, u.path unit FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee=?1 ORDER BY u.path, c.line, c.rowid LIMIT ?2",
+                k,
+            ),
             Target::Location { .. } => return Err("references needs a binding, field or function, not a location".into()),
         };
-        let total = rows.len();
+        let total: i64 = self.conn.query_row(count_sql, [key], |r| r.get(0)).map_err(err)?;
+        let rows = self.all(page_sql, &[key, &sql_limit])?;
         let mut items = Vec::new();
-        for mut r in rows.into_iter().take(limit) {
+        for mut r in rows {
             let g = r.get("guard").and_then(Value::as_str).map(str::to_string);
             let unit = sv(&r, "unit").to_string();
             r.insert("text".into(), json!(self.line_text(&unit, iv(&r, "line"))?));
@@ -489,8 +691,9 @@ impl<'a> Index<'a> {
             r.remove("guard");
             items.push(Value::Object(r));
         }
+        let returned = i64::try_from(items.len()).map_err(err)?;
         Ok(
-            json!({"target": t.json(), "references": items, "total": total, "truncated": total > limit,
+            json!({"target": t.json(), "references": items, "total": total, "truncated": total > returned,
             "other_matches": others.iter().take(10).map(Target::json).collect::<Vec<_>>(), "snapshot": self.snapshot()?}),
         )
     }
@@ -548,7 +751,7 @@ impl<'a> Index<'a> {
                         "from_key": from, "to_key": to, "call_kind": sv(&r, "call_kind"), "certainty": sv(&r, "certainty"),
                         "unit": sv(&r, "unit"), "line": iv(&r, "line"),
                         "conditions": self.conditions_for_guard(g.as_deref())?}));
-                    if seen.insert(other.clone()) && !other.starts_with("builtin:") {
+                    if insert_graph_item(&mut seen, other.clone())? && !other.starts_with("builtin:") {
                         next.push(other);
                     }
                 }
@@ -558,10 +761,14 @@ impl<'a> Index<'a> {
                 break;
             }
         }
-        let partial: Vec<Value> = seen.iter().filter_map(|k| self.function_row(k).ok().flatten())
-            .filter(|r| sv(r, "coverage") != "full")
-            .map(|r| json!({"fn": sv(&r, "qname"), "gaps": serde_json::from_str::<Value>(sv(&r, "gaps")).unwrap_or(Value::Null)}))
-            .collect();
+        let mut partial = Vec::new();
+        for k in &seen {
+            if let Some(r) = self.function_row(k)? {
+                if sv(&r, "coverage") != "full" {
+                    partial.push(json!({"fn": sv(&r, "qname"), "gaps": serde_json::from_str::<Value>(sv(&r, "gaps")).unwrap_or(Value::Null)}));
+                }
+            }
+        }
         Ok(
             json!({"root": self.fn_label(&root)?, "root_key": root, "direction": if reverse {"callers"} else {"callees"},
             "edges": edges, "truncated": truncated, "partial_coverage": partial,
@@ -680,6 +887,7 @@ impl<'a> Index<'a> {
                     guard: c.get("guard").and_then(Value::as_str).map(str::to_string),
                     unit: sv(&c, "unit").into(),
                 });
+                reserve_graph_item(queue.len())?;
                 queue.push_back((caller, h));
             }
         }
@@ -713,12 +921,14 @@ impl<'a> Index<'a> {
                 .filter(|(_, p)| p.len() > 1)
                 .map(|(c, _)| c)
                 .collect();
-            let partial: Vec<String> = fns
-                .iter()
-                .filter_map(|k| self.function_row(k).ok().flatten())
-                .filter(|r| sv(r, "coverage") != "full")
-                .map(|r| sv(&r, "qname").to_string())
-                .collect();
+            let mut partial = Vec::new();
+            for k in &fns {
+                if let Some(r) = self.function_row(k)? {
+                    if sv(&r, "coverage") != "full" {
+                        partial.push(sv(&r, "qname").to_string());
+                    }
+                }
+            }
             paths.push(json!({
                 "entry": self.fn_label(&entry)?, "entry_kind": kind, "sequence": seq, "steps": steps,
                 "conditions": conds,
@@ -774,6 +984,9 @@ impl<'a> Index<'a> {
             "down" => vec!["down"],
             _ => vec!["up", "down"],
         } {
+            if seeds.len() > MAX_PENDING_GRAPH_ITEMS {
+                return Err("index graph seed budget exhausted".into());
+            }
             let mut seen: BTreeSet<String> = seeds.iter().cloned().collect();
             let mut queue: VecDeque<(String, usize, Vec<Value>)> =
                 seeds.iter().map(|s| (s.clone(), 0, Vec::new())).collect();
@@ -789,7 +1002,7 @@ impl<'a> Index<'a> {
                 };
                 for r in rows {
                     let other = sv(&r, "other").to_string();
-                    if !seen.insert(other.clone()) {
+                    if !insert_graph_item(&mut seen, other.clone())? {
                         continue;
                     }
                     let mut p = path.clone();
@@ -827,6 +1040,7 @@ impl<'a> Index<'a> {
                             "distance": d + 1, "relation": kind, "first_edge": rels.first(),
                             "path": if p.len() <= 12 { Value::Array(p.clone()) } else { json!(format!("{} hops", p.len())) }}));
                     }
+                    reserve_graph_item(queue.len())?;
                     queue.push_back((other, d + 1, p));
                 }
             }
@@ -850,7 +1064,7 @@ impl<'a> Index<'a> {
         let mut seeds: BTreeSet<String> = self.all("SELECT DISTINCT r.binding FROM refs r JOIN units u ON u.id=r.unit_id WHERE u.path=?1 AND r.line=?2 AND r.access=?3", &[unit, line, &access])?
             .iter().map(|r| sv(r, "binding").to_string()).collect();
         for r in self.all("SELECT DISTINCT r.field FROM field_refs r JOIN units u ON u.id=r.unit_id WHERE u.path=?1 AND r.line=?2 AND r.access=?3", &[unit, line, &access])? {
-            seeds.insert(sv(&r, "field").to_string());
+            insert_graph_item(&mut seeds, sv(&r, "field").to_string())?;
         }
         let g = self.guard_at(unit, *line)?;
         let control = self.conditions_for_guard(g.as_deref())?;
@@ -860,10 +1074,15 @@ impl<'a> Index<'a> {
                     if let Some(gr) = self.guard_row(gk)? {
                         let reads: Vec<String> =
                             serde_json::from_str(sv(&gr, "reads")).unwrap_or_default();
-                        seeds.extend(reads);
+                        for read in reads {
+                            insert_graph_item(&mut seeds, read)?;
+                        }
                     }
                 }
             }
+        }
+        if seeds.len() > MAX_PENDING_GRAPH_ITEMS {
+            return Err("index graph seed budget exhausted".into());
         }
         let mut nodes: BTreeSet<String> = seeds.clone();
         let mut lines: BTreeSet<(String, i64)> = BTreeSet::from([(unit.clone(), *line)]);
@@ -880,9 +1099,10 @@ impl<'a> Index<'a> {
                 self.all("SELECT dst other, line, (SELECT path FROM units WHERE id=flows.unit_id) unit FROM flows WHERE src=?1", &[&n])?
             };
             for r in rows {
-                lines.insert((sv(&r, "unit").to_string(), iv(&r, "line")));
+                insert_graph_item(&mut lines, (sv(&r, "unit").to_string(), iv(&r, "line")))?;
                 let o = sv(&r, "other").to_string();
-                if nodes.insert(o.clone()) {
+                if insert_graph_item(&mut nodes, o.clone())? {
+                    reserve_graph_item(queue.len())?;
                     queue.push_back((o, d + 1));
                 }
             }
@@ -892,7 +1112,7 @@ impl<'a> Index<'a> {
                 for gr in self.all("SELECT g.key FROM guards g WHERE g.reads LIKE ?1", &[&pat])? {
                     let gk = sv(&gr, "key").to_string();
                     for s in self.all("SELECT s.line, u.path unit FROM sites s JOIN units u ON u.id=s.unit_id WHERE s.guard=?1", &[&gk])? {
-                        lines.insert((sv(&s, "unit").to_string(), iv(&s, "line")));
+                        insert_graph_item(&mut lines, (sv(&s, "unit").to_string(), iv(&s, "line")))?;
                     }
                 }
             }
@@ -983,9 +1203,10 @@ impl<'a> Index<'a> {
                         ));
                         // Asynchronous causality: the receiver's effects happen in
                         // another actor, later. Follow it, but mark the hop.
-                        if via.len() <= depth && seen.insert(callee.clone()) {
+                        if via.len() <= depth && insert_graph_item(&mut seen, callee.clone())? {
                             let mut v = via.clone();
                             v.push(format!("~> {} (async message)", self.fn_label(&callee)?));
+                            reserve_graph_item(queue.len())?;
                             queue.push_back((callee, v));
                         }
                     }
@@ -995,9 +1216,10 @@ impl<'a> Index<'a> {
                                 json!({"fn": self.fn_label(&f)?, "unresolved_callee": callee}),
                             );
                         }
-                        if via.len() <= depth && seen.insert(callee.clone()) {
+                        if via.len() <= depth && insert_graph_item(&mut seen, callee.clone())? {
                             let mut v = via.clone();
                             v.push(self.fn_label(&callee)?);
+                            reserve_graph_item(queue.len())?;
                             queue.push_back((callee, v));
                         }
                     }
@@ -1043,8 +1265,10 @@ impl<'a> Index<'a> {
                 }
             }
             let spat = format!("%::actor:{actor}");
-            let spawners: Vec<Value> = self.all("SELECT c.fn, c.line, u.path unit FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee LIKE ?1 AND c.call_kind='spawn'", &[&spat])?
-                .iter().map(|c| json!({"from": self.fn_label(sv(c, "fn")).unwrap_or_default(), "at": format!("{}:{}", sv(c, "unit"), iv(c, "line"))})).collect();
+            let mut spawners = Vec::new();
+            for c in self.all("SELECT c.fn, c.line, u.path unit FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee LIKE ?1 AND c.call_kind='spawn'", &[&spat])? {
+                spawners.push(json!({"from": self.fn_label(sv(&c, "fn"))?, "at": format!("{}:{}", sv(&c, "unit"), iv(&c, "line"))}));
+            }
             let fpat = format!("%::field:{actor}.%");
             let fields = self.all("SELECT field, access, count(*) n FROM field_refs WHERE field LIKE ?1 GROUP BY field, access ORDER BY field", &[&fpat])?;
             let mut outgoing = Vec::new();
@@ -1110,20 +1334,23 @@ impl<'a> Index<'a> {
         if !st.readonly() {
             return Err("statement is not read-only".into());
         }
+        if st.column_count() > MAX_MATERIALIZED_COLUMNS {
+            return Err("index column budget exhausted".into());
+        }
         let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
         let mut rows = st.query([]).map_err(err)?;
         let mut out = Vec::new();
         let mut truncated = false;
+        let mut used = 0;
         while let Some(r) = rows.next().map_err(err)? {
             if out.len() >= limit {
                 truncated = true;
                 break;
             }
-            let mut m = Map::new();
-            for (i, n) in names.iter().enumerate() {
-                m.insert(n.clone(), to_json(r.get_ref(i).map_err(err)?));
+            if out.len() >= MAX_MATERIALIZED_ROWS {
+                return Err("index row budget exhausted".into());
             }
-            out.push(Value::Object(m));
+            out.push(Value::Object(materialize_row(r, &names, &mut used)?));
         }
         Ok(json!({"columns": names, "rows": out, "truncated": truncated}))
     }
@@ -1173,25 +1400,42 @@ impl<'a> Index<'a> {
         let mut dropped = Vec::new();
         for (name, mut v) in sections {
             strip_snapshot(&mut v);
-            let cost = v.to_string().len() / 4;
-            if used + cost <= max_tokens {
-                used += cost;
+            let cost = approximate_tokens(&v);
+            if let Some(next) = admit_context_cost(used, cost, max_tokens) {
+                used = next;
                 out.insert(name.into(), v);
                 continue;
             }
             let room = max_tokens.saturating_sub(used);
             if room > 200 {
                 let s = shrink(v, room);
-                used += s.to_string().len() / 4;
-                out.insert(name.into(), s);
-            } else {
-                dropped.push(name);
+                if let Some(next) = admit_context_cost(used, approximate_tokens(&s), max_tokens) {
+                    used = next;
+                    out.insert(name.into(), s);
+                    continue;
+                }
             }
+            dropped.push(name);
         }
         Ok(
             json!({"task": task, "target": t.json(), "approx_tokens": used, "max_tokens": max_tokens,
             "sections": out, "dropped_sections": dropped, "snapshot": self.snapshot()?}),
         )
+    }
+}
+
+// Approximate section cost in serialized UTF-8 bytes, rounded upward.
+// Not a tokenizer or a bound on JSON envelope/metadata allocation.
+fn approximate_tokens(v: &Value) -> usize {
+    v.to_string().len().div_ceil(4)
+}
+
+fn admit_context_cost(used: usize, cost: usize, cap: usize) -> Option<usize> {
+    let remaining = cap.checked_sub(used)?;
+    if cost <= remaining {
+        used.checked_add(cost)
+    } else {
+        None
     }
 }
 
@@ -1205,7 +1449,7 @@ fn strip_snapshot(v: &mut Value) {
 /// Truncate the longest arrays until the value fits `tokens` (≈ chars / 4).
 pub fn shrink(mut v: Value, tokens: usize) -> Value {
     for _ in 0..64 {
-        if v.to_string().len() / 4 <= tokens {
+        if approximate_tokens(&v) <= tokens {
             break;
         }
         if !halve_longest(&mut v) {
@@ -1243,4 +1487,187 @@ fn halve_longest(v: &mut Value) -> bool {
     }
     let n = max_len(v);
     n > 1 && truncate_first(v, n)
+}
+
+
+#[cfg(test)]
+mod pending_graph_budget_tests {
+    use super::*;
+
+    #[test]
+    fn retained_identity_admission_is_failure_atomic_at_capacity() {
+        let mut items = BTreeSet::new();
+        for item in 0..MAX_RETAINED_GRAPH_ITEMS {
+            assert!(insert_graph_item(&mut items, item).unwrap());
+            assert!(!insert_graph_item(&mut items, item).unwrap());
+        }
+        let before = items.clone();
+        assert!(insert_graph_item(&mut items, MAX_RETAINED_GRAPH_ITEMS).is_err());
+        assert!(!insert_graph_item(&mut items, 0).unwrap());
+        assert!(!insert_graph_item(&mut items, MAX_RETAINED_GRAPH_ITEMS - 1).unwrap());
+        assert_eq!(items, before);
+    }
+
+    #[test]
+    fn pending_work_admission_has_exact_boundary() {
+        for pending in 0..=MAX_PENDING_GRAPH_ITEMS + 2 {
+            assert_eq!(
+                reserve_graph_item(pending).is_ok(),
+                pending < MAX_PENDING_GRAPH_ITEMS
+            );
+        }
+        assert!(reserve_graph_item(usize::MAX).is_err());
+    }
+}
+
+#[cfg(test)]
+mod context_budget_tests {
+    use super::*;
+
+    #[test]
+    fn exact_fit_and_overflow_safe_admission() {
+        for cap in 0..=32 {
+            for used in 0..=34 {
+                for cost in 0..=34 {
+                    let actual = admit_context_cost(used, cost, cap);
+                    let sum = used as u128 + cost as u128;
+                    let expected = if sum <= cap as u128 { Some(sum as usize) } else { None };
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+        assert_eq!(admit_context_cost(usize::MAX, 1, usize::MAX), None);
+        assert_eq!(admit_context_cost(usize::MAX - 1, 1, usize::MAX), Some(usize::MAX));
+    }
+
+    #[test]
+    fn nonshrinkable_section_does_not_fit() {
+        let value = json!({"source":"é".repeat(2048)});
+        let shrunk = shrink(value.clone(), 201);
+        assert_eq!(shrunk, value);
+        assert!(approximate_tokens(&shrunk) > 201);
+        assert_eq!(admit_context_cost(0, approximate_tokens(&shrunk), 201), None);
+        assert_eq!(approximate_tokens(&json!("é")), 1);
+        assert_eq!(approximate_tokens(&json!("abc")), 2);
+    }
+}
+
+#[cfg(test)]
+mod materialization_tests {
+    use super::*;
+
+    #[test]
+    fn charge_admission_matches_widened_reference() {
+        for cap in 0..=32 {
+            for used in 0..=34 {
+                for cost in 0..=34 {
+                    let sum = used as u128 + cost as u128;
+                    assert_eq!(charge(used, cost, cap).ok(), (sum <= cap as u128).then_some(sum as usize));
+                }
+            }
+        }
+        assert!(charge(usize::MAX, 1, usize::MAX).is_err());
+        assert_eq!(charge(usize::MAX - 1, 1, usize::MAX).unwrap(), usize::MAX);
+    }
+
+    #[test]
+    fn materialization_preserves_normal_values_and_rejects_over_budget() {
+        let conn = Connection::open_in_memory().unwrap();
+        let index = Index::new(&conn);
+        let rows = index.all("SELECT 'é' label, 7 n", &[]).unwrap();
+        assert_eq!(rows[0]["label"], "é");
+        assert_eq!(rows[0]["n"], 7);
+        let oversized = "a".repeat(MAX_CELL_BYTES + 1);
+        assert!(index.all("SELECT ?1 label", &[&oversized]).is_err());
+        assert!(index.sql(&format!("SELECT printf('%0{}d', 1) label", MAX_CELL_BYTES + 1), 1).is_err());
+        assert_eq!(index.all("SELECT 42 n", &[]).unwrap()[0]["n"], 42);
+    }
+
+    #[test]
+    fn row_budget_is_enforced_without_returning_partial_typed_results() {
+        let conn = Connection::open_in_memory().unwrap();
+        let index = Index::new(&conn);
+        let sql = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<16385) SELECT x FROM n";
+        assert!(index.all(sql, &[]).is_err());
+        assert!(index.sql(sql, MAX_MATERIALIZED_ROWS + 1).is_err());
+        let limited = index.sql(sql, 10).unwrap();
+        assert_eq!(limited["rows"].as_array().unwrap().len(), 10);
+        assert_eq!(limited["truncated"], true);
+    }
+}
+
+#[cfg(test)]
+mod request_materialization_tests {
+    use super::*;
+
+    #[test]
+    fn request_budget_is_cumulative_and_sticky() {
+        let conn = Connection::open_in_memory().unwrap();
+        let index = Index::new(&conn);
+        // SELECT 1 AS n charges 64 + 64 + 1 + 32 = 161.
+        let result = materialization_scope(322, || {
+            assert_eq!(index.all("SELECT 1 AS n", &[])?[0]["n"], 1);
+            assert_eq!(index.all("SELECT 2 AS n", &[])?[0]["n"], 2);
+            assert!(index.all("SELECT 3 AS n", &[]).is_err());
+            assert!(index.all("SELECT 4 AS n", &[]).is_err());
+            Ok(42)
+        });
+        assert!(result.is_err());
+        assert_eq!(index.all("SELECT 5 AS n", &[]).unwrap()[0]["n"], 5);
+    }
+
+    #[test]
+    fn scopes_reject_nesting_and_reset_after_unwind() {
+        assert!(materialization_scope(10, || {
+            assert!(materialization_scope(100, || Ok(())).is_err());
+            scoped_charge(10)?;
+            assert!(scoped_charge(1).is_err());
+            Ok(())
+        }).is_err());
+        let panic = std::panic::catch_unwind(|| {
+            let _: Result<()> = materialization_scope(10, || panic!("scope unwind control"));
+        });
+        assert!(panic.is_err());
+        assert!(materialization_scope(1, || scoped_charge(1)).is_ok());
+    }
+
+    #[test]
+    fn budget_scope_does_not_cross_threads() {
+        materialization_scope(0, || {
+            let result = std::thread::spawn(|| materialization_scope(1, || scoped_charge(1)))
+                .join().unwrap();
+            assert!(result.is_ok());
+            assert!(scoped_charge(1).is_err());
+            Ok(())
+        }).unwrap_err();
+    }
+}
+
+#[cfg(test)]
+mod typed_collection_budget_tests {
+    use super::*;
+
+    #[test]
+    fn typed_collection_checks_budget_before_decoding() {
+        let conn = Connection::open_in_memory().unwrap();
+        let mut stmt = conn.prepare("SELECT 1 AS n UNION ALL SELECT 2 AS n").unwrap();
+        let mut decoded = 0;
+        let result = materialization_scope(161, || {
+            collect_bounded(&mut stmt, [], |row| {
+                decoded += 1;
+                row.get::<_, i64>(0)
+            })
+        });
+        assert!(result.is_err());
+        assert_eq!(decoded, 1);
+        assert_eq!(collect_bounded(&mut stmt, [], |row| row.get::<_, i64>(0)).unwrap(), vec![1, 2]);
+    }
+
+    #[test]
+    fn typed_collection_preserves_null_and_type_errors() {
+        let conn = Connection::open_in_memory().unwrap();
+        let mut stmt = conn.prepare("SELECT NULL AS n").unwrap();
+        assert_eq!(collect_bounded(&mut stmt, [], |row| row.get::<_, Option<String>>(0)).unwrap(), vec![None]);
+        assert!(collect_bounded(&mut stmt, [], |row| row.get::<_, i64>(0)).is_err());
+    }
 }

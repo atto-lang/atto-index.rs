@@ -35,6 +35,7 @@ pub(crate) fn err<E: std::fmt::Display>(e: E) -> String {
 
 pub mod aql;
 mod query_budget;
+mod strict_json;
 
 pub mod error_flow_reference;
 
@@ -57,3 +58,5 @@ pub mod nominal_snapshot_reference;
 
 /// Structural claim ledger; does not certify actual handler or recovery correspondence.
 pub mod nominal_claim_reference;
+
+mod compiler_watchdog;

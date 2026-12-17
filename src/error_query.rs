@@ -133,21 +133,58 @@ fn page<T>(items:Vec<T>,offset:usize,limit:usize,encode:impl Fn(&T)->Value)->Res
     Ok(json!({"items":values,"candidate_count":total,
         "next_offset":if next<total{Some(next)}else{None}}))
 }
+/// Pure admission for the nested operation-specific MCP schema.
+pub(crate) fn admit_args(a: &Value) -> Result<()> {
+    let obj = a.as_object().ok_or("error flow arguments must be object")?;
+    let op = text(a, "op")?;
+    let extras = fields_for(op)?;
+    if obj.keys().any(|k| !BASE_FIELDS.contains(&k.as_str()) && !extras.contains(&k.as_str())) {
+        return Err("unexpected error flow argument".into());
+    }
+    if required_for(op).iter().any(|k| !obj.contains_key(*k)) {
+        return Err("missing required error flow argument".into());
+    }
+    let unit = text(a, "unit")?;
+    if unit.len() > 512 {
+        return Err("unit path budget".into());
+    }
+    crate::facts::validate_unit_path(unit)?;
+    profile(text(a, "profile")?)?;
+    for field in ["graph_sha256", "path_sha256", "wire_sha256", "obligation_sha256"] {
+        if obj.contains_key(field) {
+            digest(text(a, field)?)?;
+        }
+    }
+    for field in ["site", "origin"] {
+        if obj.contains_key(field) {
+            key(a, field)?;
+        }
+    }
+    if obj.contains_key("boundary") {
+        path_boundary(a)?;
+    }
+    for (field, min, max) in [
+        ("generation", 0, i64::MAX as u64),
+        ("event_node", 0, 4095),
+        ("max_nodes", 1, 128),
+        ("offset", 0, 4096),
+        ("limit", 1, 100),
+        ("depth", 1, 8),
+        ("paths", 1, 4),
+    ] {
+        if obj.contains_key(field) {
+            int(a, field, min, max, None)?;
+        }
+    }
+    Ok(())
+}
+
 /// This function owns its own database read transaction via current().
 /// Callers must not wrap it in Store::read_snapshot a second time.
 pub fn query(store:&Store,a:&Value)->Result<Value>{
-    let obj=a.as_object().ok_or("error flow arguments must be object")?;
+    admit_args(a)?;
     let op=text(a,"op")?;
-    let extras=fields_for(op)?;
-    if obj.keys().any(|k| !BASE_FIELDS.contains(&k.as_str()) && !extras.contains(&k.as_str())){
-        return Err("unexpected error flow argument".into());
-    }
-    if required_for(op).iter().any(|k| !obj.contains_key(*k)){
-        return Err("missing required error flow argument".into());
-    }
     let unit=text(a,"unit")?;
-    if unit.len()>512 {return Err("unit path budget".into());}
-    crate::facts::validate_unit_path(unit)?;
     let p=profile(text(a,"profile")?)?;
     let generation=if op=="snapshot"{store.generation()?}
         else{int(a,"generation",0,i64::MAX as u64,None)? as i64};
