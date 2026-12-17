@@ -63,3 +63,14 @@ BEGIN
   WHERE unit_id=OLD.unit_id AND module_id=OLD.module_id
     AND declaration_id=OLD.declaration_id AND boundary=OLD.boundary;
 END;
+
+-- Apply the same same-key rewrite protection to the sparse sidecar.
+CREATE TRIGGER IF NOT EXISTS error_sparse_obligation_invalidate_v1
+AFTER UPDATE OF wire_sha256,graph_sha256,wire ON error_path_inventory_v1
+WHEN OLD.wire_sha256 IS NOT NEW.wire_sha256
+  OR OLD.graph_sha256 IS NOT NEW.graph_sha256 OR OLD.wire IS NOT NEW.wire
+BEGIN
+  DELETE FROM error_obligation_inventory_v1
+  WHERE unit_id=OLD.unit_id AND module_id=OLD.module_id
+    AND declaration_id=OLD.declaration_id AND boundary=OLD.boundary;
+END;
