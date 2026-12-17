@@ -1,0 +1,36 @@
+name: Native restoring division reference
+on:
+  pull_request:
+    paths:
+      - 'formal/restoring_division_native.cpp'
+      - '.github/workflows/restoring-division-native.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact tested reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          test "$(git hash-object formal/restoring_division_native.cpp)" = 67e7e647e57ee11b035b584d0064a77b542c3996
+          sha256sum formal/restoring_division_native.cpp
+          "$CXX" --version
+          "$CXX" -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all formal/restoring_division_native.cpp -o "$RUNNER_TEMP/divref"
+          "$RUNNER_TEMP/divref" | tee "$RUNNER_TEMP/divref.log"
+          grep -Fx 'DIVREF_STRUCTURED_PASS pairs=12880 signed_operations=25760' "$RUNNER_TEMP/divref.log"
+          grep -Fx 'DIVREF_PASS exhaustive8=65536 boundary=81 random=200000 signed_operations=531234' "$RUNNER_TEMP/divref.log"
