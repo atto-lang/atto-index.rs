@@ -19,7 +19,21 @@ fn config(db:&Connection)->Result<String>{
     Ok(crate::update::hex_sha256(value.ok_or("no compiler refresh identity; run update")?.as_bytes()))
 }
 fn load(db:&Connection)->Result<Option<Snapshot>>{
-    let meta:Option<(i64,String)>=db.query_row("SELECT fact_generation,config_sha256 FROM dep_snapshot_v1 WHERE singleton=1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
+    // Inspect every row, not only the expected singleton key. A writer
+    // with CHECK constraints disabled could otherwise hide corrupt metadata.
+    let mut metadata=db.prepare("SELECT singleton,fact_generation,config_sha256 FROM dep_snapshot_v1").map_err(err)?;
+    let mut rows=metadata.query([]).map_err(err)?;
+    let meta=if let Some(row)=rows.next().map_err(err)? {
+        let singleton:i64=row.get(0).map_err(err)?;
+        let generation:i64=row.get(1).map_err(err)?;
+        let digest:String=row.get(2).map_err(err)?;
+        if singleton!=1 || generation<0 || digest.len()!=64
+            || !digest.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+            || rows.next().map_err(err)?.is_some() {
+            return Err("invalid persisted dependency snapshot metadata".into());
+        }
+        Some((generation,digest))
+    } else {None};
     let mut manifest=Manifest::new();
     let mut st=db.prepare("SELECT id,interface_sha256,implementation_sha256,analysis_sha256 FROM dep_declaration_v1").map_err(err)?;
     let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,Fingerprints{interface:r.get(1)?,implementation:r.get(2)?,analysis:r.get(3)?}))).map_err(err)?;
@@ -36,14 +50,68 @@ fn load(db:&Connection)->Result<Option<Snapshot>>{
         None=>Err("orphan dependency manifest".into())
     }
 }
-fn inventory(db:&Connection)->Result<BTreeMap<String,i64>>{
+fn inventory(db:&Connection,current_generation:i64)->Result<BTreeMap<String,i64>>{
+    // Check every unit, including units that declare no functions.
+    // SQLite INTEGER affinity alone does not guarantee integer storage.
+    let invalid:bool=db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM units WHERE typeof(generation)!='integer' OR generation<0 OR generation>?1)",
+        [current_generation],|r|r.get(0)).map_err(err)?;
+    if invalid{return Err("invalid indexed unit generation".into());}
+    // Unit identity is required even if no function contributes to the manifest.
+    {
+        let mut stmt=db.prepare("SELECT path FROM units").map_err(err)?;
+        let paths=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(err)?;
+        for path in paths {crate::facts::validate_unit_path(&path.map_err(err)?)?;}
+    }
+    // An inner join silently discards orphan functions. Reject them before
+    // constructing the inventory, even if foreign keys were disabled by an
+    // earlier writer.
+    let orphan:bool=db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM functions f LEFT JOIN units u ON u.id=f.unit_id WHERE u.id IS NULL)",
+        [],|r|r.get(0)).map_err(err)?;
+    if orphan{return Err("orphan indexed function".into());}
+    // A receipt must exist for every unit, even when it declares no functions.
+    // Check raw byte length and reject embedded NULs; SQLite text length and
+    // pattern matching alone can stop at a NUL. This validates receipt shape,
+    // not the digest's correspondence to the original compiler facts.
+    let bad_receipt:bool=db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM units u LEFT JOIN unit_fact_receipts r ON r.unit_id=u.id
+         WHERE r.unit_id IS NULL OR typeof(r.fact_sha256)!='text'
+         OR length(CAST(r.fact_sha256 AS BLOB))!=64 OR instr(r.fact_sha256,char(0))!=0
+         OR r.fact_sha256 GLOB '*[^0-9a-f]*')",
+        [],|r|r.get(0)).map_err(err)?;
+    if bad_receipt{return Err("missing or invalid unit fact receipt".into());}
+    let orphan_receipt:bool=db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM unit_fact_receipts r LEFT JOIN units u ON u.id=r.unit_id WHERE u.id IS NULL)",
+        [],|r|r.get(0)).map_err(err)?;
+    if orphan_receipt{return Err("orphan unit fact receipt".into());}
     let bad:i64=db.query_row("SELECT COUNT(*) FROM units WHERE outcome!='accepted' OR diagnostic IS NOT NULL",[],|r|r.get(0)).map_err(err)?;
     if bad!=0{return Err("dependency snapshot requires accepted units".into());}
     let bad:i64=db.query_row("SELECT COUNT(*) FROM functions WHERE coverage!='full' OR gaps!='[]' OR rejected IS NOT NULL",[],|r|r.get(0)).map_err(err)?;
     if bad!=0{return Err("dependency snapshot requires declared-full functions".into());}
-    let mut st=db.prepare("SELECT f.key,u.generation FROM functions f JOIN units u ON u.id=f.unit_id").map_err(err)?;
-    let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).map_err(err)?;
-    rows.collect::<rusqlite::Result<_>>().map_err(err)
+    let mut st=db.prepare("SELECT f.key,u.generation,u.path FROM functions f JOIN units u ON u.id=f.unit_id").map_err(err)?;
+    let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).map_err(err)?;
+    let mut result=BTreeMap::new();
+    for row in rows {
+        let (key,generation,path)=row.map_err(err)?;
+        crate::facts::validate_unit_path(&path)?;
+        let prefix=format!("{path}::");
+        let local=key.strip_prefix(prefix.as_str()).ok_or("function key does not match owning unit")?;
+        if local.is_empty() || local.contains("::") || local.contains('\0') {
+            return Err("invalid local function identity".into());
+        }
+        result.insert(key,generation);
+    }
+    // Fact owner and unit must identify the same declared function. A key-only
+    // join would allow a row in one source unit to claim another unit's function.
+    // These identifiers are fixed by the schema, never derived from input.
+    for table in ["bindings","refs","field_refs","calls","flows","guards","sites","site_keys"] {
+        let sql=format!("SELECT EXISTS(SELECT 1 FROM {table} t LEFT JOIN functions f
+            ON f.key=t.fn AND f.unit_id=t.unit_id WHERE f.key IS NULL)");
+        let bad:bool=db.query_row(&sql,[],|r|r.get(0)).map_err(err)?;
+        if bad{return Err(format!("invalid function ownership in {table}"));}
+    }
+    Ok(result)
 }
 fn check_inventory(m:&Manifest,inv:&BTreeMap<String,i64>)->Result<()>{
     if !m.keys().eq(inv.keys()){return Err("manifest must enumerate exactly all indexed functions".into());}
@@ -86,7 +154,7 @@ pub fn current(store:&Store)->Result<Option<Snapshot>>{
         if snap.generation!=s.generation()? || snap.config_sha256!=config(&s.conn)?{
             return Err("dependency manifest stale; republish after analysis".into());
         }
-        check_inventory(&snap.manifest,&inventory(&s.conn)?)?;
+        check_inventory(&snap.manifest,&inventory(&s.conn,snap.generation)?)?;
         check_known_calls(&s.conn,&snap.manifest)?;
         Ok(Some(snap))
     })
@@ -102,7 +170,7 @@ pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,new:&Manifest,re
     if Store::parse_generation(&generation)?!=expected || config(&tx)?!=config_sha256{
         return Err("facts/configuration changed; retry".into());
     }
-    let inv=inventory(&tx)?;
+    let inv=inventory(&tx,expected)?;
     check_inventory(new,&inv)?;
     check_known_calls(&tx,new)?;
     if reanalyzed.iter().any(|k|!new.contains_key(k)){return Err("receipt names unknown function".into());}
@@ -180,4 +248,194 @@ mod canonical_manifest_generation_regressions {
         assert_eq!(current(&store).unwrap().unwrap().generation, 1);
         assert!(publish(&mut store, 0, &digest, &Manifest::new(), &BTreeSet::new()).is_err());
     }
+}
+
+
+#[cfg(test)]
+mod persisted_inventory_generation_regressions {
+    use super::*;
+
+    fn seeded() -> Store {
+        let mut store = Store::open_memory().unwrap();
+        let unit = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        crate::ingest::replace_unit(&mut store, &unit, None, 0, 0).unwrap();
+        store
+    }
+
+    fn functionless_store() -> Store {
+        let mut store = Store::open_memory().unwrap();
+        let mut unit = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        unit.path = "empty.atto".into();
+        unit.sha256 = crate::update::hex_sha256(b"");
+        unit.lines = 0;
+        unit.records.clear();
+        crate::ingest::replace_unit(&mut store, &unit, Some(""), 0, 0).unwrap();
+        store
+    }
+
+    #[test]
+    fn generation_bounds_cover_units_with_no_functions() {
+        let mut store = functionless_store();
+        let identity = "test-config";
+        let digest = crate::update::hex_sha256(identity.as_bytes());
+        store.conn.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1',?1)", [identity]).unwrap();
+        publish(&mut store, 1, &digest, &Manifest::new(), &BTreeSet::new()).unwrap();
+        assert!(current(&store).unwrap().is_some());
+        for value in [
+            rusqlite::types::Value::Integer(-1),
+            rusqlite::types::Value::Integer(2),
+            rusqlite::types::Value::Integer(i64::MAX),
+            rusqlite::types::Value::Real(1.5),
+            rusqlite::types::Value::Text("bad".into()),
+            rusqlite::types::Value::Blob(vec![49]),
+        ] {
+            store.conn.execute("UPDATE units SET generation=?1", [value]).unwrap();
+            assert_eq!(current(&store).unwrap_err(), "invalid indexed unit generation");
+            assert_eq!(publish(&mut store, 1, &digest, &Manifest::new(), &BTreeSet::new()).unwrap_err(), "invalid indexed unit generation");
+            let persisted: i64 = store.conn.query_row("SELECT fact_generation FROM dep_snapshot_v1", [], |r| r.get(0)).unwrap();
+            assert_eq!(persisted, 1);
+        }
+        store.conn.execute("UPDATE units SET generation=1", []).unwrap();
+        assert!(current(&store).unwrap().is_some());
+    }
+
+    #[test]
+    fn orphan_function_is_not_silently_omitted() {
+        let store = seeded();
+        store.conn.execute_batch("PRAGMA foreign_keys=OFF; UPDATE functions SET unit_id=-1; PRAGMA foreign_keys=ON;").unwrap();
+        let count: i64 = store.conn.query_row("SELECT COUNT(*) FROM functions", [], |r| r.get(0)).unwrap();
+        assert!(count > 0);
+        assert_eq!(inventory(&store.conn, 1).unwrap_err(), "orphan indexed function");
+    }
+
+    #[test]
+    fn receipt_shape_and_completeness_checked_for_functionless_unit() {
+        let mut store = functionless_store();
+        let identity = "test-config";
+        let digest = crate::update::hex_sha256(identity.as_bytes());
+        store.conn.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1',?1)", [identity]).unwrap();
+        publish(&mut store, 1, &digest, &Manifest::new(), &BTreeSet::new()).unwrap();
+        let original: String = store.conn.query_row("SELECT fact_sha256 FROM unit_fact_receipts", [], |r| r.get(0)).unwrap();
+        for invalid in [
+            rusqlite::types::Value::Text("A".repeat(64)),
+            rusqlite::types::Value::Text("g".repeat(64)),
+            rusqlite::types::Value::Text("a".repeat(63)),
+            rusqlite::types::Value::Text(format!("{}\0", "a".repeat(63))),
+            rusqlite::types::Value::Text("é".repeat(32)),
+            rusqlite::types::Value::Blob(vec![b'a'; 64]),
+        ] {
+            store.conn.execute("UPDATE unit_fact_receipts SET fact_sha256=?1", [invalid]).unwrap();
+            assert_eq!(current(&store).unwrap_err(), "missing or invalid unit fact receipt");
+            assert_eq!(publish(&mut store, 1, &digest, &Manifest::new(), &BTreeSet::new()).unwrap_err(), "missing or invalid unit fact receipt");
+        }
+        store.conn.execute("DELETE FROM unit_fact_receipts", []).unwrap();
+        assert_eq!(current(&store).unwrap_err(), "missing or invalid unit fact receipt");
+        assert_eq!(publish(&mut store, 1, &digest, &Manifest::new(), &BTreeSet::new()).unwrap_err(), "missing or invalid unit fact receipt");
+        store.conn.execute("INSERT INTO unit_fact_receipts SELECT id,?1 FROM units", [&original]).unwrap();
+        assert!(current(&store).unwrap().is_some());
+        assert_eq!(store.generation().unwrap(), 1);
+    }
+
+    #[test]
+    fn orphan_fact_receipt_rejected() {
+        let store = functionless_store();
+        store.conn.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+        store.conn.execute("INSERT INTO unit_fact_receipts VALUES(-1,?1)", ["a".repeat(64)]).unwrap();
+        store.conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        assert_eq!(inventory(&store.conn, 1).unwrap_err(), "orphan unit fact receipt");
+    }
+
+
+    #[test]
+    fn function_keys_must_match_their_persisted_unit() {
+        let mut store = seeded();
+        assert!(inventory(&store.conn, 1).is_ok());
+        for bad in ["other.atto::f/0", "src/pay.atto::", "src/pay.atto::x::f/0"] {
+            let tx = store.conn.transaction().unwrap();
+            let changed = tx.execute(
+                "UPDATE functions SET key=?1 WHERE key='src/pay.atto::calculate_tax/1'", [bad]
+            ).unwrap();
+            assert_eq!(changed, 1);
+            assert!(inventory(&tx, 1).is_err());
+            tx.rollback().unwrap();
+        }
+        assert!(inventory(&store.conn, 1).is_ok());
+    }
+
+    #[test]
+    fn every_function_owned_fact_table_rejects_foreign_or_missing_owner() {
+        let mut store = Store::open_memory().unwrap();
+        let mut unit = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        // Exercise tables not necessarily emitted by the original fixture.
+        unit.records.push(serde_json::json!({
+            "kind":"field_ref","fn":"calculate_tax/1","field":"field:Counter.total",
+            "access":"read","line":2,"col":3
+        }));
+        unit.records.push(serde_json::json!({
+            "kind":"site","fn":"calculate_tax/1","id":"calculate_tax/1/site/999",
+            "line":2,"col":3
+        }));
+        crate::ingest::replace_unit(&mut store,&unit,None,0,0).unwrap();
+        unit.path="other.atto".into();
+        crate::ingest::replace_unit(&mut store,&unit,None,0,0).unwrap();
+        assert!(inventory(&store.conn,2).is_ok());
+        for table in ["bindings","refs","field_refs","calls","flows","guards","sites","site_keys"] {
+            for owner in ["other.atto::calculate_tax/1","missing.atto::f/0"] {
+                let tx=store.conn.transaction().unwrap();
+                let changed=tx.execute(
+                    &format!("UPDATE {table} SET fn=?1 WHERE unit_id=(SELECT id FROM units WHERE path='src/pay.atto')"),
+                    [owner]
+                ).unwrap();
+                assert!(changed>0,"fixture must cover {table}");
+                assert_eq!(inventory(&tx,2).unwrap_err(),format!("invalid function ownership in {table}"));
+                tx.rollback().unwrap();
+            }
+        }
+        assert!(inventory(&store.conn,2).is_ok());
+    }
+
+
+    #[test]
+    fn corrupt_snapshot_metadata_cannot_be_ignored_or_replaced() {
+        let mut store=functionless_store();
+        let identity="test-config";
+        let digest=crate::update::hex_sha256(identity.as_bytes());
+        store.conn.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1',?1)",[identity]).unwrap();
+        publish(&mut store,1,&digest,&Manifest::new(),&BTreeSet::new()).unwrap();
+        store.conn.execute_batch("PRAGMA ignore_check_constraints=ON;").unwrap();
+        for mutation in [
+            "UPDATE dep_snapshot_v1 SET singleton=2",
+            "INSERT INTO dep_snapshot_v1 SELECT 2,fact_generation,config_sha256 FROM dep_snapshot_v1",
+            "UPDATE dep_snapshot_v1 SET fact_generation=-1",
+            "UPDATE dep_snapshot_v1 SET fact_generation=0.5",
+            "UPDATE dep_snapshot_v1 SET fact_generation='bad'",
+            "UPDATE dep_snapshot_v1 SET config_sha256='bad'",
+            "UPDATE dep_snapshot_v1 SET config_sha256=upper(config_sha256)",
+        ] {
+            store.conn.execute_batch("SAVEPOINT corrupt;").unwrap();
+            store.conn.execute_batch(mutation).unwrap();
+            assert!(load(&store.conn).is_err(),"{mutation}");
+            store.conn.execute_batch("ROLLBACK TO corrupt; RELEASE corrupt;").unwrap();
+        }
+        // Test public operations outside an enclosing transaction.
+        store.conn.execute_batch("UPDATE dep_snapshot_v1 SET singleton=2;").unwrap();
+        assert!(current(&store).is_err());
+        assert!(publish(&mut store,1,&digest,&Manifest::new(),&BTreeSet::new()).is_err());
+        let singleton:i64=store.conn.query_row("SELECT singleton FROM dep_snapshot_v1",[],|r|r.get(0)).unwrap();
+        assert_eq!(singleton,2);
+        store.conn.execute_batch("UPDATE dep_snapshot_v1 SET singleton=1; PRAGMA ignore_check_constraints=OFF;").unwrap();
+        assert!(current(&store).unwrap().is_some());
+    }
+
+    #[test]
+    fn invalid_functionless_unit_path_rejected() {
+        let store=functionless_store();
+        for path in ["", "../escape.atto", "a//b.atto", "a::b.atto", "a\\b.atto"] {
+            store.conn.execute("UPDATE units SET path=?1",[path]).unwrap();
+            assert!(inventory(&store.conn,1).is_err(),"{path}");
+        }
+        store.conn.execute("UPDATE units SET path='empty.atto'",[]).unwrap();
+        assert!(inventory(&store.conn,1).is_ok());
+    }
+
 }

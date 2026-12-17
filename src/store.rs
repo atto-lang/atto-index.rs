@@ -138,13 +138,39 @@ impl Store {
             }
         }
         let conn = Connection::open(path).map_err(err)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(err)?;
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;",
+            "PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;",
         )
         .map_err(err)?;
         let mut s = Store { conn };
         s.migrate()?;
+        // journal_mode is persistent and cannot be changed in the schema
+        // transaction. Admit the database first, then verify the actual mode.
+        Self::enable_wal(&s.conn)?;
         Ok(s)
+    }
+
+    fn enable_wal(conn: &Connection) -> Result<()> {
+        use std::time::{Duration, Instant};
+        conn.busy_timeout(Duration::from_millis(250)).map_err(err)?;
+        let started = Instant::now();
+        let outcome = loop {
+            let result = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0));
+            match result {
+                Ok(mode) if mode.eq_ignore_ascii_case("wal") => break Ok(()),
+                Ok(mode) => break Err(format!("expected WAL journal mode, got {mode}")),
+                Err(rusqlite::Error::SqliteFailure(ref failure, _))
+                    if matches!(failure.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                        && started.elapsed() < Duration::from_secs(5) =>
+                {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => break Err(err(e)),
+            }
+        };
+        conn.busy_timeout(Duration::from_secs(5)).map_err(err)?;
+        outcome
     }
 
     /// Read-only handle for query servers (`PRAGMA query_only`).
@@ -165,6 +191,13 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_millis(250)).map_err(err)?;
         conn.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")
             .map_err(err)?;
+        // Admission is one read snapshot; never migrate or repair a read-only DB.
+        {
+            let tx = conn.unchecked_transaction().map_err(err)?;
+            Self::validate_managed_schema(&tx)?;
+            Self::validate_existing_metadata(&tx)?;
+            tx.commit().map_err(err)?;
+        }
         Ok(Store { conn })
     }
 
@@ -214,6 +247,22 @@ impl Store {
         Ok(s)
     }
 
+    fn validate_existing_metadata(conn: &Connection) -> Result<()> {
+        let version: Option<String> = conn.query_row(
+            "SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0)
+        ).optional().map_err(err)?;
+        match version.as_deref() {
+            Some(v) if v == SCHEMA_VERSION.to_string() => {}
+            Some(v) => return Err(format!("index schema v{v} is not supported by this build (v{SCHEMA_VERSION}); rebuild the index explicitly")),
+            None => return Err("unversioned index metadata; rebuild the index explicitly".into()),
+        }
+        let generation: String = conn.query_row(
+            "SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)
+        ).map_err(err)?;
+        Self::parse_generation(&generation)?;
+        Ok(())
+    }
+
     fn migrate(&mut self) -> Result<()> {
         // Serialize schema admission, initialization and additive migration.
         // Do not modify an unsupported or ambiguous database before admission.
@@ -223,18 +272,7 @@ impl Store {
             [], |r| r.get(0)
         ).map_err(err)?;
         if has_meta {
-            let version: Option<String> = tx.query_row(
-                "SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0)
-            ).optional().map_err(err)?;
-            match version.as_deref() {
-                Some(v) if v == SCHEMA_VERSION.to_string() => {}
-                Some(v) => return Err(format!("index schema v{v} is not supported by this build (v{SCHEMA_VERSION}); rebuild the index explicitly")),
-                None => return Err("unversioned index metadata; rebuild the index explicitly".into()),
-            }
-            let generation: String = tx.query_row(
-                "SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)
-            ).map_err(err)?;
-            Self::parse_generation(&generation)?;
+            Self::validate_existing_metadata(&tx)?;
         } else {
             let nonempty: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*')",
@@ -246,11 +284,41 @@ impl Store {
         }
         tx.execute_batch(DDL).map_err(err)?;
         tx.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
+        Self::validate_managed_schema(&tx)?;
         if !has_meta {
             tx.execute("INSERT INTO meta(key,value) VALUES('schema_version',?1),('generation','0')",
                 params![SCHEMA_VERSION.to_string()]).map_err(err)?;
         }
         tx.commit().map_err(err)?;
+        Ok(())
+    }
+
+    // Deliberately conservative schema admission: compare the managed
+    // catalog to the schema produced by this build of SQLite. This is not
+    // semantic SQL equivalence, data integrity checking, or authentication.
+    fn validate_managed_schema(conn: &Connection) -> Result<()> {
+        use std::collections::BTreeSet;
+        type CatalogRow = (String, String, String, Option<String>);
+        fn catalog(conn: &Connection) -> Result<BTreeSet<CatalogRow>> {
+            let mut stmt = conn.prepare(
+                "SELECT type,name,tbl_name,sql FROM main.sqlite_schema"
+            ).map_err(err)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(err)?;
+            rows.collect::<rusqlite::Result<BTreeSet<_>>>().map_err(err)
+        }
+
+        let reference = Connection::open_in_memory().map_err(err)?;
+        reference.execute_batch(DDL).map_err(err)?;
+        reference.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
+        let expected = catalog(&reference)?;
+        let managed: BTreeSet<String> = expected.iter()
+            .filter(|row| row.0 == "table")
+            .map(|row| row.2.to_ascii_lowercase()).collect();
+        let actual: BTreeSet<_> = catalog(conn)?.into_iter()
+            .filter(|row| managed.contains(&row.2.to_ascii_lowercase())).collect();
+        if actual != expected {
+            return Err("incompatible managed index schema; rebuild the index explicitly".into());
+        }
         Ok(())
     }
 
@@ -517,5 +585,165 @@ mod atomic_migration_regressions {
         assert!(store.migrate().is_err());
         assert_eq!(schema(&store), before);
         assert_eq!(store.generation().unwrap(), 0);
+    }
+}
+
+
+#[cfg(test)]
+mod wal_startup_regressions {
+    use super::*;
+
+    fn directory() -> std::path::PathBuf {
+        static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("atto-wal-startup-{}-{}", std::process::id(),
+            ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn unsupported_database_is_not_switched_to_wal() {
+        let dir = directory();
+        let path = dir.join("index.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+            INSERT INTO meta VALUES('schema_version','2'),('generation','0');").unwrap();
+        drop(conn);
+        assert!(Store::open(&path).is_err());
+        let conn = Connection::open(&path).unwrap();
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "delete");
+        drop(conn);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn non_wal_result_is_not_accepted() {
+        let conn = Connection::open_in_memory().unwrap();
+        assert!(Store::enable_wal(&conn).is_err());
+        let timeout: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        assert_eq!(timeout, 5000);
+    }
+
+    #[test]
+    fn concurrent_opens_initialize_once_and_all_use_wal() {
+        let dir = directory();
+        let path = dir.join("index.sqlite");
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let path = &path;
+                let barrier = &barrier;
+                handles.push(scope.spawn(move || {
+                    barrier.wait();
+                    let store = Store::open(path).unwrap();
+                    assert_eq!(store.generation().unwrap(), 0);
+                    let mode: String = store.conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+                    assert_eq!(mode, "wal");
+                }));
+            }
+            for handle in handles { handle.join().unwrap(); }
+        });
+        let store = Store::open(&path).unwrap();
+        let integrity: String = store.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+
+#[cfg(test)]
+mod managed_schema_catalog_regressions {
+    use super::*;
+
+    #[test]
+    fn canonical_schema_allows_unrelated_extension_tables() {
+        let mut store = Store::open_memory().unwrap();
+        store.conn.execute_batch("CREATE TABLE extension_data(x TEXT);").unwrap();
+        store.migrate().unwrap();
+        assert_eq!(store.generation().unwrap(), 0);
+    }
+
+    #[test]
+    fn incompatible_managed_definition_rolls_back_additive_ddl() {
+        let mut store = Store { conn: Connection::open_in_memory().unwrap() };
+        // Use the canonical metadata definition, but omit required UNIQUE
+        // from units.path. The later DDL is otherwise valid.
+        store.conn.execute_batch(DDL.split("CREATE TABLE IF NOT EXISTS unit_fact_receipts").next().unwrap()
+            .replace("path TEXT NOT NULL UNIQUE", "path TEXT NOT NULL").as_str()).unwrap();
+        store.conn.execute_batch("INSERT INTO meta VALUES('schema_version','1'),('generation','0');").unwrap();
+        let before: i64 = store.conn.query_row("SELECT COUNT(*) FROM main.sqlite_schema", [], |r| r.get(0)).unwrap();
+        assert!(store.migrate().is_err());
+        let after: i64 = store.conn.query_row("SELECT COUNT(*) FROM main.sqlite_schema", [], |r| r.get(0)).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(store.generation().unwrap(), 0);
+    }
+
+    #[test]
+    fn unexpected_managed_trigger_or_index_rejected() {
+        for sql in [
+            "CREATE TRIGGER extra AFTER INSERT ON units BEGIN DELETE FROM units; END;",
+            "CREATE UNIQUE INDEX extra ON units(sha256);",
+            "CREATE INDEX extra ON units(sha256);",
+        ] {
+            let mut store = Store::open_memory().unwrap();
+            store.conn.execute_batch(sql).unwrap();
+            assert!(store.migrate().is_err());
+            let exists: bool = store.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='extra')", [], |r| r.get(0)
+            ).unwrap();
+            assert!(exists);
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod readonly_admission_regressions {
+    use super::*;
+
+    fn directory() -> std::path::PathBuf {
+        static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("atto-readonly-admission-{}-{}", std::process::id(),
+            ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn valid_readonly_open_does_not_admit_writes() {
+        let dir = directory();
+        let path = dir.join("index.sqlite");
+        drop(Store::open(&path).unwrap());
+        let store = Store::open_readonly(&path).unwrap();
+        assert_eq!(store.generation().unwrap(), 0);
+        assert!(store.conn.execute("UPDATE meta SET value='1' WHERE key='generation'", []).is_err());
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn readonly_rejects_invalid_metadata_and_incomplete_catalog_without_repair() {
+        let dir = directory();
+        for (i, sql) in [
+            "UPDATE meta SET value='2' WHERE key='schema_version'",
+            "DELETE FROM meta WHERE key='generation'",
+            "UPDATE meta SET value='01' WHERE key='generation'",
+            "DROP INDEX ix_functions_unit",
+            "CREATE TRIGGER extra AFTER INSERT ON units BEGIN DELETE FROM units; END",
+        ].iter().enumerate() {
+            let path = dir.join(format!("{i}.sqlite"));
+            drop(Store::open(&path).unwrap());
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(sql).unwrap();
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+            drop(conn);
+            let before = std::fs::read(&path).unwrap();
+            assert!(Store::open_readonly(&path).is_err(), "{sql}");
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
