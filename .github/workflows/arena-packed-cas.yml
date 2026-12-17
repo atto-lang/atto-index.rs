@@ -1,0 +1,37 @@
+name: Arena packed CAS sequentially consistent reference
+on:
+  pull_request:
+    paths:
+      - 'formal/arena_packed_cas.py'
+      - '.github/workflows/arena-packed-cas.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exhaust finite SC interleavings
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          test "$(git hash-object formal/arena_packed_cas.py)" = "6ed050c400b016181463eee2e6a9f39313873471"
+          for mode in normal optimized; do
+            if test "$mode" = normal; then
+              python3 formal/arena_packed_cas.py > "$RUNNER_TEMP/cas.$mode"
+            else
+              python3 -O formal/arena_packed_cas.py > "$RUNNER_TEMP/cas.$mode"
+            fi
+            cat "$RUNNER_TEMP/cas.$mode"
+            grep -Fx 'ARENA_PACKED_CAS_MODEL_PASS states=762 edges=2355 terminals=1 SC_MODEL_ONLY' "$RUNNER_TEMP/cas.$mode"
+            grep -Fx 'MUTANT_REJECTED split_acquire transition states=62 edges=92' "$RUNNER_TEMP/cas.$mode"
+            grep -Fx 'MUTANT_REJECTED early_reclaim state states=408 edges=840' "$RUNNER_TEMP/cas.$mode"
+          done
+          diff -u "$RUNNER_TEMP/cas.normal" "$RUNNER_TEMP/cas.optimized"
