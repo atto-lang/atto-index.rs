@@ -110,12 +110,51 @@ fn local_bundle(unit: &Unit) -> Result<Option<Vec<u8>>> {
     }
     Ok(Some(payload))
 }
+// A byte hash alone cannot bind a retained bundle to the indexed semantic
+// inventory. Reparse, compare every identity field and compare the multiset
+// receipt. Canonical reserialization also denies duplicate JSON keys or
+// unknown header metadata that the normal facts parser might ignore.
+fn decode_local_bundle(digest:&str,payload:&[u8])->Result<Unit> {
+    if payload.is_empty() || payload.len()>64*1024*1024 ||
+        digest!=format!("{:x}",Sha256::digest(payload)) {
+        return Err("retained local bundle digest or size mismatch".into());
+    }
+    let decoded=crate::facts::parse(std::str::from_utf8(payload).map_err(err)?)?;
+    if local_bundle(&decoded)?.as_deref()!=Some(payload) {
+        return Err("retained local bundle noncanonical encoding".into());
+    }
+    Ok(decoded)
+}
+fn validate_local_bundle(unit:&Unit,digest:&str,payload:&[u8])->Result<()> {
+    let decoded=decode_local_bundle(digest,payload)?;
+    if decoded.path!=unit.path || decoded.sha256!=unit.sha256 ||
+        decoded.compiler!=unit.compiler || decoded.compiler_version!=unit.compiler_version ||
+        decoded.compiler_git_sha!=unit.compiler_git_sha ||
+        decoded.outcome!="accepted" || unit.outcome!="accepted" ||
+        decoded.diagnostic.is_some() || unit.diagnostic.is_some() ||
+        fact_receipt(&decoded)?!=fact_receipt(unit)? {
+        return Err("retained local bundle identity or semantic receipt mismatch".into());
+    }
+    Ok(())
+}
+
 fn retain_local_bundle(tx: &rusqlite::Transaction<'_>, uid: i64, unit: &Unit) -> Result<()> {
-    // Existing rows are kept on semantic no-op (record ordering may differ).
-    let present: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM unit_local_fact_bundles WHERE unit_id=?1)",
-        [uid], |r|r.get(0)).map_err(err)?;
-    if present { return Ok(()); }
+    // Preserve the producer's original record ordering on a semantic no-op,
+    // but never silently accept a corrupted or misbound retained bundle.
+    // Check SQL length before copying a BLOB into the host.
+    let length: Option<i64> = tx.query_row(
+        "SELECT length(payload) FROM unit_local_fact_bundles WHERE unit_id=?1",
+        [uid], |r|r.get(0)).optional().map_err(err)?;
+    if let Some(length) = length {
+        if !(1..=64*1024*1024).contains(&length) {
+            return Err("retained local bundle size invalid".into());
+        }
+        let (digest,payload):(String,Vec<u8>)=tx.query_row(
+            "SELECT payload_sha256,payload FROM unit_local_fact_bundles WHERE unit_id=?1",
+            [uid], |r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+        validate_local_bundle(unit,&digest,&payload)?;
+        return Ok(());
+    }
     if let Some(payload) = local_bundle(unit)? {
         let digest = format!("{:x}", Sha256::digest(&payload));
         tx.execute(
@@ -127,6 +166,48 @@ fn retain_local_bundle(tx: &rusqlite::Transaction<'_>, uid: i64, unit: &Unit) ->
 fn retain_existing_local_bundle(tx: &rusqlite::Transaction<'_>, unit: &Unit) -> Result<()> {
     let uid: i64 = tx.query_row("SELECT id FROM units WHERE path=?1", [&unit.path], |r|r.get(0)).map_err(err)?;
     retain_local_bundle(tx,uid,unit)
+}
+
+/// Trusted local host read only. No remote authorization or source-disclosure
+/// policy is implied. Caller pins a generation and exact source/fact digests.
+/// All rows are read in one snapshot; absence of the unit or payload is an
+/// explicit miss, while corruption and pin mismatch are errors.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct LocalBundle {
+    pub payload_sha256:String,
+    pub payload:Vec<u8>,
+}
+pub fn read_local_bundle(store:&Store,path:&str,generation:i64,source_sha256:&str,facts_sha256:&str)->Result<Option<LocalBundle>> {
+    crate::facts::validate_unit_path(path)?;
+    for digest in [source_sha256,facts_sha256] {
+        if digest.len()!=64 || !digest.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+            return Err("invalid local bundle pin".into());
+        }
+    }
+    store.read_snapshot(|s|{
+        if s.generation()?!=generation{return Err("stale local bundle generation".into());}
+        let meta:Option<(i64,String,String,String,Option<String>,String,String,Option<String>,i64,Option<String>,Option<i64>)>=s.conn.query_row(
+            "SELECT u.id,u.sha256,u.compiler,u.compiler_version,u.compiler_git_sha,u.schema,u.outcome,u.diagnostic,u.lines,r.fact_sha256,length(b.payload) FROM units u LEFT JOIN unit_fact_receipts r ON r.unit_id=u.id LEFT JOIN unit_local_fact_bundles b ON b.unit_id=u.id WHERE u.path=?1",
+            [path],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?,r.get(10)?))).optional().map_err(err)?;
+        let Some((id,source,compiler,version,git,schema,outcome,diagnostic,lines,facts,length))=meta else{return Ok(None)};
+        if source!=source_sha256 || facts.as_deref()!=Some(facts_sha256) || schema!=crate::facts::SCHEMA{
+            return Err("local bundle pin or schema mismatch".into());
+        }
+        let Some(length)=length else{return Ok(None)};
+        if outcome!="accepted"||diagnostic.is_some()||!(1..=64*1024*1024).contains(&length){
+            return Err("invalid retained local bundle inventory".into());
+        }
+        let (digest,payload):(String,Vec<u8>)=s.conn.query_row(
+            "SELECT payload_sha256,payload FROM unit_local_fact_bundles WHERE unit_id=?1",
+            [id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+        let decoded=decode_local_bundle(&digest,&payload)?;
+        if decoded.path!=path||decoded.sha256!=source||decoded.compiler!=compiler||
+            decoded.compiler_version!=version||decoded.compiler_git_sha!=git||
+            decoded.lines!=lines||fact_receipt(&decoded)?!=facts_sha256 {
+            return Err("retained local bundle does not match pinned inventory".into());
+        }
+        Ok(Some(LocalBundle{payload_sha256:digest,payload}))
+    })
 }
 
 pub struct IngestStats {
@@ -538,4 +619,63 @@ mod local_bundle_tests {
         assert_eq!(store.generation().unwrap(),base);
         assert_eq!(payload(&store,"a.atto").unwrap(),before);
     }
+    #[test]
+    fn retained_bundle_corruption_is_not_a_semantic_noop(){
+        let mut s=Store::open_memory().unwrap();
+        let a=fixture("a.atto","old","accepted");
+        replace_unit(&mut s,&a,Some("old"),3,0).unwrap();
+        let base=s.generation().unwrap();
+        let (hash,bytes)=payload(&s,"a.atto").unwrap();
+        let mut variants=vec![(hash.clone(),b"{}\n".to_vec())];
+        for bad in [
+            fixture("b.atto","old","accepted"),
+            fixture("a.atto","new","accepted"),
+        ] {
+            let b=local_bundle(&bad).unwrap().unwrap();
+            variants.push((format!("{:x}",Sha256::digest(&b)),b));
+        }
+        let mut bad=a.clone();bad.compiler_version="different".into();
+        let b=local_bundle(&bad).unwrap().unwrap();
+        variants.push((format!("{:x}",Sha256::digest(&b)),b));
+        let mut bad=a.clone();bad.lines+=1;
+        let b=local_bundle(&bad).unwrap().unwrap();
+        variants.push((format!("{:x}",Sha256::digest(&b)),b));
+        let b=[b" ".as_slice(),bytes.as_slice()].concat();
+        variants.push((format!("{:x}",Sha256::digest(&b)),b));
+        for (digest,b) in variants {
+            s.conn.execute("UPDATE unit_local_fact_bundles SET payload_sha256=?1,payload=?2",params![digest,b]).unwrap();
+            let corrupt=payload(&s,"a.atto").unwrap();
+            assert!(replace_unit(&mut s,&a,Some("old"),3,0).is_err());
+            assert_eq!(s.generation().unwrap(),base);
+            assert_eq!(payload(&s,"a.atto").unwrap(),corrupt);
+            let p=PreparedUnit{unit:a.clone(),source:"old".into(),size:3,mtime_ns:0};
+            assert!(apply_refresh(&mut s,base,&[p],&[]).is_err());
+            assert_eq!(s.generation().unwrap(),base);
+            assert_eq!(payload(&s,"a.atto").unwrap(),corrupt);
+        }
+        s.conn.execute("UPDATE unit_local_fact_bundles SET payload_sha256=?1,payload=?2",params![hash,bytes]).unwrap();
+        assert_eq!(replace_unit(&mut s,&a,Some("old"),3,0).unwrap().generation,base);
+    }
+
+    #[test]
+    fn pinned_bundle_read_rejects_stale_and_rehashed_payload(){
+        let mut s=Store::open_memory().unwrap();
+        let a=fixture("a.atto","old","accepted");
+        let generation=replace_unit(&mut s,&a,Some("old"),3,0).unwrap().generation;
+        let facts=fact_receipt(&a).unwrap();
+        let (hash,bytes)=payload(&s,"a.atto").unwrap();
+        assert_eq!(read_local_bundle(&s,&a.path,generation,&a.sha256,&facts).unwrap().unwrap(),LocalBundle{payload_sha256:hash.clone(),payload:bytes.clone()});
+        assert!(read_local_bundle(&s,&a.path,generation+1,&a.sha256,&facts).is_err());
+        assert!(read_local_bundle(&s,&a.path,generation,&"0".repeat(64),&facts).is_err());
+        assert!(read_local_bundle(&s,&a.path,generation,&a.sha256,&"0".repeat(64)).is_err());
+        let mut wrong=a.clone();wrong.lines+=1;
+        let altered=local_bundle(&wrong).unwrap().unwrap();
+        let digest=format!("{:x}",Sha256::digest(&altered));
+        s.conn.execute("UPDATE unit_local_fact_bundles SET payload_sha256=?1,payload=?2",params![digest,altered]).unwrap();
+        assert!(read_local_bundle(&s,&a.path,generation,&a.sha256,&facts).is_err());
+        s.conn.execute("DELETE FROM unit_local_fact_bundles",[]).unwrap();
+        assert!(read_local_bundle(&s,&a.path,generation,&a.sha256,&facts).unwrap().is_none());
+        assert_eq!(s.generation().unwrap(),generation);
+    }
+
 }
