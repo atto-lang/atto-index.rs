@@ -1,6 +1,6 @@
 //! Persistent compiler-declared function manifest, closed-unit v1 profile.
-//! A separate publication bound to an exact fact generation, NOT linked
-//! package support, compiler attestation, or an atomic combined fact refresh.
+//! Separate and combined publication of declared facts and manifests.
+//! NOT linked package support or compiler attestation.
 use crate::{err,Result,dependencies::{self,Dependency,Dimension,Entry,Fingerprints,Manifest},store::Store};
 use rusqlite::{params,Connection,OptionalExtension};
 use std::collections::{BTreeMap,BTreeSet};
@@ -180,10 +180,15 @@ pub fn current(store:&Store)->Result<Option<Snapshot>>{
 /// reanalysis receipts. A new/changed unit requires all its functions to
 /// have receipts even when their fingerprints did not change.
 pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,facts_sha256:&str,new:&Manifest,reanalyzed:&BTreeSet<String>)->Result<Publication>{
-    dependencies::validate(new)?;
     let tx=store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let result=publish_in_tx(&tx,expected,config_sha256,facts_sha256,new,reanalyzed)?;
+    tx.commit().map_err(err)?;
+    Ok(result)
+}
+fn publish_in_tx(tx:&rusqlite::Transaction<'_>,expected:i64,config_sha256:&str,facts_sha256:&str,new:&Manifest,reanalyzed:&BTreeSet<String>)->Result<Publication>{
+    dependencies::validate(new)?;
     let generation:String=tx.query_row("SELECT value FROM meta WHERE key='generation'",[],|r|r.get(0)).map_err(err)?;
-    if generation.parse::<i64>().map_err(err)?!=expected || config(&tx)?!=config_sha256 || fact_digest(&tx)?!=facts_sha256{
+    if Store::parse_generation(&generation)?!=expected || config(&tx)?!=config_sha256 || fact_digest(&tx)?!=facts_sha256{
         return Err("facts/configuration changed; retry".into());
     }
     let inv=inventory(&tx)?;
@@ -235,6 +240,42 @@ pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,facts_sha256:&st
     if old.as_ref().is_none_or(|s|s.generation!=expected || s.config_sha256!=config_sha256){
         tx.execute("INSERT INTO dep_snapshot_v1(singleton,fact_generation,config_sha256,facts_sha256) VALUES(1,?1,?2,?3) ON CONFLICT(singleton) DO UPDATE SET fact_generation=excluded.fact_generation,config_sha256=excluded.config_sha256,facts_sha256=excluded.facts_sha256",params![expected,config_sha256,facts_sha256]).map_err(err)?;
     }
-    tx.commit().map_err(err)?;
     Ok(Publication{generation:expected,rewritten,removed})
+}
+
+/// A manifest prepared against exact before/after receipt inventories.
+/// Receipts are producer assertions, not authenticated analysis.
+pub struct CombinedRefresh<'a>{
+    pub base_generation:i64,
+    pub base_facts_sha256:&'a str,
+    /// None only for a store without a published refresh identity.
+    pub base_config_sha256:Option<&'a str>,
+    pub units:&'a [crate::ingest::PreparedUnit],
+    pub removed:&'a [String],
+    pub identity:&'a str,
+    pub final_facts_sha256:&'a str,
+    pub manifest:&'a Manifest,
+    pub reanalyzed:&'a BTreeSet<String>,
+}
+#[derive(Debug,Clone,Eq,PartialEq)]
+pub struct CombinedPublication{
+    pub fact_rows:usize,
+    pub removed_units:usize,
+    pub manifest:Publication,
+}
+/// The caller supplies an independently prepared final inventory digest.
+/// Any validation or commit failure rolls back both layers.
+pub fn apply_combined(store:&mut Store,change:&CombinedRefresh<'_>)->Result<CombinedPublication>{
+    if change.identity.is_empty(){return Err("empty refresh identity".into());}
+    let tx=store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let prior:Option<String>=tx.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
+    let prior=prior.map(|v|crate::update::hex_sha256(v.as_bytes()));
+    if prior.as_deref()!=change.base_config_sha256{return Err("base compiler configuration changed; retry".into());}
+    if fact_digest(&tx)?!=change.base_facts_sha256{return Err("base fact inventory changed; retry".into());}
+    let (fact_rows,removed_units,generation)=crate::ingest::apply_refresh_in_tx(
+        &tx,change.base_generation,change.units,change.removed,Some(change.identity))?;
+    let cfg=crate::update::hex_sha256(change.identity.as_bytes());
+    let manifest=publish_in_tx(&tx,generation,&cfg,change.final_facts_sha256,change.manifest,change.reanalyzed)?;
+    tx.commit().map_err(err)?;
+    Ok(CombinedPublication{fact_rows,removed_units,manifest})
 }
