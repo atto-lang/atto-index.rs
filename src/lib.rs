@@ -55,3 +55,9 @@ pub mod nominal_snapshot_reference;
 
 /// Bounded structural claim/discharge reference; no proof authority.
 pub mod nominal_claim_ledger;
+
+/// Restricted structural path replay; never a compiler proof.
+pub mod nominal_path_replay;
+
+/// Bounded host-only occurrence reference; not production lifetime evidence.
+pub mod nominal_occurrence_ledger;
