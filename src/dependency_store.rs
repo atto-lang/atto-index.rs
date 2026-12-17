@@ -188,7 +188,7 @@ pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,facts_sha256:&st
 fn publish_in_tx(tx:&rusqlite::Transaction<'_>,expected:i64,config_sha256:&str,facts_sha256:&str,new:&Manifest,reanalyzed:&BTreeSet<String>)->Result<Publication>{
     dependencies::validate(new)?;
     let generation:String=tx.query_row("SELECT value FROM meta WHERE key='generation'",[],|r|r.get(0)).map_err(err)?;
-    if generation.parse::<i64>().map_err(err)?!=expected || config(&tx)?!=config_sha256 || fact_digest(&tx)?!=facts_sha256{
+    if Store::parse_generation(&generation)?!=expected || config(&tx)?!=config_sha256 || fact_digest(&tx)?!=facts_sha256{
         return Err("facts/configuration changed; retry".into());
     }
     let inv=inventory(&tx)?;
