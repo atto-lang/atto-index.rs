@@ -115,6 +115,12 @@ fn combined_publication_rolls_back_facts_on_manifest_failure(){
     let old=manifest(&s);let receipts=old.keys().cloned().collect();
     publish(&mut s,1,&hex_sha256(b"config"),&before,&old,&receipts).unwrap();
     let old_snapshot=current(&s).unwrap().unwrap();
+    fn bundles(s:&Store)->Vec<(String,String,Vec<u8>)>{
+        let mut stmt=s.conn.prepare("SELECT u.path,b.payload_sha256,b.payload FROM unit_local_fact_bundles b JOIN units u ON u.id=b.unit_id ORDER BY u.path").unwrap();
+        stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    }
+    let prior_bundles=bundles(&s);
+    assert!(!prior_bundles.is_empty());
     apply_refresh_with_identity(&mut staged,1,&[fixture("pay_v2.jsonl","pay_v2.atto")],&[],Some("config")).unwrap();
     let after=capture_fact_digest(&staged).unwrap();
     let next=manifest(&staged);let all=next.keys().cloned().collect();
@@ -139,8 +145,10 @@ fn combined_publication_rolls_back_facts_on_manifest_failure(){
     assert_eq!(s.generation().unwrap(),1);
     assert_eq!(capture_fact_digest(&s).unwrap(),before);
     assert_eq!(current(&s).unwrap().unwrap(),old_snapshot);
+    assert_eq!(bundles(&s),prior_bundles);
     s.conn.execute_batch("DROP TRIGGER fail_publish").unwrap();
     let p=apply_combined(&mut s,&change).unwrap();
+    assert_eq!(bundles(&s),bundles(&staged));
     assert_eq!(p.manifest.generation,2);
     assert_eq!(current(&s).unwrap().unwrap().manifest,next);
     assert_eq!(capture_fact_digest(&s).unwrap(),after);

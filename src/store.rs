@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS unit_fact_receipts (
   unit_id INTEGER PRIMARY KEY REFERENCES units(id) ON DELETE CASCADE,
   fact_sha256 TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS unit_local_fact_bundles (
+  unit_id INTEGER PRIMARY KEY REFERENCES units(id) ON DELETE CASCADE,
+  payload_sha256 TEXT NOT NULL CHECK(length(payload_sha256)=64 AND payload_sha256 NOT GLOB '*[^0-9a-f]*'),
+  payload BLOB NOT NULL CHECK(typeof(payload)='blob' AND length(payload) BETWEEN 1 AND 67108864)
+);
 CREATE TABLE IF NOT EXISTS functions (
   unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
   key TEXT NOT NULL PRIMARY KEY,
