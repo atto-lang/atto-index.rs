@@ -14,6 +14,7 @@ jobs:
           node formal/coverage_link_model.mjs
           python3 formal/coverage_site_model.py
           python3 formal/refresh_admission_model.py
+          node formal/refresh_atomicity_reference.mjs
           python3 formal/dependency_transaction.py
           python3 formal/dependency_migration_model.py
           python3 -O formal/dependency_migration_model.py
