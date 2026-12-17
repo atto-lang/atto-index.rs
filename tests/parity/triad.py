@@ -56,7 +56,7 @@ def projection(facts, source, key, producer):
 
 # Independently specified shared declarations; not generated from one backend.
 FIXTURES=[
-("scalar_order",b"fnc choose(bool enabled, int first, int second): int {\n  if enabled { return first; }\n  return second;\n}\nfnc main(): int { return choose(true, 21, 42); }\n",
+("scalar_order",b"fnc choose(bool enabled, int first, int second): int {\n  if enabled {\n    return first;\n  }\n  return second;\n}\nfnc main(): int { return choose(true, 21, 42); }\n",
  [["function","choose/3","choose",3,"top","int",False],["function","main/0","main",0,"top","int",False],
   ["param","choose/3#enabled@0","choose/3","enabled","bool",0,False],["param","choose/3#first@0","choose/3","first","int",1,False],
   ["param","choose/3#second@0","choose/3","second","int",2,False]]),
@@ -78,18 +78,31 @@ MAIN_ONLY=[
  ("main_arithmetic",b"fnc main(): int { return (2 + 3) * 4; }\n",[["function","main/0","main",0,"top","int",False]])
 ]
 
-def plan(with_js, with_net=False):
+# Independently pinned bytes, shared with native producer regression suites.
+FIXTURE_SHA256 = {
+    "scalar_order": "ecfc11313a22e6c23a2534de8a3eab295681968482455dd0f2f8b147b880030b",
+    "scalar_chain": "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6",
+    "int_order": "efc616bcd76ee5ea8699ccc0463f75adeac3da7d1a9fe5a960756031a945904f",
+    "main_literal": "713db5035a2aa2cccbe473e6f85874d6184c19f3bdc088c200a7e1fb0bd30bc6",
+    "main_arithmetic": "9196a61de9c4710bdf32e658de396c521ad2abb2e3d03ce711ae449ac7aa5a2f",
+}
+
+def plan(with_js, with_net=False, with_cranelift=False):
+    if with_cranelift:
+        if not (with_js and with_net): raise RuntimeError("six-producer profile requires JS and NET")
+        return ("rs","java","llvm","js","net","cranelift"), MAIN_ONLY
     if with_net:
         if not with_js: raise RuntimeError("five-producer profile requires JS")
         return ("rs","java","llvm","js","net"), MAIN_ONLY
     return (("rs","java","llvm","js"),[FIXTURES[1],INT_ORDER]) if with_js else (("rs","java","llvm"),FIXTURES)
 
 def main():
-    if sys.argv[1:] not in ([],["--with-js"],["--with-net"]):
-        raise RuntimeError("usage: triad.py [--with-js | --with-net]")
-    with_net=sys.argv[1:]==["--with-net"]
+    if sys.argv[1:] not in ([],["--with-js"],["--with-net"],["--with-cranelift"]):
+        raise RuntimeError("usage: triad.py [--with-js | --with-net | --with-cranelift]")
+    with_cranelift=sys.argv[1:]==["--with-cranelift"]
+    with_net=with_cranelift or sys.argv[1:]==["--with-net"]
     with_js=with_net or sys.argv[1:]==["--with-js"]
-    producers,fixtures=plan(with_js,with_net)
+    producers,fixtures=plan(with_js,with_net,with_cranelift)
     rs=executable("ATTOC")
     llvm=executable("LLVM_ATTOC")
     java=executable("JAVA","java")
@@ -106,10 +119,15 @@ def main():
     if with_net:
         net=executable("NET_ATTOC")
         identities["net"]={"path":net,"sha256":sha(Path(net).read_bytes())}
+    if with_cranelift:
+        cranelift=executable("CRANELIFT_ATTOC")
+        identities["cranelift"]={"path":cranelift,"sha256":sha(Path(cranelift).read_bytes())}
     evidence=[]
     with tempfile.TemporaryDirectory(prefix="atto-triad-") as temp:
         root=Path(temp)
         for name,source,expected in fixtures:
+            if sha(source)!=FIXTURE_SHA256.get(name):
+                raise RuntimeError(f"fixture byte identity mismatch: {name}")
             src=root/(name+".atto")
             src.write_bytes(source)
             # Exercise the shared logical identity contract through every CLI.
@@ -126,6 +144,8 @@ def main():
                 commands["js"]=[node,js,"--index-facts-v1",str(src),logical]
             if with_net:
                 commands["net"]=[net,"--index-facts-v1",str(src),logical]
+            if with_cranelift:
+                commands["cranelift"]=[cranelift,"--index-facts-v1",str(src),logical]
             declarations={}
             # Independent fixture rows pin each projected interface. These
             # are declarations, not complete ABI/analysis fingerprints.
@@ -174,7 +194,7 @@ def main():
             raise RuntimeError(f"executable changed during test: {key}")
     print(json.dumps({"scope":"closed-scalar-declarations-v1","full_fact_parity":False,
                       "fixtures":evidence,"executables":identities,"required_producers":producers,
-                      "unsupported_profiles": ["JS bool declarations and .NET multi-function declarations not admitted by quintet"] if with_net else ["JS bool declarations not admitted by quartet"] if with_js else [],
+                      "unsupported_profiles": ["Six-producer gate currently covers only single-main integer declarations"] if with_cranelift else ["JS bool declarations and .NET multi-function declarations not admitted by quintet"] if with_net else ["JS bool declarations not admitted by quartet"] if with_js else [],
                       "limits":"Launcher and JS entrypoint digests do not attest classpath/import closure; exact builds and dynamic dependencies need independent provenance; no guest execution"},indent=2))
 
 if __name__=="__main__":
