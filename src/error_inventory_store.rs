@@ -128,6 +128,154 @@ pub fn current(store: &Store, unit: &str, profile: Profile, expected_generation:
     })
 }
 
+
+/// Read-only admission against the live fact receipt and lexical graph in one
+/// SQLite snapshot. The caller supplies independently selected guest bytes
+/// and checked function ordinal. No persistent attachment, graph incarnation,
+/// source correspondence, producer authentication or runtime identity claim.
+pub fn admit_checked_census(store:&Store,unit:&str,profile:Profile,expected_generation:i64,
+    expected_graph:&str,guest:&[u8],function_index:u32,wire:&[u8])->Result<serde_json::Value>{
+    admit_checked_census_inner(store,unit,profile,expected_generation,expected_graph,guest,function_index,wire,None)
+}
+
+/// Database-local read fence, not an authenticated receipt. Database restores
+/// and copies may preserve instance identity and epoch; no anti-rollback claim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InventoryPin {
+    pub instance: String,
+    pub epoch: i64,
+    pub generation: i64,
+    pub unit: String,
+    pub profile: Profile,
+    pub graph_sha256: String,
+}
+fn fence(db:&Connection,binding:&FactBinding,unit:&str,profile:Profile,graph:&str)->Result<InventoryPin>{
+    let row:Option<(String,i64)>=db.query_row(
+        "SELECT c.instance,f.epoch FROM error_inventory_clock_v1 c CROSS JOIN error_inventory_fence_v1 f
+         WHERE c.singleton=1 AND f.unit_id=?1 AND f.epoch>=0 AND f.epoch<=c.last_epoch
+           AND typeof(f.epoch)='integer' AND typeof(c.last_epoch)='integer'",
+        [binding.unit_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
+    let (instance,epoch)=row.ok_or("missing or invalid inventory incarnation")?;
+    if !crate::checked_census::hex(&instance,32){return Err("invalid inventory instance".into());}
+    Ok(InventoryPin{instance,epoch,generation:binding.generation,unit:unit.to_owned(),profile,
+        graph_sha256:graph.to_owned()})
+}
+/// Capture a validated current pin within one read transaction.
+pub fn current_pin(store:&Store,unit:&str,profile:Profile,generation:i64)->Result<InventoryPin>{
+    store.read_snapshot(|s|{
+        let (binding,source)=bind(&s.conn,unit,generation)?;
+        let row=saved(&s.conn,binding.unit_id)?.ok_or("missing lexical inventory")?;
+        if row.binding!=binding||row.profile!=label(profile){return Err("stale inventory".into());}
+        let graph=CallInventory::decode(&row.sites,&row.calls,source.as_bytes(),unit,profile)?;
+        if graph.graph_sha256()!=row.graph_sha256{return Err("stored graph digest mismatch".into());}
+        fence(&s.conn,&binding,unit,profile,&row.graph_sha256)
+    })
+}
+/// Require an independently captured pin; check it in the SAME read snapshot
+/// as the facts, graph and wire. This does not persist or authenticate evidence.
+pub fn admit_checked_census_fenced(store:&Store,pin:&InventoryPin,guest:&[u8],
+    function_index:u32,wire:&[u8])->Result<serde_json::Value>{
+    admit_checked_census_inner(store,&pin.unit,pin.profile,pin.generation,
+        &pin.graph_sha256,guest,function_index,wire,Some(pin))
+}
+
+fn admit_checked_census_inner(store:&Store,unit:&str,profile:Profile,expected_generation:i64,
+    expected_graph:&str,guest:&[u8],function_index:u32,wire:&[u8],expected_fence:Option<&InventoryPin>)->Result<serde_json::Value>{
+    store.read_snapshot(|s| {
+        decode_census_in_snapshot(&s.conn,unit,profile,expected_generation,expected_graph,
+            guest,function_index,wire,expected_fence).map(|(_,value)|value)
+    })
+}
+
+fn decode_census_in_snapshot(db:&Connection,unit:&str,profile:Profile,expected_generation:i64,
+    expected_graph:&str,guest:&[u8],function_index:u32,wire:&[u8],expected_fence:Option<&InventoryPin>)
+    ->Result<(i64,serde_json::Value)>{
+    if guest.len()>64*1024*1024||wire.len()>1048576||!crate::checked_census::hex(expected_graph,64){
+        return Err("census input budget or graph pin".into());
+    }
+        let (binding,source)=bind(db,unit,expected_generation)?;
+        let row=saved(db,binding.unit_id)?.ok_or("missing lexical inventory")?;
+        if row.binding!=binding||row.profile!=label(profile)||row.graph_sha256!=expected_graph{
+            return Err("stale census parent graph".into());
+        }
+        let graph=CallInventory::decode(&row.sites,&row.calls,source.as_bytes(),unit,profile)?;
+        if graph.graph_sha256()!=expected_graph{return Err("corrupt census parent graph".into());}
+        if let Some(expected)=expected_fence{
+            if &fence(db,&binding,unit,profile,expected_graph)?!=expected{
+                return Err("stale inventory incarnation".into());
+            }
+        }
+        let compiler:Option<String>=db.query_row("SELECT compiler_git_sha FROM units WHERE id=?1",
+            [binding.unit_id],|r|r.get(0)).map_err(err)?;
+        let compiler=compiler.filter(|c|crate::checked_census::hex(c,40)).ok_or("exact compiler SHA required")?;
+        let pin=serde_json::json!({"producer":"RUST_CHECKED_CENSUS_V1","compiler":compiler,
+            "source":crate::update::hex_sha256(source.as_bytes()),"guest":crate::update::hex_sha256(guest),
+            "graph":expected_graph,"generation":expected_generation.to_string(),"unit":unit,
+            "profile":label(profile),"function_index":function_index});
+        Ok((binding.unit_id,crate::checked_census::decode(wire,&pin)?))
+}
+
+struct CensusRow {
+    instance:String, epoch:i64, revision:i64, function_index:i64,
+    guest_sha256:String, wire:Vec<u8>,
+}
+fn census_row(db:&Connection,unit_id:i64,function_index:u32)->Result<Option<CensusRow>>{
+    db.query_row("SELECT instance,epoch,revision,function_index,guest_sha256,
+        CASE WHEN typeof(wire)='blob' AND length(wire) BETWEEN 1 AND 1048576 THEN wire ELSE NULL END
+        FROM checked_census_publication_v2 WHERE unit_id=?1 AND function_index=?2",params![unit_id,i64::from(function_index)],|r|Ok(CensusRow{
+        instance:r.get(0)?,epoch:r.get(1)?,revision:r.get(2)?,function_index:r.get(3)?,
+        guest_sha256:r.get(4)?,wire:r.get(5)?
+    })).optional().map_err(err)
+}
+fn check_census_row(row:&CensusRow,pin:&InventoryPin)->Result<()>{
+    if row.instance!=pin.instance||row.epoch!=pin.epoch||row.revision<=0
+        || !(0..=u32::MAX as i64).contains(&row.function_index)
+        || !crate::checked_census::hex(&row.guest_sha256,64){
+        return Err("invalid stored census binding".into());
+    }
+    Ok(())
+}
+/// Up to 64 independent diagnostic function slots per unit. Revision zero denotes
+/// absence within the exact incarnation and function. No slot eviction. Validation and CAS are serialized in one write
+/// transaction. Caller independently selects guest bytes and function ordinal.
+pub fn publish_checked_census(store:&mut Store,pin:&InventoryPin,expected_revision:i64,
+    guest:&[u8],function_index:u32,wire:&[u8])->Result<i64>{
+    if expected_revision<0{return Err("invalid census revision".into());}
+    let tx=store.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+    let (uid,_)=decode_census_in_snapshot(&tx,&pin.unit,pin.profile,pin.generation,&pin.graph_sha256,
+        guest,function_index,wire,Some(pin))?;
+    let prior=census_row(&tx,uid,function_index)?;
+    if let Some(row)=&prior{check_census_row(row,pin)?;}
+    if prior.as_ref().map_or(0,|r|r.revision)!=expected_revision{return Err("census revision changed".into());}
+    let revision=expected_revision.checked_add(1).ok_or("census revision exhausted")?;
+    let digest=crate::update::hex_sha256(guest);
+    tx.execute("INSERT INTO checked_census_publication_v2(unit_id,instance,epoch,revision,function_index,guest_sha256,wire)
+        VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(unit_id,function_index) DO UPDATE SET
+        instance=excluded.instance,epoch=excluded.epoch,revision=excluded.revision,
+        guest_sha256=excluded.guest_sha256,wire=excluded.wire",
+        params![uid,pin.instance,pin.epoch,revision,i64::from(function_index),digest,wire]).map_err(err)?;
+    tx.commit().map_err(err)?;
+    Ok(revision)
+}
+/// Read exact revision, revalidating stored bytes and the live parent in
+/// one snapshot. Missing is not a complete census. No proof promotion.
+pub fn read_checked_census(store:&Store,pin:&InventoryPin,revision:i64,
+    guest:&[u8],function_index:u32)->Result<serde_json::Value>{
+    if revision<=0||guest.len()>64*1024*1024{return Err("invalid census read budget or revision".into());}
+    store.read_snapshot(|s|{
+        let (binding,_)=bind(&s.conn,&pin.unit,pin.generation)?;
+        let row=census_row(&s.conn,binding.unit_id,function_index)?.ok_or("missing census publication")?;
+        check_census_row(&row,pin)?;
+        if row.revision!=revision||row.function_index!=i64::from(function_index)
+            ||row.guest_sha256!=crate::update::hex_sha256(guest){
+            return Err("census revision or guest changed".into());
+        }
+        decode_census_in_snapshot(&s.conn,&pin.unit,pin.profile,pin.generation,&pin.graph_sha256,
+            guest,function_index,&row.wire,Some(pin)).map(|(_,value)|value)
+    })
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,6 +297,87 @@ mod tests {
     }
     fn attach(s:&mut Store, generation:i64) -> Publication {
         publish(s,UNIT,PROFILE,generation,None,SITES,CALLS).unwrap()
+    }
+    #[test]
+    fn checked_census_is_bound_to_current_stored_source_and_guest(){
+        let mut s=Store::open_memory().unwrap();
+        let mut f=facts(UNIT,SOURCE);f.compiler_git_sha=Some("a".repeat(40));
+        replace_unit(&mut s,&f,Some(SOURCE),8,0).unwrap();
+        let g=s.generation().unwrap();let p=attach(&mut s,g);
+        let guest=b"independent guest fixture";
+        let wire=format!("{{\"pin\":{{\"producer\":\"RUST_CHECKED_CENSUS_V1\",\"compiler\":\"{}\",\"source\":\"{}\",\"guest\":\"{}\",\"graph\":\"{}\",\"generation\":\"{}\",\"unit\":\"{}\",\"profile\":\"COMPATIBILITY\",\"function_index\":0}},\"nodes\":[{{\"kind\":\"RETURN\",\"targets\":[]}}],\"catches\":[],\"events\":[],\"opaque_regions\":0}}",
+            "a".repeat(40),crate::update::hex_sha256(SOURCE.as_bytes()),crate::update::hex_sha256(guest),p.graph_sha256,g,UNIT);
+        let r=admit_checked_census(&s,UNIT,PROFILE,g,&p.graph_sha256,guest,0,wire.as_bytes()).unwrap();
+        assert_eq!(r["proof_available"],false);
+        assert!(admit_checked_census(&s,UNIT,PROFILE,g,&p.graph_sha256,b"wrong",0,wire.as_bytes()).is_err());
+        assert!(admit_checked_census(&s,UNIT,PROFILE,g,&p.graph_sha256,guest,1,wire.as_bytes()).is_err());
+        let old=current_pin(&s,UNIT,PROFILE,g).unwrap();
+        assert_eq!(publish_checked_census(&mut s,&old,0,guest,0,wire.as_bytes()).unwrap(),1);
+        assert!(publish_checked_census(&mut s,&old,0,guest,0,wire.as_bytes()).is_err());
+        assert_eq!(read_checked_census(&s,&old,1,guest,0).unwrap()["proof_available"],false);
+        assert!(publish_checked_census(&mut s,&old,1,guest,0,b"bad").is_err());
+        assert!(read_checked_census(&s,&old,1,guest,0).is_ok());
+        let one=wire.replace("\"function_index\":0","\"function_index\":1");
+        assert_eq!(publish_checked_census(&mut s,&old,0,guest,1,one.as_bytes()).unwrap(),1);
+        assert_eq!(publish_checked_census(&mut s,&old,1,guest,1,one.as_bytes()).unwrap(),2);
+        assert!(read_checked_census(&s,&old,1,guest,0).is_ok());
+        assert!(read_checked_census(&s,&old,1,guest,1).is_err());
+        assert!(read_checked_census(&s,&old,2,guest,1).is_ok());
+        for function_index in 2..64u32{
+            let w=wire.replace("\"function_index\":0",&format!("\"function_index\":{function_index}"));
+            assert_eq!(publish_checked_census(&mut s,&old,0,guest,function_index,w.as_bytes()).unwrap(),1);
+        }
+        let over=wire.replace("\"function_index\":0","\"function_index\":64");
+        assert!(publish_checked_census(&mut s,&old,0,guest,64,over.as_bytes()).is_err());
+        assert_eq!(publish_checked_census(&mut s,&old,2,guest,1,one.as_bytes()).unwrap(),3);
+        assert!(admit_checked_census_fenced(&s,&old,guest,0,wire.as_bytes()).is_ok());
+        let changed=std::str::from_utf8(CALLS).unwrap()
+            .replace("C\t0\t0\t2\t0\t2\tTRAP\n","").replace("Z\t3","Z\t2");
+        let b=publish(&mut s,UNIT,PROFILE,g,Some(&p.graph_sha256),SITES,changed.as_bytes()).unwrap();
+        publish(&mut s,UNIT,PROFILE,g,Some(&b.graph_sha256),SITES,CALLS).unwrap();
+        let fresh=current_pin(&s,UNIT,PROFILE,g).unwrap();
+        assert_eq!(fresh.graph_sha256,old.graph_sha256);
+        assert_ne!(fresh.epoch,old.epoch);
+        assert!(read_checked_census(&s,&old,1,guest,0).is_err());
+        assert!(read_checked_census(&s,&fresh,1,guest,0).is_err());
+        assert!(read_checked_census(&s,&fresh,3,guest,1).is_err());
+        assert!(publish_checked_census(&mut s,&old,0,guest,0,wire.as_bytes()).is_err());
+        assert_eq!(publish_checked_census(&mut s,&fresh,0,guest,0,wire.as_bytes()).unwrap(),1);
+        assert!(read_checked_census(&s,&fresh,1,guest,0).is_ok());
+        assert!(admit_checked_census_fenced(&s,&old,guest,0,wire.as_bytes()).is_err());
+        assert!(admit_checked_census_fenced(&s,&fresh,guest,0,wire.as_bytes()).is_ok());
+        // A fresh independently captured pin is required; the wire is not
+        // itself an incarnation-bearing attestation. The legacy diagnostic
+        // admission path deliberately remains digest-only.
+        assert!(admit_checked_census(&s,UNIT,PROFILE,g,&p.graph_sha256,guest,0,wire.as_bytes()).is_ok());
+        let mut foreign=fresh.clone();
+        foreign.instance=if fresh.instance=="0".repeat(32){"1".repeat(32)}else{"0".repeat(32)};
+        assert!(admit_checked_census_fenced(&s,&foreign,guest,0,wire.as_bytes()).is_err());
+        replace_unit(&mut s,&facts("other.atto","other"),Some("other"),5,0).unwrap();
+        assert!(admit_checked_census(&s,UNIT,PROFILE,g,&p.graph_sha256,guest,0,wire.as_bytes()).is_err());
+    }
+    #[test]
+    fn incarnation_fence_distinguishes_same_graph_replacement(){
+        let mut s=setup();
+        let g=s.generation().unwrap();let a=attach(&mut s,g);
+        let first=current_pin(&s,UNIT,PROFILE,g).unwrap();
+        let changed=std::str::from_utf8(CALLS).unwrap()
+            .replace("C\t0\t0\t2\t0\t2\tTRAP\n","").replace("Z\t3","Z\t2");
+        let b=publish(&mut s,UNIT,PROFILE,g,Some(&a.graph_sha256),SITES,changed.as_bytes()).unwrap();
+        let middle=current_pin(&s,UNIT,PROFILE,g).unwrap();
+        assert_eq!(middle.epoch,first.epoch+1);
+        publish(&mut s,UNIT,PROFILE,g,Some(&b.graph_sha256),SITES,CALLS).unwrap();
+        let last=current_pin(&s,UNIT,PROFILE,g).unwrap();
+        assert_eq!(last.graph_sha256,first.graph_sha256);
+        assert_eq!(last.epoch,first.epoch+2);
+        assert_ne!(first,last);
+        assert!(!publish(&mut s,UNIT,PROFILE,g,Some(&last.graph_sha256),SITES,CALLS).unwrap().changed);
+        assert_eq!(last,current_pin(&s,UNIT,PROFILE,g).unwrap());
+        let mut other=setup();let og=other.generation().unwrap();attach(&mut other,og);
+        assert_ne!(current_pin(&other,UNIT,PROFILE,og).unwrap().instance,last.instance);
+        s.conn.execute("UPDATE error_inventory_clock_v1 SET last_epoch=?1",[i64::MAX]).unwrap();
+        assert!(publish(&mut s,UNIT,PROFILE,g,Some(&last.graph_sha256),SITES,changed.as_bytes()).is_err());
+        assert_eq!(current_pin(&s,UNIT,PROFILE,g).unwrap(),last);
     }
     #[test]
     fn atomic_publish_cas_and_readback() {
