@@ -1,0 +1,39 @@
+name: Hybrid rank and receipt binding
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head and test Rust module
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          rustc --version
+          rustc --edition=2021 --test src/hybrid_rank.rs -o "$RUNNER_TEMP/module-tests"
+          "$RUNNER_TEMP/module-tests"
+          cargo test --locked --lib hybrid_rank
+          cargo test --locked --lib decision_provider
+          node formal/decision_batch_model.mjs
+      - name: Prove bounded model and execute negative controls
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 30s z3 formal/hybrid_receipt_binding.smt2 > "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat sat unsat sat unsat sat unsat sat unsat sat unsat sat unsat sat unsat sat unsat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"

@@ -9,6 +9,8 @@ jobs:
       - name: Web boundary model and browser asset
         run: |
           python3 proofs/pr-priority-owner-model.py
+          python3 tests/parity/triad_admission.py
+          python3 -O tests/parity/triad_admission.py
           python3 formal/web_policy_model.py
           node formal/aql_policy_model.mjs
           node formal/coverage_link_model.mjs

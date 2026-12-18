@@ -1,0 +1,32 @@
+name: Portable agent evidence SMT qualification
+on:
+  pull_request:
+    paths:
+      - 'formal/agent_evidence_admission.smt2'
+      - 'formal/agent_evidence_admission.expected'
+      - '.github/workflows/agent-evidence-smt.yml'
+      - 'docs/PROOFS_V1.md'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check abstract proof-admission safety and controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          timeout 30s z3 -smt2 formal/agent_evidence_admission.smt2 > "$RUNNER_TEMP/agent-evidence.out"
+          diff -u formal/agent_evidence_admission.expected "$RUNNER_TEMP/agent-evidence.out"
+          git diff --exit-code
+          git log -1 --format='ABSTRACT_MODEL_ONLY %H %T'
