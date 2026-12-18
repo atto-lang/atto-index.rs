@@ -28,6 +28,7 @@ USAGE
         descendants TARGET | slice FILE:LINE [backward|forward] | effects TARGET
         actors [NAME] | impact TARGET | context TARGET [TASK] [MAX_TOKENS]
         status [ROOT] | query SQL | aql QUERY
+        vendored [ROOT]   (shared-stdlib copies pinned by vendor/atto-stdlib/lock.json)
   Default DB: ROOT/.atto/index/static.sqlite (ROOT = . for queries).
   ATTOC env var selects the compiler when --attoc is not given.
 ";
@@ -530,6 +531,10 @@ fn run() -> Result<Value, String> {
                 "status" => {
                     let r = p(1).map(PathBuf::from);
                     return mcp::call_tool(&store, r.as_deref(), "atto_index_status", &json!({}));
+                }
+                "vendored" => {
+                    let r = PathBuf::from(p(1).unwrap_or_else(|| ".".into()));
+                    return mcp::call_tool(&store, Some(&r), "atto_index_vendored", &json!({}));
                 }
                 "aql" => { return mcp::call_tool(&store, None, "execute_aql", &json!({"query":need(1,"QUERY")?})); }
                 "aql-preview" => return atto_index::web_queries::query(&store,&need(1,"AQL")?),

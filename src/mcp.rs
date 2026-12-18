@@ -75,6 +75,8 @@ pub fn tools() -> Value {
         {"name":"atto_index_coverage_gaps","description":"Find unhit or unasserted critical sites for an exact map with matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
         {"name":"atto_index_coverage_links","description":"Inspect declared site identities, including covered sites, against an exact matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
         {"name":"atto_query","description":"Read-only AQL preview","inputSchema":s(&[("query","string","AQL query")],&["query"])},
+        {"name":"atto_index_vendored","description":"Shared-stdlib provenance: which workspace files are pinned copies of atto-common-source/stdlib (vendor/atto-stdlib/lock.json), their canonical path and commit, whether each is a whole-file pin, and whether the bytes on disk or the indexed copy drifted from the pin. Needs a known root.",
+         "inputSchema": s(&[], &[])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
     ])
@@ -210,6 +212,10 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
             }
             Ok(v)
         }
+        "atto_index_vendored" => match root {
+            Some(r) => crate::vendored::report(store, r),
+            None => Err("atto_index_vendored needs a workspace root (serve --root DIR)".into()),
+        },
         "atto_index_query" => Err("arbitrary SQL is disabled in MCP; use typed index tools".into()),
         _ => Err(format!("unknown tool '{name}'")),
     }

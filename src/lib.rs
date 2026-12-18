@@ -26,6 +26,7 @@ pub mod web_queries;
 pub mod query;
 pub mod store;
 pub mod update;
+pub mod vendored;
 
 pub type Result<T> = std::result::Result<T, String>;
 
