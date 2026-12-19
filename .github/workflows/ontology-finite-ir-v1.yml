@@ -1,0 +1,34 @@
+name: Finite ontology IR Rust host validation
+on:
+  pull_request:
+    paths:
+      - 'src/ontology_finite.rs'
+      - 'verification/ontology/**'
+      - '.github/workflows/ontology-finite-ir-v1.yml'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact shared corpus and existing decoder unit tests
+        run: |
+          set -euo pipefail
+          rustc --version
+          python3 verification/ontology/ontology_finite_ir_vectors.py > "$RUNNER_TEMP/vectors.tsv"
+          python3 verification/ontology/ontology_finite_ir_grounding_v1.py > "$RUNNER_TEMP/grounding.tsv"
+          echo "aee5344ca2f4c155775ff6f7e8c28ecfdf4e4199cd8972d355e96a85958acd1e  $RUNNER_TEMP/vectors.tsv" | sha256sum -c -
+          echo "c22fee23382cd61de374384231dbcbc946c62e544d0e98bdbc1713f5c9500218  $RUNNER_TEMP/grounding.tsv" | sha256sum -c -
+          cat "$RUNNER_TEMP/vectors.tsv" "$RUNNER_TEMP/grounding.tsv" > "$RUNNER_TEMP/combined.tsv"
+          rustc --edition=2021 -D warnings --test src/ontology_finite.rs -o "$RUNNER_TEMP/decoder-unit"
+          "$RUNNER_TEMP/decoder-unit"
+          rustc --edition=2021 -D warnings --crate-name ontology_finite --crate-type rlib src/ontology_finite.rs -o "$RUNNER_TEMP/libontology_finite.rlib"
+          rustc --edition=2021 -D warnings --extern ontology_finite="$RUNNER_TEMP/libontology_finite.rlib" verification/ontology/finite_ir_corpus.rs -o "$RUNNER_TEMP/decoder-corpus"
+          "$RUNNER_TEMP/decoder-corpus" < "$RUNNER_TEMP/combined.tsv"

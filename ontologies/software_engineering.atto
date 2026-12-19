@@ -1,0 +1,24 @@
+// Native Atto ontology source design fixture.
+// Syntax follows the contextual declaration example in atto-spec #831.
+// Compiler acceptance and emission remain NOT_EXECUTED.
+define ontology SoftwareEngineering as
+  entity SoftwareComponent;
+  entity Function;
+  entity Actor;
+  entity ReliabilityPattern;
+  entity SecurityProperty;
+  relation calls(Function, Function);
+  relation sends_to(Actor, Actor);
+  relation implements(SoftwareComponent, ReliabilityPattern);
+  relation protects(SoftwareComponent, SecurityProperty);
+end
+
+define ontology DistributedSystems as
+  entity Protocol;
+  entity Lease;
+  entity FencingToken;
+  entity Actor;
+  relation coordinates(Actor, Protocol);
+  relation holds(Actor, Lease);
+  relation fences(FencingToken, Lease);
+end
