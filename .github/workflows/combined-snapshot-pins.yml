@@ -1,0 +1,33 @@
+name: Combined snapshot pin SMT laws
+on:
+  pull_request:
+    paths:
+      - 'formal/combined_snapshot_pins.smt2'
+      - 'src/dependency_store.rs'
+      - 'src/ingest.rs'
+      - 'tests/dependency_store.rs'
+      - '.github/workflows/combined-snapshot-pins.yml'
+permissions:
+  contents: read
+jobs:
+  snapshot-pins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Check exact-head abstract snapshot pin laws
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/combined_snapshot_pins.smt2 > "$RUNNER_TEMP/snapshot-pins"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/snapshot-pins"
+          cat "$RUNNER_TEMP/snapshot-pins"
+          echo ABSTRACT_SNAPSHOT_LAWS_ONLY

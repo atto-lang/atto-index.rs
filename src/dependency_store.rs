@@ -1,12 +1,12 @@
 //! Persistent compiler-declared function manifest, closed-unit v1 profile.
-//! A separate publication bound to an exact fact generation, NOT linked
-//! package support, compiler attestation, or an atomic combined fact refresh.
+//! Separate and combined publication of declared facts and manifests.
+//! NOT linked package support or compiler attestation.
 use crate::{err,Result,dependencies::{self,Dependency,Dimension,Entry,Fingerprints,Manifest},store::Store};
 use rusqlite::{params,Connection,OptionalExtension};
 use std::collections::{BTreeMap,BTreeSet};
 
 #[derive(Debug,Clone,Eq,PartialEq)]
-pub struct Snapshot {pub generation:i64,pub config_sha256:String,pub manifest:Manifest}
+pub struct Snapshot {pub generation:i64,pub config_sha256:String,pub facts_sha256:String,pub manifest:Manifest}
 #[derive(Debug,Clone,Eq,PartialEq)]
 pub struct Publication {pub generation:i64,pub rewritten:usize,pub removed:usize}
 fn dimension(s:&str)->Result<Dimension>{match s{
@@ -18,8 +18,92 @@ fn config(db:&Connection)->Result<String>{
     let value:Option<String>=db.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
     Ok(crate::update::hex_sha256(value.ok_or("no compiler refresh identity; run update")?.as_bytes()))
 }
+fn fact_digest(db:&Connection)->Result<String>{
+    let mut st=db.prepare("SELECT u.path,u.sha256,r.fact_sha256 FROM units u LEFT JOIN unit_fact_receipts r ON r.unit_id=u.id ORDER BY u.path COLLATE BINARY").map_err(err)?;
+    let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).map_err(err)?;
+    let mut material=Vec::new();
+    for row in rows{
+        let (path,source,facts)=row.map_err(err)?;
+        let facts=facts.ok_or("missing unit fact receipt; rebuild index")?;
+        for hash in [&source,&facts]{
+            if hash.len()!=64 || !hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+                return Err("invalid unit receipt digest".into());
+            }
+        }
+        material.push((path,source,facts));
+    }
+    let bytes=serde_json::to_vec(&("atto-dependency-facts-v1",material)).map_err(err)?;
+    Ok(crate::update::hex_sha256(&bytes))
+}
+/// Capture the canonical current fact inventory, in one read transaction.
+/// This is a digest of stored source and fact receipts, not raw DB attestation.
+pub fn capture_fact_digest(store:&Store)->Result<String>{
+    store.read_snapshot(|s|fact_digest(&s.conn))
+}
+/// Canonical declared static manifest material and receipt pins captured
+/// together from one trusted local index read snapshot. Not attestation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteSnapshotPins {
+    pub manifest_bytes: Vec<u8>,
+    pub manifest_sha256: String,
+    pub facts_sha256: String,
+    pub config_sha256: String,
+}
+
+pub fn capture_site_snapshot(store: &Store) -> Result<SiteSnapshotPins> {
+    store.with_query_budget(|| store.read_snapshot(|s| {
+        let manifest_bytes = crate::coverage::manifest_bytes(&s.conn)?;
+        if manifest_bytes.len() > 16 * 1024 * 1024 {
+            return Err("site manifest byte budget exceeded".into());
+        }
+        let manifest_sha256 = crate::update::hex_sha256(&manifest_bytes);
+        Ok(SiteSnapshotPins {
+            manifest_bytes,
+            manifest_sha256,
+            facts_sha256: fact_digest(&s.conn)?,
+            config_sha256: config(&s.conn)?,
+        })
+    }))
+}
+
+/// Read a compiler-issued site key against the same pinned fact snapshot.
+/// This is declared membership in a trusted local index, not producer
+/// authentication, source equivalence or proof of guest execution.
+/// Missing or mismatched snapshot pins are errors; a missing key is false.
+pub fn site_membership(store: &Store, expected_manifest: &str,
+    expected_facts: &str, expected_config: &str, unit: &str,
+    local_site: &str) -> Result<bool> {
+    for digest in [expected_manifest, expected_facts, expected_config] {
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err("invalid site snapshot digest".into());
+        }
+    }
+    crate::facts::validate_unit_path(unit)?;
+    if unit.len() > 512 || local_site.len() > 512 || local_site.contains("::") ||
+        local_site.chars().any(char::is_control) {
+        return Err("invalid site identity".into());
+    }
+    let (owner, ordinal) = local_site.rsplit_once("/site/").ok_or("invalid site identity")?;
+    if owner.is_empty() || ordinal.is_empty() || !ordinal.bytes().all(|b| b.is_ascii_digit()) ||
+        (ordinal.len() > 1 && ordinal.starts_with('0')) || ordinal.parse::<u64>().is_err() {
+        return Err("invalid site identity".into());
+    }
+    let key = format!("{unit}::{local_site}");
+    let owner = format!("{unit}::{owner}");
+    store.with_query_budget(|| store.read_snapshot(|s| {
+        if crate::coverage::manifest(&s.conn)? != expected_manifest ||
+            fact_digest(&s.conn)? != expected_facts || config(&s.conn)? != expected_config {
+            return Err("stale or mismatched site snapshot".into());
+        }
+        let found: bool = s.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM site_keys k JOIN units u ON u.id=k.unit_id JOIN functions f ON f.unit_id=k.unit_id AND f.key=k.fn WHERE u.path=?1 AND k.key=?2 AND k.fn=?3 AND u.outcome='accepted' AND f.rejected IS NULL)",
+            params![unit,key,owner], |r| r.get(0)).map_err(err)?;
+        Ok(found)
+    }))
+}
+
 fn load(db:&Connection)->Result<Option<Snapshot>>{
-    let meta:Option<(i64,String)>=db.query_row("SELECT fact_generation,config_sha256 FROM dep_snapshot_v1 WHERE singleton=1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
+    let meta:Option<(i64,String,String)>=db.query_row("SELECT fact_generation,config_sha256,facts_sha256 FROM dep_snapshot_v1 WHERE singleton=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(err)?;
     let mut manifest=Manifest::new();
     let mut st=db.prepare("SELECT id,interface_sha256,implementation_sha256,analysis_sha256 FROM dep_declaration_v1").map_err(err)?;
     let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,Fingerprints{interface:r.get(1)?,implementation:r.get(2)?,analysis:r.get(3)?}))).map_err(err)?;
@@ -31,7 +115,7 @@ fn load(db:&Connection)->Result<Option<Snapshot>>{
     }
     dependencies::validate(&manifest)?;
     match meta {
-        Some((generation,config_sha256))=>Ok(Some(Snapshot{generation,config_sha256,manifest})),
+        Some((generation,config_sha256,facts_sha256))=>Ok(Some(Snapshot{generation,config_sha256,facts_sha256,manifest})),
         None if manifest.is_empty()=>Ok(None),
         None=>Err("orphan dependency manifest".into())
     }
@@ -83,7 +167,7 @@ fn check_known_calls(db: &Connection, manifest: &Manifest) -> Result<()> {
 pub fn current(store:&Store)->Result<Option<Snapshot>>{
     store.read_snapshot(|s|{
         let Some(snap)=load(&s.conn)? else{return Ok(None)};
-        if snap.generation!=s.generation()? || snap.config_sha256!=config(&s.conn)?{
+        if snap.generation!=s.generation()? || snap.config_sha256!=config(&s.conn)? || snap.facts_sha256!=fact_digest(&s.conn)?{
             return Err("dependency manifest stale; republish after analysis".into());
         }
         check_inventory(&snap.manifest,&inventory(&s.conn)?)?;
@@ -95,11 +179,16 @@ pub fn current(store:&Store)->Result<Option<Snapshot>>{
 /// generation. The caller supplies exact configuration digest and asserted
 /// reanalysis receipts. A new/changed unit requires all its functions to
 /// have receipts even when their fingerprints did not change.
-pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,new:&Manifest,reanalyzed:&BTreeSet<String>)->Result<Publication>{
-    dependencies::validate(new)?;
+pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,facts_sha256:&str,new:&Manifest,reanalyzed:&BTreeSet<String>)->Result<Publication>{
     let tx=store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let result=publish_in_tx(&tx,expected,config_sha256,facts_sha256,new,reanalyzed)?;
+    tx.commit().map_err(err)?;
+    Ok(result)
+}
+fn publish_in_tx(tx:&rusqlite::Transaction<'_>,expected:i64,config_sha256:&str,facts_sha256:&str,new:&Manifest,reanalyzed:&BTreeSet<String>)->Result<Publication>{
+    dependencies::validate(new)?;
     let generation:String=tx.query_row("SELECT value FROM meta WHERE key='generation'",[],|r|r.get(0)).map_err(err)?;
-    if generation.parse::<i64>().map_err(err)?!=expected || config(&tx)?!=config_sha256{
+    if Store::parse_generation(&generation)?!=expected || config(&tx)?!=config_sha256 || fact_digest(&tx)?!=facts_sha256{
         return Err("facts/configuration changed; retry".into());
     }
     let inv=inventory(&tx)?;
@@ -108,6 +197,7 @@ pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,new:&Manifest,re
     if reanalyzed.iter().any(|k|!new.contains_key(k)){return Err("receipt names unknown function".into());}
     let old=load(&tx)?;
     if old.as_ref().is_some_and(|x|x.generation>expected){return Err("manifest generation ahead of facts".into());}
+    if old.as_ref().is_some_and(|s|s.generation==expected && s.facts_sha256!=facts_sha256){return Err("fact inventory changed without generation advance".into());}
     let empty=Manifest::new();
     let prior=old.as_ref().map(|s|&s.manifest).unwrap_or(&empty);
     let changed=dependencies::verify_dimension_transition(prior,new,reanalyzed)?;
@@ -148,8 +238,44 @@ pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,new:&Manifest,re
         }
     }
     if old.as_ref().is_none_or(|s|s.generation!=expected || s.config_sha256!=config_sha256){
-        tx.execute("INSERT INTO dep_snapshot_v1(singleton,fact_generation,config_sha256) VALUES(1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET fact_generation=excluded.fact_generation,config_sha256=excluded.config_sha256",params![expected,config_sha256]).map_err(err)?;
+        tx.execute("INSERT INTO dep_snapshot_v1(singleton,fact_generation,config_sha256,facts_sha256) VALUES(1,?1,?2,?3) ON CONFLICT(singleton) DO UPDATE SET fact_generation=excluded.fact_generation,config_sha256=excluded.config_sha256,facts_sha256=excluded.facts_sha256",params![expected,config_sha256,facts_sha256]).map_err(err)?;
     }
-    tx.commit().map_err(err)?;
     Ok(Publication{generation:expected,rewritten,removed})
+}
+
+/// A manifest prepared against exact before/after receipt inventories.
+/// Receipts are producer assertions, not authenticated analysis.
+pub struct CombinedRefresh<'a>{
+    pub base_generation:i64,
+    pub base_facts_sha256:&'a str,
+    /// None only for a store without a published refresh identity.
+    pub base_config_sha256:Option<&'a str>,
+    pub units:&'a [crate::ingest::PreparedUnit],
+    pub removed:&'a [String],
+    pub identity:&'a str,
+    pub final_facts_sha256:&'a str,
+    pub manifest:&'a Manifest,
+    pub reanalyzed:&'a BTreeSet<String>,
+}
+#[derive(Debug,Clone,Eq,PartialEq)]
+pub struct CombinedPublication{
+    pub fact_rows:usize,
+    pub removed_units:usize,
+    pub manifest:Publication,
+}
+/// The caller supplies an independently prepared final inventory digest.
+/// Any validation or commit failure rolls back both layers.
+pub fn apply_combined(store:&mut Store,change:&CombinedRefresh<'_>)->Result<CombinedPublication>{
+    if change.identity.is_empty(){return Err("empty refresh identity".into());}
+    let tx=store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let prior:Option<String>=tx.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
+    let prior=prior.map(|v|crate::update::hex_sha256(v.as_bytes()));
+    if prior.as_deref()!=change.base_config_sha256{return Err("base compiler configuration changed; retry".into());}
+    if fact_digest(&tx)?!=change.base_facts_sha256{return Err("base fact inventory changed; retry".into());}
+    let (fact_rows,removed_units,generation)=crate::ingest::apply_refresh_in_tx(
+        &tx,change.base_generation,change.units,change.removed,Some(change.identity))?;
+    let cfg=crate::update::hex_sha256(change.identity.as_bytes());
+    let manifest=publish_in_tx(&tx,generation,&cfg,change.final_facts_sha256,change.manifest,change.reanalyzed)?;
+    tx.commit().map_err(err)?;
+    Ok(CombinedPublication{fact_rows,removed_units,manifest})
 }

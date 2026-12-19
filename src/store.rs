@@ -220,26 +220,57 @@ impl Store {
     }
 
     fn migrate(&self) -> Result<()> {
-        self.conn.execute_batch(DDL).map_err(err)?;
-        self.conn.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
-        self.conn.execute_batch(include_str!("../schema/error_inventory_v1.sql")).map_err(err)?;
-        let v: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT value FROM meta WHERE key='schema_version'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(err)?;
-        match v {
-            None => {
-                self.conn.execute("INSERT INTO meta(key,value) VALUES('schema_version',?1),('generation','0')",
-                    params![SCHEMA_VERSION.to_string()]).map_err(err)?;
+        // Admit the existing database before changing any schema. Keep legacy
+        // dependency invalidation and the complete migration in one transaction.
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn,
+            rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+        let has_meta: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta')",
+            [], |r| r.get(0)).map_err(err)?;
+        if has_meta {
+            let v: String = tx.query_row("SELECT value FROM meta WHERE key='schema_version'",
+                [], |r| r.get(0)).map_err(err)?;
+            if v != SCHEMA_VERSION.to_string() {
+                return Err(format!("unsupported index schema v{v}; rebuild index"));
             }
-            Some(v) if v == SCHEMA_VERSION.to_string() => {}
-            Some(v) => return Err(format!("index schema v{v} is not supported by this build (v{SCHEMA_VERSION}); delete the index and re-run update")),
+            let raw: String = tx.query_row("SELECT value FROM meta WHERE key='generation'",
+                [], |r| r.get(0)).map_err(err)?;
+            Self::parse_generation(&raw)?;
+        } else {
+            let nonempty: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*')",
+                [], |r| r.get(0)).map_err(err)?;
+            if nonempty {
+                return Err("unversioned nonempty database; rebuild index".into());
+            }
         }
+        tx.execute_batch(DDL).map_err(err)?;
+        Self::migrate_dependency_schema_in_tx(&tx)?;
+        tx.execute_batch(include_str!("../schema/error_inventory_v1.sql")).map_err(err)?;
+        if !has_meta {
+            tx.execute("INSERT INTO meta(key,value) VALUES('schema_version',?1),('generation','0')",
+                params![SCHEMA_VERSION.to_string()]).map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok(())
+    }
+
+    // Legacy dependency manifests do not bind exact facts. Discard only that
+    // derived layer, not indexed facts or their generation, atomically.
+    fn migrate_dependency_schema_in_tx(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+        let columns = {
+            let mut stmt = tx.prepare("PRAGMA table_info(dep_snapshot_v1)").map_err(err)?;
+            let rows = stmt.query_map([], |r| r.get::<_,String>(1)).map_err(err)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?
+        };
+        let names: Vec<_> = columns.iter().map(String::as_str).collect();
+        match names.as_slice() {
+            ["singleton","fact_generation","config_sha256"] =>
+                tx.execute_batch(include_str!("../schema/dependency_manifest_rebind_v1.sql")).map_err(err)?,
+            [] | ["singleton","fact_generation","config_sha256","facts_sha256"] => {},
+            _ => return Err("unsupported dependency snapshot layout; rebuild index".into()),
+        }
+        tx.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
         Ok(())
     }
 
@@ -253,7 +284,7 @@ impl Store {
         Self::parse_generation(&g)
     }
 
-    fn parse_generation(raw: &str) -> Result<i64> {
+    pub(crate) fn parse_generation(raw: &str) -> Result<i64> {
         let value: i64 = raw.parse().map_err(err)?;
         if value < 0 || value.to_string() != raw {
             return Err("invalid canonical index generation".into());
@@ -377,5 +408,56 @@ mod canonical_generation_regressions {
         assert!(Store::bump_generation(&tx).is_err());
         tx.commit().unwrap();
         assert!(store.generation().is_err());
+    }
+}
+
+#[cfg(test)]
+mod dependency_migration_tests {
+    use super::*;
+    #[test]
+    fn legacy_manifest_is_invalidated_without_rewriting_facts() {
+        let s = Store::open_memory().unwrap();
+        s.conn.execute_batch("DROP TABLE dep_snapshot_v1;
+            CREATE TABLE dep_snapshot_v1(singleton INTEGER PRIMARY KEY, fact_generation INTEGER NOT NULL, config_sha256 TEXT NOT NULL);
+            INSERT INTO dep_snapshot_v1 VALUES(1,7,'legacy');
+            INSERT INTO dep_declaration_v1 VALUES('a','i','b','a'),('b','i','b','a');
+            INSERT INTO dep_consumed_v1 VALUES('a','b','interface','i'),('b','a','interface','i');
+            UPDATE meta SET value='7' WHERE key='generation';
+            INSERT INTO units(id,path,sha256,compiler,compiler_version,schema,outcome,lines,generation)
+                VALUES(42,'src/a.atto','source','compiler','1','v1','accepted',1,7);").unwrap();
+        s.migrate().unwrap();
+        assert_eq!(s.generation().unwrap(),7);
+        assert_eq!(s.conn.query_row("SELECT id FROM units WHERE path='src/a.atto'",[],|r|r.get::<_,i64>(0)).unwrap(),42);
+        for table in ["dep_snapshot_v1","dep_declaration_v1","dep_consumed_v1"] {
+            assert_eq!(s.conn.query_row(&format!("SELECT COUNT(*) FROM {table}"),[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        }
+        s.conn.execute("INSERT INTO dep_snapshot_v1 VALUES(1,7,'new','facts')",[]).unwrap();
+        s.migrate().unwrap();
+        assert_eq!(s.conn.query_row("SELECT facts_sha256 FROM dep_snapshot_v1",[],|r|r.get::<_,String>(0)).unwrap(),"facts");
+    }
+
+    #[test]
+    fn foreign_sqlite_prefix_table_is_not_an_empty_database() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE sqliteX_foreign(payload TEXT);
+            INSERT INTO sqliteX_foreign VALUES('preserve');").unwrap();
+        let s = Store { conn };
+        assert!(s.migrate().is_err());
+        assert_eq!(s.conn.query_row("SELECT payload FROM sqliteX_foreign", [],
+            |r| r.get::<_, String>(0)).unwrap(), "preserve");
+        assert_eq!(s.conn.query_row("SELECT count(*) FROM sqlite_master WHERE name='meta'",
+            [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn unsupported_version_never_invalidates_legacy_manifest() {
+        let s = Store::open_memory().unwrap();
+        s.conn.execute_batch("DROP TABLE dep_snapshot_v1;
+            CREATE TABLE dep_snapshot_v1(singleton INTEGER PRIMARY KEY, fact_generation INTEGER NOT NULL, config_sha256 TEXT NOT NULL);
+            INSERT INTO dep_snapshot_v1 VALUES(1,7,'legacy');
+            UPDATE meta SET value='unsupported' WHERE key='schema_version';").unwrap();
+        assert!(s.migrate().is_err());
+        assert_eq!(s.conn.query_row("SELECT config_sha256 FROM dep_snapshot_v1",[],|r|r.get::<_,String>(0)).unwrap(),"legacy");
+        assert_eq!(s.conn.query_row("SELECT count(*) FROM pragma_table_info('dep_snapshot_v1')",[],|r|r.get::<_,i64>(0)).unwrap(),3);
     }
 }
