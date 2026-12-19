@@ -1,0 +1,312 @@
+# Change history, diff boundaries and conflict resolutions (RFC)
+
+**Status: proposal. Nothing in this document is implemented.** [ACCEPTANCE.md](ACCEPTANCE.md) places "semantic history" and "embeddings" beyond 1.0; this RFC describes what they would be, so that 1.0 work does not close doors on them. All tooling proposed here is Rust, under the organization's Rust-first rule.
+
+**Relationship to other work.** This RFC extends [SEMANTIC_HISTORY_V1.md](SEMANTIC_HISTORY_V1.md) (merged in #194), which proposes `atto index hist <path-or-qname>`: walk first-parent history and report the revisions where a function's behavioural fingerprint changed, with a delta class. That note's `hist` is the function-level query here (`hist fn`); this RFC adds line seams, a persistent store, conflict-resolution records and a statistical layer around it, and uses its command name and delta classes. The embedding parts reuse the vector store proposed in draft #54 ([VECTOR_SEARCH.md](https://github.com/atto-lang/atto-index.rs/pull/54) on that branch) and the rank fusion in draft #197 rather than defining a second vector store.
+
+## Problem
+
+When a defect shows up at `pay.atto:142`, the useful question is "which changes could have introduced this?" Today that means `git blame`, `git log -L` and `git bisect`. These have three gaps:
+
+1. **Blame only sees surviving lines.** A deletion leaves nothing to blame, yet a removed guard or a truncated edit is a common cause of regressions. The edges of an edit (the seams between changed and unchanged code) are where splice mistakes live, and git does not keep them as queryable objects.
+2. **Blame is textual.** A regression at line 142 is often introduced upstream: a changed callee, a changed guard, a value that now flows in differently. Blame cannot follow data or control dependence; AttoIndex can (`slice`, `origin`, `callers`).
+3. **Conflict resolutions are not recorded.** A merge commit stores the result, not the conflict or the decision taken. After a rebase even the result's relationship to a conflict is gone. Resolutions, and "evil merges" that change code neither parent had, are disproportionately risky and currently invisible.
+
+## What already exists
+
+- `atto-index pr` ([PR.md](PR.md), `src/pr.rs`) produces facts for the merge base, base and head straight from git objects, caches them by (blob, unit path, compiler identity, executable digest), fingerprints each function position-free (signature, return type, calls, guards, lineage), runs `git merge-tree --write-tree`, and reports semantic conflicts git cannot see (`both_sides_changed`, `call_to_removed_or_resignatured`, `new_caller_of_changed_behavior`). Its output is per run and not persisted.
+- [SEMANTIC_HISTORY_V1.md](SEMANTIC_HISTORY_V1.md) proposes `hist` over first-parent history with delta classes (signature change, call-edge change, guard change, literal-only) and "divergence history" for merges. Not implemented.
+- Draft #54 proposes a dedicated `vector.sqlite` with pinned model profiles, an `EmbeddingProvider` abstraction (local by default), exact cosine search, entity kinds that already include commits and PRs, and similarity edges that stay `SUGGESTED`. Draft #197 stacks typed rank fusion on it. Neither is merged.
+- [PR_SNAPSHOT_V1.md](PR_SNAPSHOT_V1.md) already handles merge-tree conflict stages (1 ancestor, 2 base, 3 head) and the identity rules for refusing to guess.
+- Separate SQLite stores are ATTACHed read-only for cross-store queries (`runtime.sqlite` today).
+- Function keys `unit::qname/arity`, site keys, and the certainty vocabulary `EXACT` / `MAY` / `UNKNOWN` ([QUERIES.md](QUERIES.md)).
+
+This RFC persists what `pr` computes, for every commit, and adds the pieces `pr` does not have: line seams, anchors that survive later edits, and resolution records.
+
+## Goals and non-goals
+
+Goals:
+
+- Given a location or a function, return a ranked, explained list of commits and merge resolutions that could plausibly have introduced a defect there.
+- Record what happened in each merge conflict: which side was kept, what was rewritten, and what changed outside conflict regions.
+- Keep every result labelled by the kind of evidence behind it (see [Evidence classes](#evidence-classes)).
+
+Non-goals:
+
+- Proving which commit caused a defect. The output is a candidate list that narrows or orders a bisect, never a verdict.
+- Scoring people. Nothing here aggregates by author; associations are between code entities.
+- Replacing git. Git remains the source of truth; the history store is a derived, rebuildable cache.
+
+## Store layout
+
+A new append-only database, `.atto/index/history.sqlite`, separate from `static.sqlite`:
+
+- `static.sqlite` describes one snapshot and replaces a unit when it changes. History grows monotonically and is keyed by commit. Different lifecycles belong in different files, as with `runtime.sqlite`.
+- Queries that need both ATTACH `history.sqlite` read-only (`--attach history=...`), so `suspects` can join history rows to the current `slice` / `callers` results.
+- Deleting `history.sqlite` loses nothing that cannot be rebuilt from git, except resolution records captured at resolution time (see [Rebases](#rebases-squashes-and-rewritten-history)). Those are exported to a portable JSONL so they can be kept or shared.
+
+Schema sketch (names provisional):
+
+```sql
+CREATE TABLE commits (
+  sha            TEXT PRIMARY KEY,
+  patch_id       TEXT,            -- git patch-id --stable; survives rebase
+  parents        TEXT NOT NULL,   -- space-separated
+  committed_at   INTEGER NOT NULL,
+  is_merge       INTEGER NOT NULL,
+  pr_number      INTEGER,         -- from squash/merge metadata when known
+  facts_state    TEXT NOT NULL    -- 'none' | 'partial' | 'complete'
+);
+
+CREATE TABLE hunks (
+  id             INTEGER PRIMARY KEY,
+  sha            TEXT NOT NULL REFERENCES commits(sha),
+  parent_sha     TEXT NOT NULL,   -- which parent this diff is against
+  old_path       TEXT, new_path TEXT,
+  old_start INTEGER, old_len INTEGER,
+  new_start INTEGER, new_len INTEGER,
+  kind           TEXT NOT NULL,   -- 'add' | 'delete' | 'modify'
+  whitespace_only INTEGER NOT NULL,
+  generated      INTEGER NOT NULL
+);
+
+-- The edges of each hunk, in the coordinates of the commit that made them.
+CREATE TABLE seams (
+  id             INTEGER PRIMARY KEY,
+  hunk_id        INTEGER NOT NULL REFERENCES hunks(id),
+  edge           TEXT NOT NULL,   -- 'above' | 'below' | 'deletion_point'
+  line           INTEGER NOT NULL -- last unchanged line above, first below,
+                                  -- or the line a deletion collapsed onto
+);
+
+-- Seams carried forward to the indexed HEAD.
+CREATE TABLE anchors (
+  seam_id        INTEGER PRIMARY KEY REFERENCES seams(id),
+  head_sha       TEXT NOT NULL,
+  path           TEXT,
+  line           INTEGER,         -- NULL when lost
+  state          TEXT NOT NULL,   -- 'tracked' | 'shifted_by_rename' | 'lost'
+  lost_at_sha    TEXT
+);
+
+-- Which semantic entities a hunk touched, from facts at that commit.
+CREATE TABLE hunk_entities (
+  hunk_id        INTEGER NOT NULL REFERENCES hunks(id),
+  fn_key         TEXT NOT NULL,   -- unit::qname/arity
+  site_key       TEXT,            -- call site / guard / binding when known
+  aspect         TEXT NOT NULL,   -- delta classes from SEMANTIC_HISTORY_V1: 'signature'
+                                  -- | 'call_edge' | 'guard' | 'literal_only', plus 'flow' | 'effect' | 'body'
+  certainty      TEXT NOT NULL    -- EXACT | MAY | UNKNOWN
+);
+
+CREATE TABLE merges (
+  sha            TEXT PRIMARY KEY REFERENCES commits(sha),
+  base_sha       TEXT,            -- merge base used for reconstruction
+  reconstructed_tree TEXT,        -- merge-tree output tree id
+  git_version    TEXT NOT NULL,
+  options        TEXT NOT NULL,   -- strategy, rename detection, conflict style
+  fidelity       TEXT NOT NULL    -- 'reconstructed' | 'captured' | 'unknown'
+);
+
+CREATE TABLE resolution_regions (
+  id             INTEGER PRIMARY KEY,
+  merge_sha      TEXT NOT NULL REFERENCES merges(sha),
+  path           TEXT NOT NULL,
+  result_start INTEGER, result_len INTEGER,
+  outcome        TEXT NOT NULL,   -- 'ours' | 'theirs' | 'both' | 'base'
+                                  -- | 'rewritten' | 'dropped' | 'unknown'
+  outside_conflict INTEGER NOT NULL  -- 1 = evil-merge edit
+);
+
+-- Semantic conflicts reported by `pr` and whether the merge addressed them.
+CREATE TABLE semantic_conflicts (
+  merge_sha      TEXT NOT NULL REFERENCES merges(sha),
+  kind           TEXT NOT NULL,   -- as reported by pr.rs
+  fn_key         TEXT NOT NULL,
+  touched_by_resolution INTEGER NOT NULL
+);
+```
+
+## Recording diff boundaries
+
+For each commit, against each parent (first parent for ordinary commits; every parent for merges):
+
+1. **Hunks.** `git diff --no-ext-diff --no-textconv -U0 -M -C PARENT SHA`, parsed into `hunks`. Mark hunks whose change disappears under `-w` as `whitespace_only`, and paths matched by `.gitattributes linguist-generated` or a configured list as `generated`. Both are kept but ranked down.
+2. **Seams.** For a hunk covering new lines `s .. s+n-1`, the seams are line `s-1` (above) and line `s+n` (below). For a pure deletion (`n = 0`) there is one `deletion_point` between the two surviving neighbours. This is the information blame cannot give.
+3. **Entities.** When facts exist for both sides of the diff (from the `pr` blob cache), map each hunk onto the functions whose spans overlap it, and use the fingerprint difference to say which aspect changed: a guard, a call added or removed, the signature, a value flow, an effect. Without facts the hunk stays text-only and `commits.facts_state` says so; a missing mapping is a gap, never "touched nothing".
+
+### Keeping anchors valid as code moves
+
+A seam is recorded in the coordinates of the commit that made it. Line 142 at HEAD was some other line then. Two mechanisms keep it findable:
+
+- **Line anchors carried forward.** Each `update` that advances the indexed HEAD from `H0` to `H1` applies one diff, `git diff -M H0 H1`, to every tracked anchor: a line above a hunk stays put, a line below shifts by the hunk's length difference, a line inside a rewritten region becomes `lost` with `lost_at_sha`. One diff per HEAD advance, not one per historical commit. When a full rebuild is needed, an anchor can be mapped directly with `git diff -M C HEAD -- path`; that answer is labelled `MAY` because git's diff heuristics can align lines differently from the commit-by-commit chain.
+- **Entity anchors.** `hunk_entities` refers to `fn_key` and site keys, not lines, so it survives reformatting and moves within a file. Renames across files are followed with git's `-M` / `-C` and confirmed by a matching fingerprint; a rename git detects but the fingerprint contradicts is `MAY`.
+
+A lost line anchor whose entity anchor is still valid is still a candidate, ranked by entity relation rather than line distance.
+
+## Recording conflict resolutions
+
+### Reconstructing past merges
+
+For a merge commit `M` with parents `P1`, `P2`:
+
+1. Run `git merge-tree --write-tree --no-messages -z P1 P2` (Git >= 2.38, as in PR_SNAPSHOT_V1). Conflicted files in the output tree contain conflict markers; the NUL-delimited stage records give the ancestor, ours and theirs blobs.
+2. Diff the reconstructed tree against `M^{tree}`. Inside conflict regions the difference is the resolution. Outside them, any difference is an edit neither parent made (an "evil merge"), recorded with `outside_conflict = 1`.
+3. Classify each conflict region by comparing its resolved text with the three stages: equal to ours, equal to theirs, ours and theirs concatenated (either order) → `both`, equal to the ancestor → `base`, empty → `dropped`, anything else → `rewritten`.
+4. Join with `pr`-style semantic conflicts for the same pair. A semantic conflict whose function the resolution never touched is stored with `touched_by_resolution = 0`: "merged with an open semantic conflict" is one of the strongest signals the history store can give.
+5. Store the "divergence history" SEMANTIC_HISTORY_V1 describes (how long each side had been changing the same function before the merge base) alongside the merge record, as advisory context rather than a conflict class.
+
+Reconstruction is approximate. The original merge may have used a different Git version, strategy, `-X` options, rename limits or merge drivers. The store records what it used (`git_version`, `options`); when the reconstructed tree's conflict-free files do not agree with `M` in ways a resolution cannot explain, `fidelity` is `unknown` and the outcomes are `unknown`, never guessed. Octopus merges are recorded as `unknown`.
+
+### Rebases, squashes and rewritten history
+
+After a rebase the conflict is gone from history, so it has to be captured when it happens:
+
+- **At resolution time.** An explicit `atto-index hist record-resolution` reads the unmerged index stages (1/2/3) and the worktree result just before `git add` / `git rebase --continue`, and writes a `captured` merge record. The org's merge tooling (merge train, merge gate) can call it whenever it resolves a conflict; a resolution an agent made is then as queryable as one a person made.
+- **From rerere.** With `rerere.enabled`, Git stores each conflict's preimage and postimage under `.git/rr-cache`. An opt-in importer can turn those into `captured` records. They lack the commit they ended up in, so they are linked by matching the postimage text against later commits and labelled `MAY`.
+- **Identity across rewrites.** `git patch-id --stable` links a rebased commit to its pre-rebase twin, so its hunks and entity mappings are reused rather than lost. A `post-rewrite` hook can record old → new shas exactly.
+- **Squash merges.** When the PR number is known (commit message trailer or `gh`, as `pr --pr` already does), `refs/pull/N/head` may still hold the original commits; their hunks are attached to the squash commit as `MAY` finer-grained candidates.
+
+## Queries
+
+All are typed CLI commands and MCP tools; none expose SQL. Git-reading commands sit behind the same trust opt-in as `--allow-pr`.
+
+| Command | Answers |
+| --- | --- |
+| `hist suspects LOC [--radius N] [--since REF] [--limit K]` | Ranked commits and resolutions that could have introduced a defect at `LOC` |
+| `hist fn FN_KEY` | Every commit that changed a function and its delta class; this is the `hist` of SEMANTIC_HISTORY_V1, answered from the store |
+| `hist resolutions [--merge SHA] [--path P] [--outcome rewritten]` | Recorded resolutions, evil-merge edits and open semantic conflicts |
+| `hist seams PATH[:A-B]` | Seams currently anchored in a range, with their commits |
+| `hist cochange FN_KEY` | Entities that usually change with this one (statistical; see below) |
+| `hist similar (SHA \| TEXT)` | Past changes similar to a change or a description (embeddings; see below) |
+
+`suspects` resolves `LOC` to its function and site, then gathers candidates through three channels:
+
+- **Proximity:** a seam anchored within `N` lines of `LOC`.
+- **Same entity:** a hunk that touched the function or site at `LOC`, with the aspect.
+- **Upstream:** a hunk that touched anything in the backward `slice` of `LOC`, or a callee on a path to it. This is the channel blame cannot provide.
+
+Each result explains itself:
+
+```json
+{
+  "sha": "<commit>",
+  "rank": 2,
+  "reasons": [
+    {"channel": "upstream", "via": "slice", "fn_key": "pay::settle/2",
+     "aspect": "guard", "basis": "structural", "certainty": "EXACT"},
+    {"channel": "proximity", "distance": 3, "edge": "deletion_point",
+     "basis": "derived", "certainty": "MAY"}
+  ],
+  "merge_resolution": null,
+  "gaps": ["no facts for parent <commit> (compiler rejected src/pay.atto)"]
+}
+```
+
+### Ranking
+
+The default ranker is a transparent weighted sum, so every rank can be explained term by term:
+
+- channel: same entity > upstream (by slice depth) > proximity;
+- seam distance (closer is higher; `deletion_point` and `below` edges slightly above `above`);
+- aspect: guard and signature changes above body-only changes;
+- resolution: `rewritten`, `outside_conflict` and unaddressed semantic conflicts boost; `ours` / `theirs` do not;
+- recency, as a tiebreaker only;
+- `whitespace_only` and `generated` hunks sink.
+
+Initial weights are placeholders until the evaluation set below exists. A learned ranker may replace them only if it beats the hand-weighted one on that set, and its output must still list the reasons it was given.
+
+## Statistical relations and embeddings
+
+The layers above are structural: they say what a commit did. A second layer can say what tends to go with what. It is useful for ranking and discovery, and it is evidence of a different kind, so it is kept separate.
+
+### Evidence classes
+
+Every row a history query returns carries a `basis`:
+
+- `structural`: read directly from git objects or compiler facts (this commit changed this range; this hunk changed this guard).
+- `derived`: computed from structural evidence by a stated rule (an anchor carried through diffs; a reconstructed resolution).
+- `statistical`: an association learned from history or a model (co-change, fix-inducing likelihood, embedding similarity).
+
+`certainty` keeps its existing meaning. A `statistical` result is never `EXACT`, and statistical scores are reported in their own field, never folded into the certainty of a structural fact. A query asked for structural evidence only (`--basis structural`) must give the same answer whether or not the statistical layer exists.
+
+### Associations that need no embeddings
+
+These are cheap, explainable and should come first:
+
+- **Co-change coupling.** For each pair of functions, support and confidence of "changed in the same commit", ignoring commits over a size cap (mass renames and formatting runs). It answers "when X changes, Y usually changes too", and the reverse is a review hint: a commit that changes X but not Y is worth a look.
+- **Fix-inducing labels (SZZ).** For each commit identified as a fix, take the lines it modified or deleted and trace them back to the commits that last introduced them; those are labelled likely fix-inducing. Plain SZZ is noisy around refactorings and moves; position-free fingerprints and entity anchors make a refactoring-aware variant possible, which is a concrete place AttoIndex can do better than text-only tools.
+- **Fix identification.** In order of reliability: reverts (the revert names the bad commit), recorded `git bisect` results, commits with `Fixes #N` linked to a bug-labelled issue, then message heuristics. Each label records where it came from.
+- **Seam and resolution fragility.** How often lines near earlier seams, or inside `rewritten` resolution regions, are later touched by fixes. Aggregated per entity and per resolution outcome, never per author.
+
+### Embeddings
+
+Embeddings add fuzzy similarity where exact keys fail:
+
+- **Similar past changes.** Embed each commit's hunks together with their structural summary (functions, aspects, fingerprint deltas). Given a new bug's description, a stack trace or a failing test name, `hist similar` returns past fixes and the commits they fixed. This is information-retrieval bug localization, seeded with structure as well as text.
+- **Similar conflicts.** Embed each recorded conflict (stages plus outcome). When a new conflict appears, show how similar ones were resolved: a fuzzy, cross-file version of `rerere`. Suggestions only; a resolution is never applied from a match.
+- **Functions like this one.** Embeddings built from facts (call neighbourhood, effects, guard shapes) rather than raw text can find functions that changed for similar reasons, even under different names.
+
+This layer does not define its own vector store. It contributes inputs to the one proposed in draft #54:
+
+- **New entity kinds:** `hunk` and `resolution_region`, keyed by the `history.sqlite` row identity plus commit, so a vector always resolves back to a structural row. Their canonical input template (hunk text, function keys, delta classes, seam kinds; or conflict stages plus outcome) is versioned like #54's declaration template.
+- **New graph edges:** the `changes` edges #54 lists (commit → function) come from `hunk_entities`, with their certainty; `resolves` edges link a merge to its regions. Similarity edges stay `SUGGESTED`, as #54 requires.
+- **Ranking:** `suspects` contributes its structural channels to the rank fusion of #197 as typed, explained channels; it does not hand its ranking to a fused score.
+
+Constraints, all of which #54 already states and this RFC relies on:
+
+- **Model identity is bound like compiler identity.** Model, revision, template and dimensions are part of every vector's identity. A model change re-embeds; vectors from different models are never compared.
+- **Local by default.** Embedding source through a hosted API sends code off the machine, and the organization does not expose private source. Remote providers are an explicit per-workspace opt-in.
+- **Exact search first.** Exact cosine is the reference; an approximate index is added only when measured scale needs it. A repository's history (tens to hundreds of thousands of hunks) is within exact search's range.
+- **Embeddings rank; they do not decide.** In `suspects`, similarity can reorder candidates that a structural channel already found, or be listed separately as "also similar". It never introduces a candidate with no structural link unless asked (`--include statistical`).
+
+### Evaluation before claims
+
+No ranking or statistical feature is described as effective until measured. The labelled set comes from history itself: reverts and their reverted commits, recorded bisect results, and issue-linked fixes. For each labelled defect, ask `suspects` at the fixed location as of the parent of the fix and record whether the known introducing commit appears in the top 1, 5 and 10. Report:
+
+- blame-only baseline (the last commit touching the line);
+- structural channels only;
+- structural plus co-change and SZZ;
+- structural plus embeddings.
+
+The statistical layer earns a default-on place only by beating the structural ranker on this measure, and results are published with the executed commands and corpus, not as projections.
+
+## Cost and backfill
+
+- Hunks, seams and anchors need only git and are cheap; a full history backfill is one pass of `git log -p`-equivalent work.
+- Entity mapping needs compiler facts for each commit's changed blobs. Reusing the `pr` blob cache means each distinct blob compiles once. For a long history, backfill facts at merge commits and tags first and fill ordinary commits on demand when a query reaches them; until then they are `facts_state = 'none'` and reported as gaps.
+- Merge reconstruction runs one `merge-tree` per merge commit.
+- Embeddings are computed incrementally per new commit; a model change triggers a background re-embed.
+
+## Security and trust
+
+- Every git invocation follows `pr.rs`: validated refs, no shell, bounded time, hooks, external diff and textconv disabled, and only in trusted workspaces. The MCP surface stays typed, and the git-reading tools require an explicit opt-in, as `--allow-pr` does.
+- Resolution capture and rerere import read `.git` internals and are opt-in.
+- Exported resolution JSONL and vectors can contain source fragments and are treated like source for sharing purposes.
+
+## Limits
+
+- The output narrows where to look; it does not establish causation.
+- Line anchors through heavy rewrites are lost or `MAY`; entity anchors depend on facts being available for the commits involved.
+- Merge reconstruction can disagree with the original merge's configuration; those cases are `unknown`.
+- Rebase-time resolutions are only known if captured when they happened.
+- Statistical associations reflect the repository's past habits, including its mistakes.
+
+## Milestones
+
+| Milestone | Scope | Depends on |
+| --- | --- | --- |
+| H0 | `history.sqlite`, hunks, seams, carried anchors, `suspects` by proximity, `seams` | git only |
+| H1 | Entity mapping from the `pr` blob cache, `hist fn`, same-entity and upstream (`slice`) channels | compiler facts |
+| H2 | Merge reconstruction, resolution outcomes, evil-merge edits, semantic-conflict follow-up, `record-resolution`, patch-id identity | H0 |
+| H3 | Fix labels, SZZ, co-change, the evaluation harness and baseline numbers | H1 |
+| H4 | `hunk` and `resolution_region` entities in the #54 vector store; `hist similar`; measured against H3 | H3, #54 merged |
+
+Each milestone ships with tests on synthetic repositories built in the test (as `tests/git_artifact_policy.rs` does) covering renames, deletions, merges with each outcome, evil merges and rebased commits.
+
+## Open questions
+
+- Should anchors be carried along first-parent history only, or along every branch the index has seen?
+- Is `history.sqlite` per worktree or shared across worktrees of the same repository (keyed by object id, it could be shared)?
+- Which local embedding model, and does its licence allow redistribution with the tool or only download on first use?
+- Should captured resolutions be pushed as git notes (`refs/notes/atto-resolutions`) so they travel with the repository instead of living in one machine's store?
