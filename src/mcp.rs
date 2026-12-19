@@ -39,6 +39,17 @@ pub fn tools() -> Value {
     const T: &str = "Target: a function qname (`process`), `fn#binding` (`process#payable`), a binding name, `Owner.field`, a `file.atto:LINE` location, or a qualified key from an earlier answer.";
     json!([
         crate::error_query::tool(),
+        {"name":"atto_index_agent_scalar_call_footprint","description":"Correlate declared resolved scalar calls and recompute syntactic hazard closure; no proof or edit authority","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["source","expected","receipt"],"additionalProperties":false}},
+        {"name":"atto_index_agent_scalar_runtime","description":"Correlate declared scalar guest execution witnesses and separately pinned outcome expectations; no runtime execution or authority","inputSchema":{"type":"object","properties":{"comparison_request":{"type":"object"},"expected":{"type":"object"},"observation":{"type":"object"}},"required":["comparison_request","expected","observation"],"additionalProperties":false}},
+        {"name":"atto_index_agent_scalar_rewrite","description":"Correlate declared accepted scalar rewrite comparison with pinned source and receipt identities; no equivalence or apply authority","inputSchema":{"type":"object","properties":{"before_source":{"type":"string"},"after_source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["before_source","after_source","expected","receipt"],"additionalProperties":false}},
+        {"name":"atto_index_agent_edit_observation","description":"Correlate externally obtained execution observation and independently expected digests; never executes a compiler or authenticates a receipt","inputSchema":{"type":"object","properties":{"recheck_request":{"type":"object"},"expected":{"type":"object"},"observation":{"type":"object"}},"required":["recheck_request","expected","observation"],"additionalProperties":false}},
+        {"name":"atto_index_agent_edit_recheck","description":"Correlate a declared two-compile receipt against a recomputed byte-bound repair; not authenticated execution or apply authority","inputSchema":{"type":"object","properties":{"preview_request":{"type":"object"},"expected_plan_sha256":{"type":"string","minLength":64,"maxLength":64},"receipt":{"type":"object"}},"required":["preview_request","expected_plan_sha256","receipt"],"additionalProperties":false}},
+        {"name":"atto_index_agent_edit_preview","description":"Preview caller-proposed byte-bound repair in memory; never writes source or certifies semantics","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"object"},"edits":{"type":"array","minItems":1,"maxItems":64}},"required":["diagnostic","edits"],"additionalProperties":false}},
+        {"name":"atto_index_agent_return_clauses","description":"Inspect bounded source-bound declared return-clause facts; no compiler execution, authentication, coverage, or edit authority","inputSchema":{"type":"object","properties":{"expected":{"type":"object"},"source":{"type":"string","maxLength":65536},"report":{"type":"object"}},"required":["expected","source","report"],"additionalProperties":false}},
+        {"name":"atto_index_agent_diagnostics","description":"Check original source bytes and declared compiler diagnostics, including rejection; no rule attribution, fixes or compliance certification","inputSchema":{"type":"object","properties":{"expected":{"type":"object"},"source":{"type":"string"},"report":{"type":"object"}},"required":["expected","source","report"],"additionalProperties":false}},
+        {"name":"atto_index_agent_evidence","description":"Correlate pinned agent rule receipts and coverage assertions against an existing declared static snapshot; never certifies compliance","inputSchema":{"type":"object","properties":{"entries":{"type":"array"},"expected":{"type":"object"},"rule_receipts":{"type":"array"},"test_evidence":{"type":["object","null"]}},"required":["entries","expected","rule_receipts","test_evidence"],"additionalProperties":false}},
+        {"name":"atto_index_agent_profile","description":"Read-only strict Atto Agent Profile v1 catalog; no compliance or test claim","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+        {"name":"atto_index_agent_validate","description":"Validate extracted [agent] entries as a duplicate-preserving array of [key, boolean] pairs; no workspace qualification","inputSchema":{"type":"object","properties":{"entries":{"type":"array","minItems":10,"maxItems":10,"items":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[{"type":"string"},{"type":"boolean"}],"items":false}}},"required":["entries"],"additionalProperties":false}},
         {"name":"execute_aql","description":"Execute bounded typed AQL v0; no SQL","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":8192}},"required":["query"],"additionalProperties":false}},
         {"name":"atto_index_resolve","description":format!("Resolve a name or source location to indexed entities (functions, bindings, fields); for a location also returns the enclosing function, its branch conditions and bindings used on that line. {T}"),
          "inputSchema": s(&[("target","string","entity or location"),("limit","integer","max matches (default 20)")], &["target"])},
@@ -101,6 +112,12 @@ pub fn call_tool(
     // Error flow owns its read transaction and must not nest it.
     if name == crate::error_query::TOOL {
         return crate::error_query::query(store,a);
+    }
+    if let Some(result) = crate::agent_profile::discovery_tool(name, a) {
+        return result;
+    }
+    if name == "atto_index_agent_evidence" {
+        return crate::agent_evidence::assess(store, a);
     }
     if name == "execute_aql" {
         let q=crate::aql::parse(crate::aql::Service::Index,crate::aql::query_text(a)?)?;
@@ -283,7 +300,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let req: Value = match serde_json::from_str(line) {
+        let req: Value = match crate::strict_json::parse(line) {
             Ok(v) => v,
             Err(e) => {
                 reply(
@@ -330,10 +347,22 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     .cloned()
                     .unwrap_or(json!({}));
                 let r = (|| -> Result<Value> {
+                    if let Some(result) = crate::agent_profile::discovery_tool(&name, &args) {
+                        return result;
+                    }
                     if name == "atto_index_pr" {
                         return pr_call(&opts, &args);
                     }
-                    if opts.auto_refresh {
+                    if !tools().as_array().is_some_and(|list| {
+                        list.iter().any(|tool| tool["name"].as_str() == Some(name.as_str()))
+                    }) {
+                        return Err("unknown MCP tool".into());
+                    }
+                    if !args.is_object() {
+                        return Err("MCP arguments must be an object".into());
+                    }
+                    // Evidence is pinned to an existing snapshot; never refresh it implicitly.
+                    if opts.auto_refresh && name != "atto_index_agent_evidence" {
                         if let Some(root) = &opts.root {
                             let mut w = Store::open(&opts.db)?;
                             crate::update::update(

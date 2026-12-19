@@ -9,6 +9,12 @@
 //! See `docs/FACTS_V1.md` (wire format), `docs/STORE.md` (schema and
 //! incrementality) and `docs/QUERIES.md` (CLI / MCP tool surface).
 
+pub mod agent_profile;
+pub mod agent_diagnostics;
+pub mod agent_edit_plan;
+pub mod agent_scalar_rewrite;
+pub mod agent_evidence;
+mod strict_json;
 pub mod coverage;
 pub mod dependencies;
 pub mod dependency_store;

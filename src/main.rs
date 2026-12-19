@@ -11,6 +11,17 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
+  atto-index agent-profile       Print the strict v1 catalog (not compliance).
+  atto-index agent-validate ENTRIES_JSON   Validate extracted [agent] pairs.
+  atto-index agent-diagnostics REQUEST_JSON   Inspect declared compiler diagnostics.
+  atto-index agent-return-clauses REQUEST_JSON|-   Inspect declared return-clause facts (bounded stdin with -).
+  atto-index agent-edit-preview REQUEST_JSON   Preview a byte-bound repair.
+  atto-index agent-edit-recheck REQUEST_JSON   Correlate declared compiler recheck.
+  atto-index agent-edit-observation REQUEST_JSON   Correlate externally observed execution.
+  atto-index agent-scalar-rewrite REQUEST_JSON   Correlate declared accepted scalar rewrite comparison.
+  atto-index agent-scalar-runtime REQUEST_JSON   Correlate declared runtime witnesses.
+  atto-index agent-scalar-call-footprint REQUEST_JSON   Correlate resolved scalar call footprint.
+  atto-index agent-evidence STATIC_DB REQUEST_JSON [RUNTIME_DB]   Correlate declared evidence.
   atto-index error-flow query DB REQUEST.json\n  atto-index error-flow publish-path DB REQUEST.json PATH.tsv\n  atto-index error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv\n      Operator-local partial error inventory; no proof authority.\n  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
@@ -213,6 +224,76 @@ fn error_flow_local(raw:&[String])->Result<Value,String>{
 fn run() -> Result<Value, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.first().map(String::as_str)==Some("error-flow"){return error_flow_local(&raw);}
+    if raw.first().map(String::as_str) == Some("agent-profile") {
+        if raw.len() != 1 {
+            return Err("usage: atto-index agent-profile".into());
+        }
+        return atto_index::agent_profile::catalog();
+    }
+    if raw.first().map(String::as_str) == Some("agent-validate") {
+        if raw.len() != 2 {
+            return Err("usage: atto-index agent-validate ENTRIES_JSON".into());
+        }
+        return atto_index::agent_profile::validate_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-scalar-call-footprint") {
+        if raw.len()!=2{return Err("usage: atto-index agent-scalar-call-footprint REQUEST_JSON".into());}
+        return atto_index::agent_scalar_rewrite::correlate_footprint_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-scalar-runtime") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-scalar-runtime REQUEST_JSON".into()); }
+        return atto_index::agent_scalar_rewrite::correlate_runtime_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-scalar-rewrite") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-scalar-rewrite REQUEST_JSON".into()); }
+        return atto_index::agent_scalar_rewrite::correlate_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-edit-observation") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-edit-observation REQUEST_JSON".into()); }
+        return atto_index::agent_edit_plan::correlate_observation_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-edit-recheck") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-edit-recheck REQUEST_JSON".into()); }
+        return atto_index::agent_edit_plan::recheck_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-edit-preview") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-edit-preview REQUEST_JSON".into()); }
+        return atto_index::agent_edit_plan::preview_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-return-clauses") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-return-clauses REQUEST_JSON|-".into()); }
+        if raw[1] == "-" {
+            // Avoid OS argv length limits and exposing source in process arguments.
+            // Do not open a path or refresh the index. Bound bytes before UTF-8/JSON.
+            use std::io::Read as _;
+            const LIMIT: usize = 512 * 1024;
+            let mut bytes = Vec::new();
+            std::io::stdin().lock().take((LIMIT + 1) as u64)
+                .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            if bytes.len() > LIMIT {
+                return Err("return-clause request exceeds 512 KiB".into());
+            }
+            let request = String::from_utf8(bytes).map_err(|_| "invalid UTF-8 return-clause request")?;
+            return atto_index::agent_profile::inspect_return_clauses_json(&request);
+        }
+        return atto_index::agent_profile::inspect_return_clauses_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-diagnostics") {
+        if raw.len() != 2 {
+            return Err("usage: atto-index agent-diagnostics REQUEST_JSON".into());
+        }
+        return atto_index::agent_diagnostics::inspect_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-evidence") {
+        if !matches!(raw.len(), 3 | 4) || raw.iter().skip(1).any(|v| v.is_empty() || v.starts_with('-')) {
+            return Err("usage: atto-index agent-evidence STATIC_DB REQUEST_JSON [RUNTIME_DB]".into());
+        }
+        let store = Store::open_readonly(std::path::Path::new(&raw[1]))?;
+        if let Some(runtime) = raw.get(3) {
+            store.attach_readonly("runtime", std::path::Path::new(runtime))?;
+        }
+        return atto_index::agent_evidence::assess_json(&store, &raw[2]);
+    }
     // Strict local PR evidence commands: no arbitrary flags, Git fetch or execution.
     if local_pr_mode(&raw) {
         if raw.iter().skip(2).any(|v| v.is_empty() || v.starts_with('-')) {

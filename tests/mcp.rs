@@ -63,6 +63,25 @@ fn a5_mcp_stdio_roundtrip() {
         .collect();
     assert!(names.contains(&"atto_index_paths") && names.contains(&"atto_index_related"));
     assert!(names.contains(&"atto_query"));
+    assert!(names.contains(&"atto_index_agent_profile"));
+    let profile = c.rpc(json!({"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"atto_index_agent_profile","arguments":{}}}));
+    assert_eq!(profile["result"]["isError"], false);
+    let output = Command::new(env!("CARGO_BIN_EXE_atto-index"))
+        .arg("agent-profile")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let cli: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(profile["result"]["structuredContent"], cli);
+    assert_eq!(cli["compliance"], "NOT_VERIFIED");
+    let rejected = c.rpc(json!({"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"atto_index_agent_profile","arguments":{"path":"ignored"}}}));
+    assert_eq!(rejected["result"]["isError"], true);
+    assert!(!Command::new(env!("CARGO_BIN_EXE_atto-index"))
+        .args(["agent-profile", "unexpected"])
+        .output()
+        .unwrap()
+        .status
+        .success());
     let aql=c.rpc(json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"atto_query","arguments":{"query":"FROM index.manifest"}}}));
     assert_eq!(aql["result"]["isError"],false);
     let denied=c.rpc(json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"atto_query","arguments":{"query":"DROP TABLE units"}}}));
@@ -88,4 +107,140 @@ fn a5_mcp_stdio_roundtrip() {
     drop(c);
     child.wait().unwrap();
     let _ = std::fs::remove_file(&db);
+}
+
+
+#[test]
+fn agent_discovery_needs_no_database_even_with_refresh_enabled() {
+    let root = std::env::temp_dir().join(format!("atto-agent-profile-missing-{}", std::process::id()));
+    assert!(!root.exists(), "test root must not exist");
+    let db = root.join("missing.sqlite");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atto-index"))
+        .args(["serve", "--mcp", "--auto-refresh", "--root"])
+        .arg(&root)
+        .arg("--db")
+        .arg(&db)
+        .arg("--attoc")
+        .arg(root.join("missing-compiler"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut c = Client {
+        stdin: child.stdin.take().unwrap(),
+        out: BufReader::new(child.stdout.take().unwrap()),
+    };
+    let profile = c.rpc(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"atto_index_agent_profile","arguments":{}}}));
+    assert_eq!(profile["result"]["isError"], false);
+    let defaults = profile["result"]["structuredContent"]["contract"]["agent"].as_object().unwrap();
+    let entries: Vec<Value> = defaults.iter().map(|(k,v)| json!([k,v])).collect();
+    let request = |entries: &[Value]| json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"atto_index_agent_validate","arguments":{"entries":entries}}});
+    let report = c.rpc(request(&entries));
+    assert_eq!(report["result"]["isError"], false);
+    assert_eq!(report["result"]["structuredContent"]["configuration"], "STRICT");
+    assert_eq!(report["result"]["structuredContent"]["compliance"], "NOT_VERIFIED");
+    let cli = Command::new(env!("CARGO_BIN_EXE_atto-index"))
+        .arg("agent-validate")
+        .arg(serde_json::to_string(&entries).unwrap())
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(report["result"]["structuredContent"], cli);
+    let mut custom = entries.clone();
+    custom[0][1] = json!(false);
+    let report = c.rpc(request(&custom));
+    assert_eq!(report["result"]["structuredContent"]["configuration"], "CUSTOM");
+    assert_eq!(report["result"]["structuredContent"]["compliance"], "NOT_VERIFIED");
+    let mut duplicate = entries.clone();
+    duplicate[0] = entries[1].clone();
+    assert_eq!(c.rpc(request(&duplicate))["result"]["isError"], true);
+    assert_eq!(c.rpc(request(&entries[..9]))["result"]["isError"], true);
+    let bad = c.rpc(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"atto_index_agent_validate","arguments":{"entries":entries,"path":"ignored"}}}));
+    assert_eq!(bad["result"]["isError"], true);
+    // Raw wire messages are essential: constructing a Value collapses duplicate keys.
+    for raw in [
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"atto_index_agent_profile","name":"atto_index_status","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"atto_index_agent_validate","arguments":{"entries":[],"\u0065ntries":[]}}}"#,
+    ] {
+        writeln!(c.stdin, "{raw}").unwrap();
+        let mut line = String::new();
+        c.out.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["error"]["code"], -32700);
+        assert_eq!(reply["id"], Value::Null);
+    }
+    // Authored producer-shaped wire fixture; not a compiler execution receipt.
+    use sha2::{Digest, Sha256};
+    let source = "/* é */ pub fnc main() -> infer { return 42; }";
+    let identity = json!({
+        "unit":"main.atto","source_sha256":format!("{:x}",Sha256::digest(source.as_bytes())),
+        "compiler":"atto-rs","compiler_git_sha":"a".repeat(40),
+        "config_sha256":"b".repeat(64),"snapshot_sha256":"c".repeat(64)
+    });
+    let start = source.find("->").unwrap();
+    let end = source.find("infer").unwrap() + 5;
+    let request = json!({"expected":identity.clone(),"source":source,"report":{
+        "schema":"atto-return-clause-facts-pilot-v1","identity":identity,
+        "outcome":"accepted","facts":[{
+            "owner_id":"unit:6d61696e2e6174746f/fn/6d61696e","owner_kind":"callable",
+            "declared_type_id":null,"resolved_type_id":"type:int","spelling":"named-infer-arrow",
+            "clause_span":{"start":start,"end":end},
+            "body_span":{"start":source.find('{').unwrap(),"end":source.len()},
+            "return_destination":"CALLABLE_RETURN","carrier_type_id":null,
+            "effects":"UNKNOWN","ownership":"UNKNOWN"
+        }]
+    }});
+    let listed = c.rpc(json!({"jsonrpc":"2.0","id":40,"method":"tools/list"}));
+    let tool = listed["result"]["tools"].as_array().unwrap().iter()
+        .find(|t| t["name"] == "atto_index_agent_return_clauses").unwrap();
+    assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+    let call = |args: &Value| json!({"jsonrpc":"2.0","id":41,"method":"tools/call",
+        "params":{"name":"atto_index_agent_return_clauses","arguments":args}});
+    let result = c.rpc(call(&request));
+    assert_eq!(result["result"]["isError"], false);
+    let cli = Command::new(env!("CARGO_BIN_EXE_atto-index"))
+        .arg("agent-return-clauses").arg(request.to_string()).output().unwrap();
+    assert!(cli.status.success(), "{:?}", cli.stderr);
+    let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(result["result"]["structuredContent"], cli);
+    assert_eq!(cli["fact_count"], 1);
+    assert_eq!(cli["compliance"], "NOT_VERIFIED");
+    for key in ["producer_authenticated","can_apply_edits","can_skip_tests","merge_eligible"] {
+        assert_eq!(cli[key], false);
+    }
+    for (field, value) in [
+        ("owner_id", json!("unit:6f74686572/fn/6d61696e")),
+        ("resolved_type_id", Value::Null),
+        ("return_destination", json!("ARM_RESULT")),
+        ("ownership", json!("PASS")),
+    ] {
+        let mut bad = request.clone();
+        bad["report"]["facts"][0][field] = value;
+        assert_eq!(c.rpc(call(&bad))["result"]["isError"], true, "{field}");
+        assert!(!Command::new(env!("CARGO_BIN_EXE_atto-index"))
+            .arg("agent-return-clauses").arg(bad.to_string()).output().unwrap().status.success());
+    }
+    let mut stale = request.clone();
+    stale["source"] = json!("changed");
+    assert_eq!(c.rpc(call(&stale))["result"]["isError"], true);
+    let mut extra = request.clone();
+    extra["path"] = json!("not-authorized");
+    assert_eq!(c.rpc(call(&extra))["result"]["isError"], true);
+    let raw = r#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"atto_index_agent_return_clauses","arguments":{"source":"x","\u0073ource":"y"}}}"#;
+    writeln!(c.stdin, "{raw}").unwrap();
+    let mut line = String::new();
+    c.out.read_line(&mut line).unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["error"]["code"], -32700);
+    assert_eq!(c.rpc(call(&request))["result"]["isError"], false);
+    assert!(!Command::new(env!("CARGO_BIN_EXE_atto-index"))
+        .args(["agent-return-clauses", "{}", "extra"]).output().unwrap().status.success());
+    let unknown = c.rpc(json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"unknown","arguments":{}}}));
+    assert_eq!(unknown["result"]["isError"], true);
+    let ping = c.rpc(json!({"jsonrpc":"2.0","id":7,"method":"ping"}));
+    assert_eq!(ping["result"], json!({}));
+    drop(c);
+    assert!(child.wait().unwrap().success());
+    assert!(!root.exists(), "discovery must not open/create DB or refresh source");
 }
