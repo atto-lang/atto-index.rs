@@ -21,3 +21,11 @@ On rename, preserve ID links and revisit path references to both names. On symbo
 Apply current workspace and endpoint permissions before traversal, counts and snippet generation. Bind page cursors to generation, scope and query. Invalidate on policy change. Use a visited set and enforce node, depth and byte budgets.
 
 Compare sorted authorized edges from incremental updates with a clean rebuild after edit, rename, target deletion, duplicate delivery, cyclic links and interrupted publication. Assert that document changes alone leave compiler call counts and certainty unchanged.
+
+## Prevent slow readers from retaining unbounded storage
+
+[SQLite WAL checkpointing](https://www.sqlite.org/wal.html) can be limited by an old read transaction. End read transactions before waiting for an IDE or model client. Copy a bounded page into owned storage. Bind its continuation to a generation and return a restart outcome if no longer available.
+
+Set independent caps for SQLite connections, page caches, prepared statements, mapped files, temporary sort storage, WAL bytes and old generations. Reserve staging space before a rebuild. Track the oldest reader and checkpoint progress. At pressure, refuse new long reads, cancel overdue queries and run incremental checkpoint work between batches. If progress stops, pause writes before exhausting reserved disk headroom. Never delete a live WAL manually.
+
+Exercise a paused reader while updates repeat, then disconnect the reader. Require a bounded refusal before exhaustion, successful checkpoint after actual reader retirement and identical edges after reopening. Distinguish file capacity kept for reuse from live pages.
