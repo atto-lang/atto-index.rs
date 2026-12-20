@@ -8,6 +8,13 @@ Accelerate repeated semantic scans for IDE, MCP and agent workloads while retain
 ## Baseline and scope
 Read STORE.md, QUERIES.md and ACCEPTANCE.md before implementation. Existing units and fact tables (functions, bindings, refs, field_refs, calls, flows, guards, sites) remain authoritative. First benchmark existing SQL and covering indexes; optimize only measured bottlenecks. Pilot calls and refs, then flows, guards, sites and symbol attributes. Do not assume complete linked-package coverage. Runtime and proof attachments retain independent snapshots.
 
+## Dual physical representation: deliberately trade disk space for query speed
+This is a persistent hybrid row/column store, not a migration from rows to columns. When enabled, selected semantic facts MUST coexist in both representations inside the same SQLite database: the complete authoritative row-oriented records and a redundant, independently encoded column-oriented projection of those same facts. The columnar copy is a materialized secondary index, not a second source of truth. It must survive process restarts and be rebuildable from canonical rows.
+
+For example, a call fact remains in the calls table for indexed point lookups and transactional updates, while caller, callee, certainty and source-location columns are also stored in packed column chunks for batch scans. The planner chooses either representation per query, or combines them within one pinned snapshot with equivalent results. Never require users to choose one exclusive storage layout.
+
+Accept increased persistent disk usage, index build cost and write amplification in exchange for lower query latency and memory bandwidth on suitable workloads. Compression may reduce the additional footprint; no fixed duplication ratio or speedup is promised. Measure row-only versus dual-layout database size, WAL peak, compaction overhead, refresh latency and query latency, including covering-index baselines. Allow operators to enable or disable materialization per fact family and set storage budgets; disabling or evicting the derived copy must never remove canonical facts. Once enabled, stale or incomplete projections must fall back to SQL until rebuilt; they must never silently return partial answers.
+
 ## Physical design
 Derived immutable per-unit segments, subdivided into bounded batches (experiment with 4K–64K rows). Store each column as a separate SQLite BLOB row so projection need not fetch unrelated columns. Suggested logical tables (names provisional):
 - column_segments: segment_id, unit_id FK ON DELETE CASCADE, unit receipt, fact kind, ordinal, row_count, format_version, schema fingerprint.
