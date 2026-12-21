@@ -26,6 +26,10 @@ pub mod web_queries;
 pub mod query;
 pub mod store;
 pub mod update;
+pub mod process;
+pub mod jev;
+pub mod vector;
+pub mod columnar;
 
 pub type Result<T> = std::result::Result<T, String>;
 
