@@ -306,12 +306,20 @@ fn insert_unit(
                 "INSERT INTO site_keys(unit_id,key,fn,line,col,guard) VALUES(?1,?2,?3,?4,?5,?6)",
             )
             .map_err(err)?;
+        let mut function_embeddings: Vec<(String, String, String, String, i64)> = Vec::new();
         for v in &unit.records {
             let fnk = q_opt(u, v, "fn");
             let (line, col) = (int(v, "line"), int(v, "col"));
             let guard = q_opt(u, v, "guard");
             match st(v, "kind") {
                 "function" => {
+                    function_embeddings.push((
+                        qualify(u, st(v, "id")),
+                        st(v, "qname").to_string(),
+                        st(v, "owner").to_string(),
+                        st(v, "ret").to_string(),
+                        int(v, "arity"),
+                    ));
                     f_ins
                         .execute(params![
                             uid,
@@ -471,6 +479,12 @@ fn insert_unit(
             }
             rows += 1;
         }
+        // Derived similarity index, in the same transaction as the facts.
+        for (key, qname, owner, ret, arity) in &function_embeddings {
+            crate::vector::upsert_function_embedding(
+                tx, uid, key, qname, owner, ret, *arity, &unit.sha256, generation,
+            )?;
+        }
     }
     Ok(rows)
 }
@@ -483,7 +497,8 @@ pub fn ingest_file(
     size: i64,
     mtime_ns: i64,
 ) -> Result<IngestStats> {
-    let text = std::fs::read_to_string(facts).map_err(|e| format!("{}: {e}", facts.display()))?;
+    let text = crate::update::read_text_bounded(facts, crate::update::FACTS_LIMIT)
+        .map_err(|e| format!("{}: {e}", facts.display()))?;
     let unit = crate::facts::parse(&text)?;
     replace_unit(store, &unit, source, size, mtime_ns)
 }
