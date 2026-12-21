@@ -75,15 +75,18 @@ pub fn tools() -> Value {
         {"name":"atto_index_coverage_gaps","description":"Find unhit or unasserted critical sites for an exact map with matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
         {"name":"atto_index_coverage_links","description":"Inspect declared site identities, including covered sites, against an exact matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
         {"name":"atto_query","description":"Read-only AQL preview","inputSchema":s(&[("query","string","AQL query")],&["query"])},
+        {"name":"atto_index_similar","description":"Nearest indexed functions by deterministic hashed-embedding cosine similarity to a free-text query. A lexical similarity signal, not semantic proof.","inputSchema": s(&[("query","string","free-text query"),("limit","integer","default 10")], &["query"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
     ])
 }
 
+/// Bound numeric arguments before they reach graph traversals.
+const MAX_NUM: usize = 10_000;
 fn num(a: &Value, k: &str, d: usize) -> usize {
     a.get(k)
         .and_then(Value::as_u64)
-        .map(|n| n as usize)
+        .map(|n| usize::try_from(n).unwrap_or(MAX_NUM).min(MAX_NUM))
         .unwrap_or(d)
 }
 fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
@@ -203,6 +206,7 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
                 limit,
             )
         }
+        "atto_index_similar" => crate::vector::similar(&store.conn, text(a, "query")?, num(a, "limit", 10)),
         "atto_index_status" => {
             let mut v = ix.status()?;
             if let Some(r) = root {
@@ -335,13 +339,17 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     }
                     if opts.auto_refresh {
                         if let Some(root) = &opts.root {
+                            let jobs = std::thread::available_parallelism()
+                                .map(|n| n.get())
+                                .unwrap_or(4)
+                                .clamp(1, 8);
                             let mut w = Store::open(&opts.db)?;
                             crate::update::update(
                                 &mut w,
                                 &crate::update::UpdateOptions {
                                     root: root.clone(),
                                     attoc: opts.attoc.clone(),
-                                    jobs: 4,
+                                    jobs,
                                     force: false,
                                     compiler_git_sha: None,
                                 },
@@ -355,11 +363,13 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     call_tool(&store, opts.root.as_deref(), &name, &args)
                 })();
                 Ok(match r {
-                    Ok(v) if v.to_string().len() <= 262144 => {
-                        json!({"content":[{"type":"text","text": v.to_string()}], "structuredContent": v, "isError": false})
-                    }
-                    Ok(_) => {
-                        json!({"content":[{"type":"text","text":"response exceeds 256 KiB; reduce query budget"}],"isError":true})
+                    Ok(v) => {
+                        let text = v.to_string();
+                        if text.len() <= 262144 {
+                            json!({"content":[{"type":"text","text": text}], "structuredContent": v, "isError": false})
+                        } else {
+                            json!({"content":[{"type":"text","text":"response exceeds 256 KiB; reduce query budget"}],"isError":true})
+                        }
                     }
                     Err(e) => json!({"content":[{"type":"text","text": e}], "isError": true}),
                 })
@@ -395,6 +405,21 @@ fn pr_call(opts: &ServeOptions, a: &Value) -> Result<Value> {
             .iter()
             .find(|(n, _)| n == "runtime")
             .map(|(_, p)| p.clone()),
-        impact_depth: num(a, "depth", 3),
+        impact_depth: num(a, "depth", 3).min(64),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_arguments_are_clamped_and_typed() {
+        assert_eq!(num(&json!({}), "limit", 100), 100);
+        assert_eq!(num(&json!({"limit": 50}), "limit", 100), 50);
+        assert_eq!(num(&json!({"limit": u64::MAX}), "limit", 100), MAX_NUM);
+        assert_eq!(num(&json!({"limit": 1.5}), "limit", 100), 100);
+        assert_eq!(num(&json!({"limit": -1}), "limit", 100), 100);
+        assert_eq!(num(&json!({"limit": "50"}), "limit", 100), 100);
+    }
 }
