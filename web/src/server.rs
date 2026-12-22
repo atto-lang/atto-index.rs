@@ -6,8 +6,9 @@ use axum::{
     middleware::{self, Next}, response::{IntoResponse, Response},
     routing::{get, post}, Json, Router,
 };
+use maud::{html, Markup};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 
@@ -79,7 +80,71 @@ async fn guard(State(a): State<Arc<App>>, req: Request, next: Next) -> Response 
 fn asset(mime: &'static str, bytes: &'static str) -> Response {
     ([(header::CONTENT_TYPE,mime)],bytes).into_response()
 }
-async fn index() -> Response { asset("text/html; charset=utf-8",include_str!("../assets/index.html")) }
+/// Server-rendered workbench page (maud). Schema examples are rendered
+/// server-side from `App.schema`; the token/query forms still run client-side
+/// against the token-gated API, as before.
+fn render_index(schema: &Value) -> Markup {
+    let examples = schema.get("examples").and_then(Value::as_array).cloned().unwrap_or_default();
+    html! {
+        (maud::DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { "Atto query workbench" }
+                link rel="stylesheet" href="/style.css";
+                script src="/app.js" defer {}
+            }
+            body {
+                main {
+                    header {
+                        p class="eyebrow" { "LOCAL • READ ONLY" }
+                        h1 id="title" { "Atto query workbench" }
+                        p id="status" role="status" { "Enter your local session token to connect." }
+                    }
+                    section {
+                        form id="connect" {
+                            label for="token" { "Session token" }
+                            input id="token" type="password" autocomplete="off" required="required" {}
+                            button { "Connect" }
+                        }
+                    }
+                    section {
+                        h2 { "Atto Query Language" }
+                        @if !examples.is_empty() {
+                            h3 { "Examples (server-rendered)" }
+                            ul {
+                                @for ex in &examples {
+                                    li {
+                                        strong { (ex.get("label").and_then(Value::as_str).unwrap_or("")) }
+                                        pre { (ex.get("query").and_then(Value::as_str).unwrap_or("")) }
+                                    }
+                                }
+                            }
+                        }
+                        label for="examples" { "Examples" }
+                        select id="examples" disabled="disabled" { option { "Connect to load examples" } }
+                        form id="query" {
+                            label for="aql" { "Query" }
+                            textarea id="aql" rows="8" spellcheck="false" maxlength="8192" required="required" {}
+                            button id="run" disabled="disabled" { "Run query" }
+                        }
+                    }
+                    section {
+                        h2 { "Result" }
+                        p { "Evidence and provenance are returned as provided by the typed service. A result is not release qualification." }
+                        pre id="result" aria-live="polite" { "No query executed." }
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn index(State(a): State<Arc<App>>) -> Response {
+    let body: String = render_index(&a.schema).into_string();
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
+}
 async fn script() -> Response { asset("text/javascript; charset=utf-8",include_str!("../assets/app.js")) }
 async fn style() -> Response { asset("text/css; charset=utf-8",include_str!("../assets/style.css")) }
 async fn schema(State(a): State<Arc<App>>) -> Json<Value> { Json(a.schema.clone()) }
@@ -175,5 +240,19 @@ mod tests {
         let r=axum::http::Request::builder().uri("/api/v1/schema").header("host",a.host.as_str())
             .header("authorization",a.bearer.as_str()).header("authorization",a.bearer.as_str()).body(Body::empty()).unwrap();
         assert_eq!(authorize(&a,&r),Err(StatusCode::UNAUTHORIZED));
+    }
+    #[test]
+    fn ssr_index_renders_schema_examples_and_keeps_workbench_ids() {
+        let schema = json!({"service":"index","version":"aql-v0","examples":[
+            {"label":"Resolve main","query":"call atto_index_resolve\ntarget = \"main\""},
+            {"label":"<b>evil</b>","query":"call atto_index_callers\ntarget = \"X\""}]});
+        let s: String = render_index(&schema).into_string();
+        for id in ["id=\"token\"", "id=\"connect\"", "id=\"examples\"", "id=\"aql\"", "id=\"run\"", "id=\"result\""] {
+            assert!(s.contains(id), "{id} missing from SSR page");
+        }
+        assert!(s.contains("Resolve main"), "{s}");
+        assert!(s.contains("call atto_index_resolve"), "{s}");
+        assert!(!s.contains("<b>evil</b>"), "{s}");
+        assert!(s.contains("&lt;b&gt;evil&lt;/b&gt;"), "{s}");
     }
 }
