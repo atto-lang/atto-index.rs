@@ -26,7 +26,9 @@ pub const MAX_LIMIT: usize = 100;
 
 pub fn validate_dim(dim: usize) -> Result<()> {
     if !(MIN_DIM..=MAX_DIM).contains(&dim) {
-        return Err(format!("embedding dimension {dim} outside {MIN_DIM}..={MAX_DIM}"));
+        return Err(format!(
+            "embedding dimension {dim} outside {MIN_DIM}..={MAX_DIM}"
+        ));
     }
     Ok(())
 }
@@ -83,7 +85,11 @@ pub fn encode(embedding: &[f32]) -> Result<Vec<u8>> {
 pub fn decode(bytes: &[u8], dim: usize) -> Result<Vec<f32>> {
     validate_dim(dim)?;
     if bytes.len() != dim * 4 {
-        return Err(format!("embedding blob is {} bytes, expected {}", bytes.len(), dim * 4));
+        return Err(format!(
+            "embedding blob is {} bytes, expected {}",
+            bytes.len(),
+            dim * 4
+        ));
     }
     let mut out = Vec::with_capacity(dim);
     for chunk in bytes.chunks_exact(4) {
@@ -134,7 +140,10 @@ pub fn upsert_function_embedding(
     source_sha256: &str,
     generation: i64,
 ) -> Result<()> {
-    let embedding = embed_text(&function_signature_text(qname, owner, ret, arity), DEFAULT_DIM)?;
+    let embedding = embed_text(
+        &function_signature_text(qname, owner, ret, arity),
+        DEFAULT_DIM,
+    )?;
     let blob = encode(&embedding)?;
     tx.execute(
         "INSERT INTO vectors(unit_id,key,dim,embedding,source_sha256,generation) VALUES(?1,?2,?3,?4,?5,?6) \
@@ -163,16 +172,24 @@ pub fn search(conn: &Connection, query: &[f32], limit: usize) -> Result<Vec<Hit>
     let mut st = conn
         .prepare("SELECT key, dim, embedding FROM vectors ORDER BY key")
         .map_err(err)?;
-    let rows = st.query_map([], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Vec<u8>>(2)?))
-    }).map_err(err)?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+            ))
+        })
+        .map_err(err)?;
     let mut hits = Vec::new();
     let mut count = 0usize;
     for row in rows {
         let (key, dim, blob) = row.map_err(err)?;
         count += 1;
         if count > MAX_VECTORS {
-            return Err(format!("vector store exceeds scan budget of {MAX_VECTORS} rows"));
+            return Err(format!(
+                "vector store exceeds scan budget of {MAX_VECTORS} rows"
+            ));
         }
         let dim = usize::try_from(dim).map_err(|_| "negative vector dimension".to_string())?;
         if dim != query.len() {
@@ -184,7 +201,12 @@ pub fn search(conn: &Connection, query: &[f32], limit: usize) -> Result<Vec<Hit>
             hits.push(Hit { key, score, dim });
         }
     }
-    hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.key.cmp(&b.key)));
+    hits.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.key.cmp(&b.key))
+    });
     hits.truncate(limit);
     Ok(hits)
 }
@@ -231,7 +253,10 @@ mod tests {
         assert_eq!(a, b);
         let norm: f32 = a.iter().map(|v| v * v).sum::<f32>().sqrt();
         assert!((norm - 1.0).abs() < 1e-5);
-        assert_eq!(embed_text("", DEFAULT_DIM).unwrap(), vec![0f32; DEFAULT_DIM]);
+        assert_eq!(
+            embed_text("", DEFAULT_DIM).unwrap(),
+            vec![0f32; DEFAULT_DIM]
+        );
         assert!(embed_text("x", MIN_DIM - 1).is_err());
         assert!(embed_text("x", MAX_DIM + 1).is_err());
     }
@@ -267,7 +292,8 @@ mod tests {
         ).unwrap();
         let uid = tx.last_insert_rowid();
         upsert_function_embedding(&tx, uid, "a.atto::pay", "pay", "", "bool", 1, "x", 1).unwrap();
-        upsert_function_embedding(&tx, uid, "a.atto::refund", "refund", "", "bool", 1, "x", 1).unwrap();
+        upsert_function_embedding(&tx, uid, "a.atto::refund", "refund", "", "bool", 1, "x", 1)
+            .unwrap();
         tx.commit().unwrap();
         let q = embed_text("pay", DEFAULT_DIM).unwrap();
         let hits = search(&store.conn, &q, 10).unwrap();

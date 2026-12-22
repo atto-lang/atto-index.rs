@@ -27,8 +27,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -62,14 +62,20 @@ pub fn valid_ref(r: &str) -> bool {
 fn git_command(repo: &Path) -> Command {
     let mut cmd = Command::new("git");
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") { cmd.env_remove(key); }
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
     }
     cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
-        .arg("-C").arg(repo);
+        .arg("-C")
+        .arg(repo);
     cmd
 }
 
@@ -144,7 +150,9 @@ fn cache_key(blob: &str, path: &str, identity: &Unit, binary: &str) -> String {
         identity.compiler_version,
         identity.compiler_git_sha,
         binary
-    ]).to_string().as_bytes())
+    ])
+    .to_string()
+    .as_bytes())
 }
 
 fn validate_facts(text: &str, source: &str, path: &str, identity: &Unit) -> Result<Unit> {
@@ -155,7 +163,9 @@ fn validate_facts(text: &str, source: &str, path: &str, identity: &Unit) -> Resu
         || unit.compiler_version != identity.compiler_version
         || unit.compiler_git_sha != identity.compiler_git_sha
     {
-        return Err(format!("{path}: facts do not match source or compiler identity"));
+        return Err(format!(
+            "{path}: facts do not match source or compiler identity"
+        ));
     }
     Ok(unit)
 }
@@ -177,10 +187,14 @@ fn safe_repo_path(path: &str) -> bool {
     {
         return false;
     }
-    if path.chars().any(|c| c.is_control() || c == '\\' || c == ':') {
+    if path
+        .chars()
+        .any(|c| c.is_control() || c == '\\' || c == ':')
+    {
         return false;
     }
-    path.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+    path.split('/')
+        .all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
 /// `.atto` files of a commit: path -> blob sha.
@@ -329,7 +343,9 @@ fn facts_for(
 /// admitted when the command emits a tree OID and a nonempty path inventory.
 fn merge_paths(code: i32, output: &str) -> Result<Vec<String>> {
     if !matches!(code, 0 | 1) || !output.ends_with('\0') {
-        return Err(format!("git merge-tree failed (exit {code}); conflict status unknown"));
+        return Err(format!(
+            "git merge-tree failed (exit {code}); conflict status unknown"
+        ));
     }
     let mut fields = output.split_terminator('\0');
     let oid = fields.next().unwrap_or_default();
@@ -527,7 +543,9 @@ fn unit_seeds(old: &Side, new: &Side) -> BTreeSet<String> {
     for path in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
         let a = old.get(path);
         let b = new.get(path);
-        if a.map(|x| &x.0) == b.map(|x| &x.0) { continue; }
+        if a.map(|x| &x.0) == b.map(|x| &x.0) {
+            continue;
+        }
         for (_, functions, _) in a.into_iter().chain(b) {
             for key in functions.keys() {
                 roots.insert(format!("{path}::{key}"));
@@ -537,16 +555,23 @@ fn unit_seeds(old: &Side, new: &Side) -> BTreeSet<String> {
     roots
 }
 
-fn reverse_closure(roots: &BTreeSet<String>,
-    reverse: &BTreeMap<String, BTreeSet<String>>, limit: usize) -> Result<BTreeSet<String>> {
-    if roots.len() > limit { return Err("PR impact root budget exceeded".into()); }
+fn reverse_closure(
+    roots: &BTreeSet<String>,
+    reverse: &BTreeMap<String, BTreeSet<String>>,
+    limit: usize,
+) -> Result<BTreeSet<String>> {
+    if roots.len() > limit {
+        return Err("PR impact root budget exceeded".into());
+    }
     let mut seen = roots.clone();
     let mut pending: std::collections::VecDeque<_> = roots.iter().cloned().collect();
     while let Some(target) = pending.pop_front() {
         if let Some(callers) = reverse.get(&target) {
             for caller in callers {
                 if seen.insert(caller.clone()) {
-                    if seen.len() > limit { return Err("PR impact node budget exceeded".into()); }
+                    if seen.len() > limit {
+                        return Err("PR impact node budget exceeded".into());
+                    }
                     pending.push_back(caller.clone());
                 }
             }
@@ -564,26 +589,45 @@ fn conservative_impact(ancestor: &Side, base: &Side, head: &Side) -> Result<Valu
     let mut edge_count = 0usize;
     for side in [ancestor, base, head] {
         for (path, (_, functions, facts)) in side {
-            if facts.unit.outcome != "accepted" || functions.is_empty() ||
-                functions.values().any(|f| f.coverage != "full") {
+            if facts.unit.outcome != "accepted"
+                || functions.is_empty()
+                || functions.values().any(|f| f.coverage != "full")
+            {
                 incomplete_units.insert(path.clone());
             }
             for record in &facts.unit.records {
-                if record["kind"] != "call" { continue; }
+                if record["kind"] != "call" {
+                    continue;
+                }
                 if record["certainty"] != "EXACT" {
                     unresolved_edges += 1;
                     incomplete_units.insert(path.clone());
                 }
                 let caller = record["fn"].as_str().ok_or("missing call owner")?;
                 let callee = record["callee"].as_str().ok_or("missing callee")?;
-                if callee.starts_with("builtin:") { continue; }
-                let target = if callee.contains("::") { callee.to_owned() }
-                    else { format!("{path}::{callee}") };
-                if !functions.contains_key(caller) { return Err("undeclared call owner".into()); }
-                if !functions.contains_key(callee) { incomplete_units.insert(path.clone()); }
-                if reverse.entry(target).or_default().insert(format!("{path}::{caller}")) {
+                if callee.starts_with("builtin:") {
+                    continue;
+                }
+                let target = if callee.contains("::") {
+                    callee.to_owned()
+                } else {
+                    format!("{path}::{callee}")
+                };
+                if !functions.contains_key(caller) {
+                    return Err("undeclared call owner".into());
+                }
+                if !functions.contains_key(callee) {
+                    incomplete_units.insert(path.clone());
+                }
+                if reverse
+                    .entry(target)
+                    .or_default()
+                    .insert(format!("{path}::{caller}"))
+                {
                     edge_count += 1;
-                    if edge_count > 200_000 { return Err("PR impact edge budget exceeded".into()); }
+                    if edge_count > 200_000 {
+                        return Err("PR impact edge budget exceeded".into());
+                    }
                 }
             }
         }
@@ -625,7 +669,9 @@ fn calls_added(v: &Value) -> Vec<(String, String)> {
 
 fn valid_oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64)
-        && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn unique_merge_base(output: &str, size: usize) -> Result<String> {
@@ -670,7 +716,9 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
         return Err("invalid resolved commit identity".into());
     }
     let mb = unique_merge_base(
-        &git_ok(&opts.repo, &["merge-base", "--all", &base, &head])?, base.len())?;
+        &git_ok(&opts.repo, &["merge-base", "--all", &base, &head])?,
+        base.len(),
+    )?;
     let scratch = ScratchDir::new("atto-index-pr")?;
     let scratch = scratch.path();
     let compiler = resolve_compiler(&opts.attoc)?;
@@ -695,7 +743,11 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
         }
         let ix = crate::query::Index::new(&store.conn);
         let mut impact = Vec::new();
-        for k in ["added", "modified"].iter().flat_map(|field| keys(&head_changes, field)).collect::<BTreeSet<_>>() {
+        for k in ["added", "modified"]
+            .iter()
+            .flat_map(|field| keys(&head_changes, field))
+            .collect::<BTreeSet<_>>()
+        {
             if let Ok(t) = ix.call_tree(&k, true, impact_depth, 100) {
                 impact.push(json!({"fn": k, "callers": t["edges"], "truncated":t["truncated"], "partial_coverage":t["partial_coverage"]}));
             }
@@ -881,8 +933,17 @@ mod cache_tests {
         assert!(safe_repo_path("src/pay.atto"));
         assert!(safe_repo_path("a/b-c_d/e.atto"));
         for bad in [
-            "", "../x.atto", "a/../../x.atto", "a/./b.atto", "/abs.atto", "C:/x.atto",
-            "a\\b.atto", "-x.atto", "src/pay.atto.txt", "src//pay.atto", "src/pay\n.atto",
+            "",
+            "../x.atto",
+            "a/../../x.atto",
+            "a/./b.atto",
+            "/abs.atto",
+            "C:/x.atto",
+            "a\\b.atto",
+            "-x.atto",
+            "src/pay.atto.txt",
+            "src//pay.atto",
+            "src/pay\n.atto",
         ] {
             assert!(!safe_repo_path(bad), "{bad:?}");
         }
@@ -893,8 +954,14 @@ mod cache_tests {
         let identity = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
         let a = cache_key("blob", "src/pay.atto", &identity, "binary-a");
         assert_ne!(a, cache_key("blob", "src/pay.atto", &identity, "binary-b"));
-        assert_ne!(a, cache_key("blob", "src/other.atto", &identity, "binary-a"));
-        assert_ne!(a, cache_key("other-blob", "src/pay.atto", &identity, "binary-a"));
+        assert_ne!(
+            a,
+            cache_key("blob", "src/other.atto", &identity, "binary-a")
+        );
+        assert_ne!(
+            a,
+            cache_key("other-blob", "src/pay.atto", &identity, "binary-a")
+        );
     }
 
     #[test]
@@ -910,26 +977,30 @@ mod cache_tests {
     }
 }
 
-
 #[cfg(test)]
 mod conservative_impact_tests {
     use super::*;
     #[test]
     fn raw_literal_whitespace_changes_fingerprint() {
-        let unit=crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
-        let a=summarize(&unit,"fnc f() { return \"a b\"; }");
-        let b=summarize(&unit,"fnc f() { return \"a  b\"; }");
-        assert!(a.iter().any(|(k,v)|b.get(k).is_some_and(|w|v.fingerprint!=w.fingerprint)));
+        let unit = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        let a = summarize(&unit, "fnc f() { return \"a b\"; }");
+        let b = summarize(&unit, "fnc f() { return \"a  b\"; }");
+        assert!(a
+            .iter()
+            .any(|(k, v)| b.get(k).is_some_and(|w| v.fingerprint != w.fingerprint)));
     }
     #[test]
     fn removed_edges_and_cycles_remain_relevant() {
-        let roots=BTreeSet::from(["deleted".to_string()]);
-        let reverse=BTreeMap::from([
-            ("deleted".into(),BTreeSet::from(["caller".into()])),
-            ("caller".into(),BTreeSet::from(["top".into()])),
-            ("top".into(),BTreeSet::from(["caller".into()]))
+        let roots = BTreeSet::from(["deleted".to_string()]);
+        let reverse = BTreeMap::from([
+            ("deleted".into(), BTreeSet::from(["caller".into()])),
+            ("caller".into(), BTreeSet::from(["top".into()])),
+            ("top".into(), BTreeSet::from(["caller".into()])),
         ]);
-        assert_eq!(reverse_closure(&roots,&reverse,3).unwrap(),BTreeSet::from(["deleted".into(),"caller".into(),"top".into()]));
-        assert!(reverse_closure(&roots,&reverse,2).is_err());
+        assert_eq!(
+            reverse_closure(&roots, &reverse, 3).unwrap(),
+            BTreeSet::from(["deleted".into(), "caller".into(), "top".into()])
+        );
+        assert!(reverse_closure(&roots, &reverse, 2).is_err());
     }
 }

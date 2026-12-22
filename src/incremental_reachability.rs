@@ -110,7 +110,11 @@ impl Reachability {
             checked_edge(nodes, edge)?;
         }
         let closure = closure_of(nodes, &edges);
-        Ok(Self { nodes, edges, closure })
+        Ok(Self {
+            nodes,
+            edges,
+            closure,
+        })
     }
 
     pub fn nodes(&self) -> usize {
@@ -207,9 +211,7 @@ mod tests {
     fn chain_cycle_and_self_reachability() {
         let mut graph = Reachability::new(4, [(0, 1), (1, 2)]).unwrap();
         assert_eq!(members(&graph), set(&[(0, 1), (0, 2), (1, 2)]));
-        let delta = graph
-            .apply(&[EdgeChange::Add((2, 0))])
-            .unwrap();
+        let delta = graph.apply(&[EdgeChange::Add((2, 0))]).unwrap();
         assert_eq!(
             delta.added,
             set(&[(0, 0), (1, 0), (1, 1), (2, 0), (2, 1), (2, 2)])
@@ -223,9 +225,7 @@ mod tests {
     fn removing_a_bridge_returns_exactly_the_lost_pairs() {
         let mut graph = Reachability::new(4, [(0, 1), (1, 2), (2, 3)]).unwrap();
         assert_eq!(graph.pair_count(), 6);
-        let delta = graph
-            .apply(&[EdgeChange::Remove((1, 2))])
-            .unwrap();
+        let delta = graph.apply(&[EdgeChange::Remove((1, 2))]).unwrap();
         assert_eq!(delta.removed, set(&[(0, 2), (0, 3), (1, 2), (1, 3)]));
         assert!(delta.added.is_empty());
         assert_eq!(members(&graph), set(&[(0, 1), (2, 3)]));
@@ -249,7 +249,10 @@ mod tests {
     fn no_op_changes_have_no_delta() {
         let mut graph = Reachability::new(3, [(0, 1), (1, 2)]).unwrap();
         assert!(graph.apply(&[EdgeChange::Add((0, 1))]).unwrap().is_empty());
-        assert!(graph.apply(&[EdgeChange::Remove((2, 0))]).unwrap().is_empty());
+        assert!(graph
+            .apply(&[EdgeChange::Remove((2, 0))])
+            .unwrap()
+            .is_empty());
         assert_eq!(graph.pair_count(), 3);
     }
 
@@ -297,12 +300,18 @@ mod tests {
             assert_eq!(members(&graph), expected, "round {round}");
             assert_eq!(
                 delta.added,
-                expected.difference(&previous).copied().collect::<BTreeSet<_>>(),
+                expected
+                    .difference(&previous)
+                    .copied()
+                    .collect::<BTreeSet<_>>(),
                 "added delta round {round}"
             );
             assert_eq!(
                 delta.removed,
-                previous.difference(&expected).copied().collect::<BTreeSet<_>>(),
+                previous
+                    .difference(&expected)
+                    .copied()
+                    .collect::<BTreeSet<_>>(),
                 "removed delta round {round}"
             );
             for (from, _) in expected_edges {

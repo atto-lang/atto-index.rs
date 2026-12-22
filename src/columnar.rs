@@ -43,7 +43,11 @@ pub enum ColType {
 
 impl ColType {
     fn code(self) -> u8 {
-        match self { ColType::DictString => 0, ColType::I64 => 1, ColType::F32 => 2 }
+        match self {
+            ColType::DictString => 0,
+            ColType::I64 => 1,
+            ColType::F32 => 2,
+        }
     }
     fn from_code(c: u8) -> Result<Self> {
         match c {
@@ -77,7 +81,8 @@ pub struct ColumnarTable {
 
 impl ColumnarTable {
     pub fn new(name: &str, columns: Vec<ColumnDef>, row_group_size: usize) -> Result<Self> {
-        if name.is_empty() || name.len() > 256 || columns.is_empty() || columns.len() > MAX_COLUMNS {
+        if name.is_empty() || name.len() > 256 || columns.is_empty() || columns.len() > MAX_COLUMNS
+        {
             return Err("invalid columnar table definition".into());
         }
         if row_group_size == 0 || row_group_size > MAX_ROWS {
@@ -89,7 +94,12 @@ impl ColumnarTable {
                 return Err(format!("invalid or duplicate column name {:?}", c.name));
             }
         }
-        Ok(Self { name: name.to_string(), columns, row_group_size, rows: Vec::new() })
+        Ok(Self {
+            name: name.to_string(),
+            columns,
+            row_group_size,
+            rows: Vec::new(),
+        })
     }
 
     pub fn append_row(&mut self, row: Vec<Cell>) -> Result<()> {
@@ -124,10 +134,7 @@ impl ColumnarTable {
         out.extend_from_slice(&VERSION.to_le_bytes());
         out.extend_from_slice(&(self.row_group_size as u32).to_le_bytes());
         out.extend_from_slice(&(self.columns.len() as u16).to_le_bytes());
-        let groups: Vec<&[Vec<Cell>]> = self
-            .rows
-            .chunks(self.row_group_size)
-            .collect();
+        let groups: Vec<&[Vec<Cell>]> = self.rows.chunks(self.row_group_size).collect();
         if groups.len() > MAX_ROW_GROUPS {
             return Err("row group budget exceeded".into());
         }
@@ -141,7 +148,12 @@ impl ColumnarTable {
             let mut dict: Vec<String> = Vec::new();
             if def.ty == ColType::DictString {
                 for row in &self.rows {
-                    if let Cell::Str(s) = &row[self.columns.iter().position(|c| c.name == def.name).unwrap()] {
+                    if let Cell::Str(s) = &row[self
+                        .columns
+                        .iter()
+                        .position(|c| c.name == def.name)
+                        .unwrap()]
+                    {
                         if !dict.contains(s) {
                             if dict.len() >= MAX_DICT {
                                 return Err(format!("dictionary budget exceeded for {}", def.name));
@@ -166,19 +178,36 @@ impl ColumnarTable {
                         for row in group {
                             let code = dicts[ci]
                                 .iter()
-                                .position(|d| d == match &row[ci] { Cell::Str(s) => s, _ => unreachable!() })
+                                .position(|d| {
+                                    d == match &row[ci] {
+                                        Cell::Str(s) => s,
+                                        _ => unreachable!(),
+                                    }
+                                })
                                 .unwrap() as u32;
                             payload.extend_from_slice(&code.to_le_bytes());
                         }
                     }
                     ColType::I64 => {
                         for row in group {
-                            payload.extend_from_slice(&match &row[ci] { Cell::Int(v) => *v, _ => unreachable!() }.to_le_bytes());
+                            payload.extend_from_slice(
+                                &match &row[ci] {
+                                    Cell::Int(v) => *v,
+                                    _ => unreachable!(),
+                                }
+                                .to_le_bytes(),
+                            );
                         }
                     }
                     ColType::F32 => {
                         for row in group {
-                            payload.extend_from_slice(&match &row[ci] { Cell::Float(v) => *v, _ => unreachable!() }.to_le_bytes());
+                            payload.extend_from_slice(
+                                &match &row[ci] {
+                                    Cell::Float(v) => *v,
+                                    _ => unreachable!(),
+                                }
+                                .to_le_bytes(),
+                            );
                         }
                     }
                 }
@@ -201,7 +230,10 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let end = self.pos.checked_add(n).ok_or("columnar file length overflow")?;
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or("columnar file length overflow")?;
         if end > self.bytes.len() {
             return Err("truncated columnar file".into());
         }
@@ -209,10 +241,18 @@ impl<'a> Reader<'a> {
         self.pos = end;
         Ok(s)
     }
-    fn u16(&mut self) -> Result<u16> { Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap())) }
-    fn u32(&mut self) -> Result<u32> { Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap())) }
-    fn i64(&mut self) -> Result<i64> { Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap())) }
-    fn f32(&mut self) -> Result<f32> { Ok(f32::from_le_bytes(self.take(4)?.try_into().unwrap())) }
+    fn u16(&mut self) -> Result<u16> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+    }
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn i64(&mut self) -> Result<i64> {
+        Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn f32(&mut self) -> Result<f32> {
+        Ok(f32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
 }
 
 pub struct ColumnarFile {
@@ -245,7 +285,8 @@ impl ColumnarFile {
         let mut dicts = Vec::with_capacity(num_columns);
         for _ in 0..num_columns {
             let len = r.u16()? as usize;
-            let name = String::from_utf8(r.take(len)?.to_vec()).map_err(|_| "column name is not UTF-8".to_string())?;
+            let name = String::from_utf8(r.take(len)?.to_vec())
+                .map_err(|_| "column name is not UTF-8".to_string())?;
             if name.is_empty() {
                 return Err("empty column name".into());
             }
@@ -260,7 +301,10 @@ impl ColumnarFile {
                 if elen > MAX_STRING {
                     return Err("dictionary entry too large".into());
                 }
-                dict.push(String::from_utf8(r.take(elen)?.to_vec()).map_err(|_| "dictionary entry is not UTF-8".to_string())?);
+                dict.push(
+                    String::from_utf8(r.take(elen)?.to_vec())
+                        .map_err(|_| "dictionary entry is not UTF-8".to_string())?,
+                );
             }
             columns.push(ColumnDef { name, ty });
             dicts.push(dict);
@@ -272,20 +316,28 @@ impl ColumnarFile {
             if row_count == 0 || row_count > MAX_ROWS {
                 return Err("invalid row group size".into());
             }
-            total_rows = total_rows.checked_add(row_count).ok_or("row count overflow")?;
+            total_rows = total_rows
+                .checked_add(row_count)
+                .ok_or("row count overflow")?;
             if total_rows > MAX_ROWS {
                 return Err("columnar row budget exceeded".into());
             }
             let checksum = r.take(32)?.to_vec();
-            let payload_len = columns.iter().map(|c| match c.ty {
-                ColType::DictString | ColType::F32 => row_count * 4,
-                ColType::I64 => row_count * 8,
-            }).sum::<usize>();
+            let payload_len = columns
+                .iter()
+                .map(|c| match c.ty {
+                    ColType::DictString | ColType::F32 => row_count * 4,
+                    ColType::I64 => row_count * 8,
+                })
+                .sum::<usize>();
             let payload = r.take(payload_len)?.to_vec();
             if Sha256::digest(&payload).as_slice() != checksum.as_slice() {
                 return Err("row group checksum mismatch".into());
             }
-            let mut pr = Reader { bytes: &payload, pos: 0 };
+            let mut pr = Reader {
+                bytes: &payload,
+                pos: 0,
+            };
             let mut col_values: Vec<Vec<Cell>> = Vec::with_capacity(columns.len());
             for (ci, def) in columns.iter().enumerate() {
                 let mut vals = Vec::with_capacity(row_count);
@@ -293,13 +345,16 @@ impl ColumnarFile {
                     vals.push(match def.ty {
                         ColType::DictString => {
                             let code = pr.u32()? as usize;
-                            let entry = dicts[ci].get(code).ok_or("dictionary code out of range")?;
+                            let entry =
+                                dicts[ci].get(code).ok_or("dictionary code out of range")?;
                             Cell::Str(entry.clone())
                         }
                         ColType::I64 => Cell::Int(pr.i64()?),
                         ColType::F32 => {
                             let v = pr.f32()?;
-                            if !v.is_finite() { return Err("non-finite float in columnar file".into()); }
+                            if !v.is_finite() {
+                                return Err("non-finite float in columnar file".into());
+                            }
                             Cell::Float(v)
                         }
                     });
@@ -331,7 +386,12 @@ impl ColumnarFile {
         projection: Option<&[&str]>,
     ) -> Result<Vec<Value>> {
         let filter_idx = match filter {
-            Some((name, _)) => Some(self.columns.iter().position(|c| c.name == *name).ok_or(format!("unknown filter column {name}"))?),
+            Some((name, _)) => Some(
+                self.columns
+                    .iter()
+                    .position(|c| c.name == *name)
+                    .ok_or(format!("unknown filter column {name}"))?,
+            ),
             None => None,
         };
         let proj: Vec<usize> = match projection {
@@ -339,7 +399,15 @@ impl ColumnarFile {
                 if names.is_empty() || names.len() > self.columns.len() {
                     return Err("invalid projection".into());
                 }
-                names.iter().map(|n| self.columns.iter().position(|c| &c.name == n).ok_or_else(|| format!("unknown projection column {n}"))).collect::<Result<Vec<_>>>()?
+                names
+                    .iter()
+                    .map(|n| {
+                        self.columns
+                            .iter()
+                            .position(|c| &c.name == n)
+                            .ok_or_else(|| format!("unknown projection column {n}"))
+                    })
+                    .collect::<Result<Vec<_>>>()?
             }
             None => (0..self.columns.len()).collect(),
         };
@@ -353,11 +421,14 @@ impl ColumnarFile {
                 }
                 let mut obj = serde_json::Map::new();
                 for &ci in &proj {
-                    obj.insert(self.columns[ci].name.clone(), match &row[ci] {
-                        Cell::Str(s) => Value::String(s.clone()),
-                        Cell::Int(v) => json!(*v),
-                        Cell::Float(v) => json!(*v),
-                    });
+                    obj.insert(
+                        self.columns[ci].name.clone(),
+                        match &row[ci] {
+                            Cell::Str(s) => Value::String(s.clone()),
+                            Cell::Int(v) => json!(*v),
+                            Cell::Float(v) => json!(*v),
+                        },
+                    );
                 }
                 out.push(Value::Object(obj));
             }
@@ -369,48 +440,112 @@ impl ColumnarFile {
 /// Allowlisted row tables that may be exported. Anything else is refused so
 /// a typo can never dump an arbitrary table (e.g. error-inventory wires).
 pub const EXPORTABLE: &[(&str, &[(&str, ColType)])] = &[
-    ("calls", &[
-        ("unit_id", ColType::I64), ("fn", ColType::DictString), ("callee", ColType::DictString),
-        ("call_kind", ColType::DictString), ("certainty", ColType::DictString),
-        ("line", ColType::I64), ("col", ColType::I64), ("guard", ColType::DictString),
-    ]),
-    ("functions", &[
-        ("unit_id", ColType::I64), ("key", ColType::DictString), ("qname", ColType::DictString),
-        ("arity", ColType::I64), ("owner", ColType::DictString), ("ret", ColType::DictString),
-        ("suspends", ColType::I64), ("line", ColType::I64), ("col", ColType::I64),
-        ("end_line", ColType::I64), ("coverage", ColType::DictString),
-    ]),
-    ("bindings", &[
-        ("unit_id", ColType::I64), ("key", ColType::DictString), ("fn", ColType::DictString),
-        ("name", ColType::DictString), ("type", ColType::DictString), ("mutable", ColType::I64),
-        ("role", ColType::DictString), ("param_index", ColType::I64),
-        ("line", ColType::I64), ("col", ColType::I64),
-    ]),
-    ("flows", &[
-        ("unit_id", ColType::I64), ("fn", ColType::DictString), ("dst", ColType::DictString),
-        ("src", ColType::DictString), ("rel", ColType::DictString),
-        ("line", ColType::I64), ("col", ColType::I64), ("guard", ColType::DictString),
-    ]),
-    ("guards", &[
-        ("unit_id", ColType::I64), ("key", ColType::DictString), ("fn", ColType::DictString),
-        ("parent", ColType::DictString), ("form", ColType::DictString), ("arm", ColType::I64),
-        ("line", ColType::I64), ("col", ColType::I64), ("text", ColType::DictString),
-    ]),
-    ("sites", &[
-        ("unit_id", ColType::I64), ("fn", ColType::DictString),
-        ("line", ColType::I64), ("col", ColType::I64), ("guard", ColType::DictString),
-    ]),
+    (
+        "calls",
+        &[
+            ("unit_id", ColType::I64),
+            ("fn", ColType::DictString),
+            ("callee", ColType::DictString),
+            ("call_kind", ColType::DictString),
+            ("certainty", ColType::DictString),
+            ("line", ColType::I64),
+            ("col", ColType::I64),
+            ("guard", ColType::DictString),
+        ],
+    ),
+    (
+        "functions",
+        &[
+            ("unit_id", ColType::I64),
+            ("key", ColType::DictString),
+            ("qname", ColType::DictString),
+            ("arity", ColType::I64),
+            ("owner", ColType::DictString),
+            ("ret", ColType::DictString),
+            ("suspends", ColType::I64),
+            ("line", ColType::I64),
+            ("col", ColType::I64),
+            ("end_line", ColType::I64),
+            ("coverage", ColType::DictString),
+        ],
+    ),
+    (
+        "bindings",
+        &[
+            ("unit_id", ColType::I64),
+            ("key", ColType::DictString),
+            ("fn", ColType::DictString),
+            ("name", ColType::DictString),
+            ("type", ColType::DictString),
+            ("mutable", ColType::I64),
+            ("role", ColType::DictString),
+            ("param_index", ColType::I64),
+            ("line", ColType::I64),
+            ("col", ColType::I64),
+        ],
+    ),
+    (
+        "flows",
+        &[
+            ("unit_id", ColType::I64),
+            ("fn", ColType::DictString),
+            ("dst", ColType::DictString),
+            ("src", ColType::DictString),
+            ("rel", ColType::DictString),
+            ("line", ColType::I64),
+            ("col", ColType::I64),
+            ("guard", ColType::DictString),
+        ],
+    ),
+    (
+        "guards",
+        &[
+            ("unit_id", ColType::I64),
+            ("key", ColType::DictString),
+            ("fn", ColType::DictString),
+            ("parent", ColType::DictString),
+            ("form", ColType::DictString),
+            ("arm", ColType::I64),
+            ("line", ColType::I64),
+            ("col", ColType::I64),
+            ("text", ColType::DictString),
+        ],
+    ),
+    (
+        "sites",
+        &[
+            ("unit_id", ColType::I64),
+            ("fn", ColType::DictString),
+            ("line", ColType::I64),
+            ("col", ColType::I64),
+            ("guard", ColType::DictString),
+        ],
+    ),
 ];
 
 pub fn export_table(conn: &Connection, table: &str) -> Result<Vec<u8>> {
     let Some((_, cols)) = EXPORTABLE.iter().find(|(n, _)| *n == table) else {
-        return Err(format!("table {table} is not exportable (allowlist: {})", EXPORTABLE.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")));
+        return Err(format!(
+            "table {table} is not exportable (allowlist: {})",
+            EXPORTABLE
+                .iter()
+                .map(|(n, _)| *n)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     };
     let select = cols.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
-    let mut st = conn.prepare(&format!("SELECT {select} FROM {table} ORDER BY rowid")).map_err(err)?;
+    let mut st = conn
+        .prepare(&format!("SELECT {select} FROM {table} ORDER BY rowid"))
+        .map_err(err)?;
     let mut table_out = ColumnarTable::new(
         table,
-        cols.iter().map(|(n, t)| ColumnDef { name: n.to_string(), ty: *t }).collect(),
+        cols.iter()
+            .map(|(n, t)| ColumnDef {
+                name: n.to_string(),
+                ty: *t,
+            })
+            .collect(),
         DEFAULT_ROW_GROUP,
     )?;
     let mut rows = st.query([]).map_err(err)?;
@@ -421,7 +556,11 @@ pub fn export_table(conn: &Connection, table: &str) -> Result<Vec<u8>> {
                 ColType::DictString => Cell::Str(match r.get_ref(i).map_err(err)? {
                     ValueRef::Null => String::new(),
                     ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
-                    other => return Err(format!("unexpected value type for dictionary column: {other:?}")),
+                    other => {
+                        return Err(format!(
+                            "unexpected value type for dictionary column: {other:?}"
+                        ))
+                    }
                 }),
                 ColType::I64 => Cell::Int(r.get::<_, i64>(i).map_err(err)?),
                 ColType::F32 => Cell::Float(r.get::<_, f64>(i).map_err(err)? as f32),
@@ -440,15 +579,40 @@ mod tests {
         let mut t = ColumnarTable::new(
             "calls",
             vec![
-                ColumnDef { name: "fn".into(), ty: ColType::DictString },
-                ColumnDef { name: "callee".into(), ty: ColType::DictString },
-                ColumnDef { name: "line".into(), ty: ColType::I64 },
+                ColumnDef {
+                    name: "fn".into(),
+                    ty: ColType::DictString,
+                },
+                ColumnDef {
+                    name: "callee".into(),
+                    ty: ColType::DictString,
+                },
+                ColumnDef {
+                    name: "line".into(),
+                    ty: ColType::I64,
+                },
             ],
             2,
-        ).unwrap();
-        t.append_row(vec![Cell::Str("a".into()), Cell::Str("b".into()), Cell::Int(1)]).unwrap();
-        t.append_row(vec![Cell::Str("a".into()), Cell::Str("c".into()), Cell::Int(2)]).unwrap();
-        t.append_row(vec![Cell::Str("d".into()), Cell::Str("b".into()), Cell::Int(3)]).unwrap();
+        )
+        .unwrap();
+        t.append_row(vec![
+            Cell::Str("a".into()),
+            Cell::Str("b".into()),
+            Cell::Int(1),
+        ])
+        .unwrap();
+        t.append_row(vec![
+            Cell::Str("a".into()),
+            Cell::Str("c".into()),
+            Cell::Int(2),
+        ])
+        .unwrap();
+        t.append_row(vec![
+            Cell::Str("d".into()),
+            Cell::Str("b".into()),
+            Cell::Int(3),
+        ])
+        .unwrap();
         t
     }
 
@@ -460,7 +624,9 @@ mod tests {
         let all = file.scan(None, None).unwrap();
         assert_eq!(all.len(), 3);
         assert_eq!(all[0]["fn"], json!("a"));
-        let filtered = file.scan(Some(("fn", &Cell::Str("a".into()))), None).unwrap();
+        let filtered = file
+            .scan(Some(("fn", &Cell::Str("a".into()))), None)
+            .unwrap();
         assert_eq!(filtered.len(), 2);
         let projected = file.scan(None, Some(&["callee"])).unwrap();
         assert_eq!(projected[0].as_object().unwrap().len(), 1);
@@ -488,9 +654,19 @@ mod tests {
     #[test]
     fn writer_rejects_type_mismatch_and_bad_defs() {
         let mut t = sample();
-        assert!(t.append_row(vec![Cell::Int(1), Cell::Str("b".into()), Cell::Int(1)]).is_err());
+        assert!(t
+            .append_row(vec![Cell::Int(1), Cell::Str("b".into()), Cell::Int(1)])
+            .is_err());
         assert!(ColumnarTable::new("x", vec![], 1).is_err());
-        assert!(ColumnarTable::new("x", vec![ColumnDef { name: "a".into(), ty: ColType::I64 }], 0).is_err());
+        assert!(ColumnarTable::new(
+            "x",
+            vec![ColumnDef {
+                name: "a".into(),
+                ty: ColType::I64
+            }],
+            0
+        )
+        .is_err());
     }
 
     #[test]

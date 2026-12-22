@@ -104,7 +104,10 @@ impl Args {
 // Reserved local subcommands never fall through to Git/attoc execution.
 fn local_pr_mode(raw: &[String]) -> bool {
     raw.first().map(String::as_str) == Some("pr")
-        && matches!(raw.get(1).map(String::as_str), Some("snapshot" | "delta" | "candidate" | "affected-sites"))
+        && matches!(
+            raw.get(1).map(String::as_str),
+            Some("snapshot" | "delta" | "candidate" | "affected-sites")
+        )
 }
 
 // Validate the execution-capable lane before any Git or compiler call.
@@ -113,9 +116,19 @@ fn validate_git_pr(raw: &[String]) -> Result<(), String> {
     let mut seen = HashSet::new();
     let mut args = raw.iter().skip(1);
     while let Some(flag) = args.next() {
-        if !matches!(flag.as_str(), "--repo" | "--base" | "--head" | "--pr" |
-            "--remote" | "--cache" | "--attoc" | "--runtime" | "--depth")
-            || !seen.insert(flag.as_str()) {
+        if !matches!(
+            flag.as_str(),
+            "--repo"
+                | "--base"
+                | "--head"
+                | "--pr"
+                | "--remote"
+                | "--cache"
+                | "--attoc"
+                | "--runtime"
+                | "--depth"
+        ) || !seen.insert(flag.as_str())
+        {
             return Err(format!("invalid or duplicate PR flag: {flag}"));
         }
         let value = args.next().ok_or("missing PR flag value")?;
@@ -123,13 +136,24 @@ fn validate_git_pr(raw: &[String]) -> Result<(), String> {
             return Err("empty or option-like PR flag value".into());
         }
         match flag.as_str() {
-            "--base" | "--head" | "--remote" if !atto_index::pr::valid_ref(value) =>
-                return Err("invalid Git ref or remote".into()),
-            "--pr" if !value.bytes().all(|b| b.is_ascii_digit()) ||
-                value.parse::<u64>().ok().filter(|n| *n > 0).is_none() =>
-                return Err("invalid PR number".into()),
-            "--depth" if value.parse::<usize>().ok().filter(|n| (1..=64).contains(n)).is_none() =>
-                return Err("invalid PR depth".into()),
+            "--base" | "--head" | "--remote" if !atto_index::pr::valid_ref(value) => {
+                return Err("invalid Git ref or remote".into())
+            }
+            "--pr"
+                if !value.bytes().all(|b| b.is_ascii_digit())
+                    || value.parse::<u64>().ok().filter(|n| *n > 0).is_none() =>
+            {
+                return Err("invalid PR number".into())
+            }
+            "--depth"
+                if value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=64).contains(n))
+                    .is_none() =>
+            {
+                return Err("invalid PR depth".into())
+            }
             _ => {}
         }
     }
@@ -144,26 +168,34 @@ fn validate_git_pr(raw: &[String]) -> Result<(), String> {
 }
 
 // Operator-local file I/O only; never called from MCP.
-fn bounded_file(path:&str,max:usize)->Result<Vec<u8>,String>{
+fn bounded_file(path: &str, max: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
-    if !file.metadata().map_err(|e|e.to_string())?.is_file(){
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("input must be a regular file".into());
     }
-    let mut bytes=Vec::new();
-    file.take((max+1) as u64).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
-    if bytes.len()>max{return Err(format!("input exceeds budget of {max} bytes"));}
+    let mut bytes = Vec::new();
+    file.take((max + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > max {
+        return Err(format!("input exceeds budget of {max} bytes"));
+    }
     Ok(bytes)
 }
-fn bounded_text(path:&str,max:usize)->Result<String,String>{
-    String::from_utf8(bounded_file(path,max)?).map_err(|_|"input is not valid UTF-8".into())
+fn bounded_text(path: &str, max: usize) -> Result<String, String> {
+    String::from_utf8(bounded_file(path, max)?).map_err(|_| "input is not valid UTF-8".into())
 }
-fn bounded_error_file(path:&str,max:usize)->Result<Vec<u8>,String>{
-    bounded_file(path,max).map_err(|e|format!("error-flow input: {e}"))
+fn bounded_error_file(path: &str, max: usize) -> Result<Vec<u8>, String> {
+    bounded_file(path, max).map_err(|e| format!("error-flow input: {e}"))
 }
-fn error_flow_local(raw:&[String])->Result<Value,String>{
-    use atto_index::{error_query,error_inventory_store};
-    if raw.iter().skip(1).any(|a|a.is_empty()||a.starts_with('-')){
+fn error_flow_local(raw: &[String]) -> Result<Value, String> {
+    use atto_index::{error_inventory_store, error_query};
+    if raw
+        .iter()
+        .skip(1)
+        .any(|a| a.is_empty() || a.starts_with('-'))
+    {
         return Err("error-flow requires exact positional arguments".into());
     }
     match raw.get(1).map(String::as_str){
@@ -289,10 +321,16 @@ fn columnar_local(raw: &[String]) -> Result<Value, String> {
 
 fn run() -> Result<Value, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    if raw.first().map(String::as_str)==Some("error-flow"){return error_flow_local(&raw);}
+    if raw.first().map(String::as_str) == Some("error-flow") {
+        return error_flow_local(&raw);
+    }
     // Strict local PR evidence commands: no arbitrary flags, Git fetch or execution.
     if local_pr_mode(&raw) {
-        if raw.iter().skip(2).any(|v| v.is_empty() || v.starts_with('-')) {
+        if raw
+            .iter()
+            .skip(2)
+            .any(|v| v.is_empty() || v.starts_with('-'))
+        {
             return Err("invalid positional PR evidence argument".into());
         }
         return match raw.get(1).map(String::as_str) {
@@ -389,7 +427,9 @@ fn run() -> Result<Value, String> {
                     .parse::<usize>()
                     .ok()
                     .filter(|n| (1..=update::MAX_JOBS).contains(n))
-                    .ok_or_else(|| format!("--jobs must be an integer in 1..={}", update::MAX_JOBS))?,
+                    .ok_or_else(|| {
+                        format!("--jobs must be an integer in 1..={}", update::MAX_JOBS)
+                    })?,
                 None => std::thread::available_parallelism()
                     .map(|n| n.get())
                     .unwrap_or(4)
@@ -441,11 +481,13 @@ fn run() -> Result<Value, String> {
         }
         "parity-declarations" => {
             if a.pos.len() != 4 || !a.flags.is_empty() {
-                return Err("usage: atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl".into());
+                return Err(
+                    "usage: atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl".into(),
+                );
             }
-            let source = bounded_file(&need(1, "SOURCE")?, 16*1024*1024)?;
-            let l = bounded_text(&need(2, "LEFT.jsonl")?, 64*1024*1024)?;
-            let r = bounded_text(&need(3, "RIGHT.jsonl")?, 64*1024*1024)?;
+            let source = bounded_file(&need(1, "SOURCE")?, 16 * 1024 * 1024)?;
+            let l = bounded_text(&need(2, "LEFT.jsonl")?, 64 * 1024 * 1024)?;
+            let r = bounded_text(&need(3, "RIGHT.jsonl")?, 64 * 1024 * 1024)?;
             let v = atto_index::parity::compare_declarations(&source, &l, &r)?;
             if v["equal"] != true {
                 println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
@@ -455,21 +497,23 @@ fn run() -> Result<Value, String> {
         }
         "parity-source" => {
             if a.pos.len() != 4 || !a.flags.is_empty() {
-                return Err("usage: atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto".into());
+                return Err(
+                    "usage: atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto".into(),
+                );
             }
-            let l=bounded_text(&need(1,"LEFT.jsonl")?,64*1024*1024)?;
-            let r=bounded_text(&need(2,"RIGHT.jsonl")?,64*1024*1024)?;
-            let src=bounded_file(&need(3,"SOURCE.atto")?,16*1024*1024)?;
-            let v=atto_index::parity::compare_source_bound(&l,&r,&src)?;
-            if v["source_bound_profile_match"]!=true{
-                println!("{}",serde_json::to_string_pretty(&v).unwrap_or_default());
+            let l = bounded_text(&need(1, "LEFT.jsonl")?, 64 * 1024 * 1024)?;
+            let r = bounded_text(&need(2, "RIGHT.jsonl")?, 64 * 1024 * 1024)?;
+            let src = bounded_file(&need(3, "SOURCE.atto")?, 16 * 1024 * 1024)?;
+            let v = atto_index::parity::compare_source_bound(&l, &r, &src)?;
+            if v["source_bound_profile_match"] != true {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
                 return Err("source-bound parity profile mismatch".into());
             }
             Ok(v)
         }
         "parity" => {
-            let l = bounded_text(&need(1, "LEFT.jsonl")?, 64*1024*1024)?;
-            let r = bounded_text(&need(2, "RIGHT.jsonl")?, 64*1024*1024)?;
+            let l = bounded_text(&need(1, "LEFT.jsonl")?, 64 * 1024 * 1024)?;
+            let r = bounded_text(&need(2, "RIGHT.jsonl")?, 64 * 1024 * 1024)?;
             let v = atto_index::parity::compare(&l, &r)?;
             if v["equal"] != true {
                 println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
@@ -498,19 +542,32 @@ fn run() -> Result<Value, String> {
         }
         "serve" => {
             if !a.has("--mcp") {
-                if a.pos.len()!=1{return Err("unexpected serve argument".into());}
-                let mut seen=std::collections::HashSet::new();
-                for (flag,value) in &a.flags{
-                    if !matches!(flag.as_str(),"--db"|"--root"|"--port"|"--attach")||value.is_none()||(flag!="--attach"&&!seen.insert(flag)){return Err(format!("unsupported or duplicate web flag {flag}"));}
+                if a.pos.len() != 1 {
+                    return Err("unexpected serve argument".into());
                 }
-                let root=PathBuf::from(a.get("--root").unwrap_or("."));
-                let store=Store::open_readonly(&db_for(&root))?;
-                for spec in a.all("--attach"){
-                    let (alias,path)=spec.split_once('=').ok_or("invalid --attach")?;
-                    store.attach_readonly(alias,std::path::Path::new(path))?;
+                let mut seen = std::collections::HashSet::new();
+                for (flag, value) in &a.flags {
+                    if !matches!(flag.as_str(), "--db" | "--root" | "--port" | "--attach")
+                        || value.is_none()
+                        || (flag != "--attach" && !seen.insert(flag))
+                    {
+                        return Err(format!("unsupported or duplicate web flag {flag}"));
+                    }
                 }
-                let port=a.get("--port").unwrap_or("7402").parse::<u16>().map_err(|_|"invalid port")?;
-                local_web::serve(port,"AttoIndex",atto_index::web_queries::schema(),|q|atto_index::web_queries::query(&store,q))?;
+                let root = PathBuf::from(a.get("--root").unwrap_or("."));
+                let store = Store::open_readonly(&db_for(&root))?;
+                for spec in a.all("--attach") {
+                    let (alias, path) = spec.split_once('=').ok_or("invalid --attach")?;
+                    store.attach_readonly(alias, std::path::Path::new(path))?;
+                }
+                let port = a
+                    .get("--port")
+                    .unwrap_or("7402")
+                    .parse::<u16>()
+                    .map_err(|_| "invalid port")?;
+                local_web::serve(port, "AttoIndex", atto_index::web_queries::schema(), |q| {
+                    atto_index::web_queries::query(&store, q)
+                })?;
                 return Ok(Value::Null);
             }
             let mut seen = std::collections::HashSet::new();
@@ -559,7 +616,8 @@ fn run() -> Result<Value, String> {
         }
         tool => {
             let db_root = if tool == "status" {
-                p(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+                p(1).map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."))
             } else {
                 PathBuf::from(".")
             };
@@ -633,20 +691,33 @@ fn run() -> Result<Value, String> {
                     let r = p(1).map(PathBuf::from);
                     return mcp::call_tool(&store, r.as_deref(), "atto_index_status", &json!({}));
                 }
-                "aql" => { return mcp::call_tool(&store, None, "execute_aql", &json!({"query":need(1,"QUERY")?})); }
-                "aql-preview" => return atto_index::web_queries::query(&store,&need(1,"AQL")?),
+                "aql" => {
+                    return mcp::call_tool(
+                        &store,
+                        None,
+                        "execute_aql",
+                        &json!({"query":need(1,"QUERY")?}),
+                    );
+                }
+                "aql-preview" => return atto_index::web_queries::query(&store, &need(1, "AQL")?),
                 "similar" => (
                     "atto_index_similar",
                     json!({"query": need(1, "QUERY")?, "limit": p(2).and_then(|d| d.parse::<u64>().ok()).unwrap_or(10)}),
                 ),
                 "vector-search" => {
-                    return atto_index::vector::similar(&store.conn, &need(1, "QUERY")?, p(2).and_then(|d| d.parse::<usize>().ok()).unwrap_or(10))
+                    return atto_index::vector::similar(
+                        &store.conn,
+                        &need(1, "QUERY")?,
+                        p(2).and_then(|d| d.parse::<usize>().ok()).unwrap_or(10),
+                    )
                 }
                 "query" | "sql" => {
                     // Operator-local escape hatch, but still under the same
                     // cooperative query budget as typed AQL.
                     let q = need(1, "SQL")?;
-                    return store.with_query_budget(|| atto_index::query::Index::new(&store.conn).sql(&q, 200));
+                    return store.with_query_budget(|| {
+                        atto_index::query::Index::new(&store.conn).sql(&q, 200)
+                    });
                 }
                 other => return Err(format!("unknown command '{other}'\n\n{USAGE}")),
             };
@@ -703,24 +774,18 @@ fn pr_refs(repo: &std::path::Path, n: &str, remote: &str) -> Result<(String, Str
         .trim()
         .to_string();
     if out.code != Some(0) || !atto_index::pr::valid_ref(&base) {
-        return Err(format!(
-            "gh pr view {n} failed: {}",
-            out.stderr_lossy()
-        ));
+        return Err(format!("gh pr view {n} failed: {}", out.stderr_lossy()));
     }
     let head_ref = format!("refs/atto-index/pr/{n}");
     let base_ref = format!("refs/atto-index/pr/{n}-base");
     let mut fetch = std::process::Command::new("git");
-    fetch
-        .arg("-C")
-        .arg(repo)
-        .args([
-            "fetch",
-            "-q",
-            remote,
-            &format!("+pull/{n}/head:{head_ref}"),
-            &format!("+refs/heads/{base}:{base_ref}"),
-        ]);
+    fetch.arg("-C").arg(repo).args([
+        "fetch",
+        "-q",
+        remote,
+        &format!("+pull/{n}/head:{head_ref}"),
+        &format!("+refs/heads/{base}:{base_ref}"),
+    ]);
     let out = atto_index::process::run_bounded(
         &mut fetch,
         atto_index::process::GIT_TIMEOUT,
@@ -742,11 +807,18 @@ fn pr_refs(repo: &std::path::Path, n: &str, remote: &str) -> Result<(String, Str
 #[cfg(test)]
 mod pr_dispatch_tests {
     use super::*;
-    fn args(s: &[&str]) -> Vec<String> { s.iter().map(|v| v.to_string()).collect() }
+    fn args(s: &[&str]) -> Vec<String> {
+        s.iter().map(|v| v.to_string()).collect()
+    }
     #[test]
     fn reserved_evidence_commands_never_select_git_lane() {
         for cmd in ["snapshot", "delta", "candidate"] {
-            for suffix in [vec![], vec!["--pr", "42"], vec!["db"], vec!["--base", "main", "--head", "feature"]] {
+            for suffix in [
+                vec![],
+                vec!["--pr", "42"],
+                vec!["db"],
+                vec!["--base", "main", "--head", "feature"],
+            ] {
                 let mut a = vec!["pr", cmd];
                 a.extend(suffix);
                 assert!(local_pr_mode(&args(&a)));
@@ -756,23 +828,37 @@ mod pr_dispatch_tests {
     }
     #[test]
     fn git_pr_admission_is_exclusive_and_strict() {
-        let flags = [("--pr", "42"), ("--base", "main"), ("--head", "feature"), ("--remote", "origin")];
+        let flags = [
+            ("--pr", "42"),
+            ("--base", "main"),
+            ("--head", "feature"),
+            ("--remote", "origin"),
+        ];
         for mask in 0..16 {
             let mut a = vec!["pr"];
-            for (i, (k,v)) in flags.iter().enumerate() {
-                if mask & (1 << i) != 0 { a.extend([*k,*v]); }
+            for (i, (k, v)) in flags.iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    a.extend([*k, *v]);
+                }
             }
             let expected = matches!(mask, 1 | 6 | 9);
             assert_eq!(validate_git_pr(&args(&a)).is_ok(), expected, "{a:?}");
             assert!(!local_pr_mode(&args(&a)));
         }
         for bad in [
-            vec!["pr","--pr","0"], vec!["pr","--pr","-1"], vec!["pr","--pr","42","--pr","43"],
-            vec!["pr","--pr","42","--unknown","x"], vec!["pr","--pr","42","--repo"],
-            vec!["pr","--base","main","--head","--pr"], vec!["pr","--pr","42","--depth","no"],
-            vec!["pr","--pr","42","--depth","0"], vec!["pr","--pr","42","--depth","65"],
-            vec!["pr","--pr","42","surprise"],
-        ] { assert!(validate_git_pr(&args(&bad)).is_err(), "{bad:?}"); }
-        assert!(validate_git_pr(&args(&["pr","--pr","42","--depth","64"])).is_ok());
+            vec!["pr", "--pr", "0"],
+            vec!["pr", "--pr", "-1"],
+            vec!["pr", "--pr", "42", "--pr", "43"],
+            vec!["pr", "--pr", "42", "--unknown", "x"],
+            vec!["pr", "--pr", "42", "--repo"],
+            vec!["pr", "--base", "main", "--head", "--pr"],
+            vec!["pr", "--pr", "42", "--depth", "no"],
+            vec!["pr", "--pr", "42", "--depth", "0"],
+            vec!["pr", "--pr", "42", "--depth", "65"],
+            vec!["pr", "--pr", "42", "surprise"],
+        ] {
+            assert!(validate_git_pr(&args(&bad)).is_err(), "{bad:?}");
+        }
+        assert!(validate_git_pr(&args(&["pr", "--pr", "42", "--depth", "64"])).is_ok());
     }
 }

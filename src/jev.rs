@@ -140,7 +140,10 @@ pub fn rank(
         if retrieval_score == 0 {
             return Err(RankError::InvalidCandidate);
         }
-        results.push(Ranked { candidate, retrieval_score });
+        results.push(Ranked {
+            candidate,
+            retrieval_score,
+        });
     }
     results.sort_by(|a, b| {
         let decisions = if rerank_by_decision {
@@ -247,7 +250,11 @@ pub fn evaluate_local(
     // Validate even candidates that would fall below top-k before provider I/O.
     let candidates: Vec<_> = items.iter().map(|i| i.candidate.clone()).collect();
     rank(scope, candidates.clone(), limit, false).map_err(ProviderError::Rank)?;
-    let response = provider.evaluate(&Request { scope, predicate, items })?;
+    let response = provider.evaluate(&Request {
+        scope,
+        predicate,
+        items,
+    })?;
     if response.len() != items.len() {
         return Err(ProviderError::Response);
     }
@@ -265,7 +272,9 @@ pub fn evaluate_local(
     }
     let mut scored = candidates;
     for candidate in &mut scored {
-        let receipt = by_key.remove(&candidate.key).ok_or(ProviderError::Response)?;
+        let receipt = by_key
+            .remove(&candidate.key)
+            .ok_or(ProviderError::Response)?;
         if receipt.input != candidate.input {
             return Err(ProviderError::Response);
         }
@@ -386,14 +395,30 @@ mod tests {
         for mask in 0u16..256 {
             let mut c = candidate("bound", 2);
             let mut r = receipt("bound", Decision::ScoreBps(5000));
-            if mask & 1 != 0 { c.workspace[0] ^= 1; }
-            if mask & 2 != 0 { c.snapshot[0] ^= 1; }
-            if mask & 4 != 0 { r.scope.workspace[0] ^= 1; }
-            if mask & 8 != 0 { r.scope.snapshot[0] ^= 1; }
-            if mask & 16 != 0 { r.scope.predicate[0] ^= 1; }
-            if mask & 32 != 0 { r.scope.provider_profile[0] ^= 1; }
-            if mask & 64 != 0 { r.key.push('x'); }
-            if mask & 128 != 0 { r.input[0] ^= 1; }
+            if mask & 1 != 0 {
+                c.workspace[0] ^= 1;
+            }
+            if mask & 2 != 0 {
+                c.snapshot[0] ^= 1;
+            }
+            if mask & 4 != 0 {
+                r.scope.workspace[0] ^= 1;
+            }
+            if mask & 8 != 0 {
+                r.scope.snapshot[0] ^= 1;
+            }
+            if mask & 16 != 0 {
+                r.scope.predicate[0] ^= 1;
+            }
+            if mask & 32 != 0 {
+                r.scope.provider_profile[0] ^= 1;
+            }
+            if mask & 64 != 0 {
+                r.key.push('x');
+            }
+            if mask & 128 != 0 {
+                r.input[0] ^= 1;
+            }
             c.decision = Some(r);
             for rerank in [false, true] {
                 let result = rank(&scope(), vec![candidate("a", 1), c.clone()], 1, rerank);
@@ -406,17 +431,31 @@ mod tests {
     fn rejects_stale_malformed_and_over_budget() {
         let mut other = candidate("other", 1);
         other.decision = Some(receipt("original", Decision::ScoreBps(5000)));
-        assert_eq!(rank(&scope(), vec![other], 1, true), Err(RankError::ScopeMismatch));
-        let oversized: Vec<_> = (0..=MAX_CANDIDATES).map(|i| candidate(&i.to_string(), 1)).collect();
+        assert_eq!(
+            rank(&scope(), vec![other], 1, true),
+            Err(RankError::ScopeMismatch)
+        );
+        let oversized: Vec<_> = (0..=MAX_CANDIDATES)
+            .map(|i| candidate(&i.to_string(), 1))
+            .collect();
         assert_eq!(rank(&scope(), oversized, 1, false), Err(RankError::Budget));
-        assert_eq!(rank(&scope(), vec![candidate("a", 0)], 1, false), Err(RankError::InvalidRank));
+        assert_eq!(
+            rank(&scope(), vec![candidate("a", 0)], 1, false),
+            Err(RankError::InvalidRank)
+        );
         assert_eq!(rank(&scope(), vec![], 0, false), Err(RankError::Budget));
         let mut stale = candidate("a", 1);
         stale.snapshot = [9; 32];
-        assert_eq!(rank(&scope(), vec![stale], 1, false), Err(RankError::ScopeMismatch));
+        assert_eq!(
+            rank(&scope(), vec![stale], 1, false),
+            Err(RankError::ScopeMismatch)
+        );
         let mut bad = candidate("bad", 1);
         bad.decision = Some(receipt("bad", Decision::ScoreBps(10_001)));
-        assert_eq!(rank(&scope(), vec![bad], 1, true), Err(RankError::InvalidDecision));
+        assert_eq!(
+            rank(&scope(), vec![bad], 1, true),
+            Err(RankError::InvalidDecision)
+        );
     }
 
     fn item<'a>(key: &str, payload: &'a [u8], rank: u16) -> Item<'a> {
@@ -446,10 +485,18 @@ mod tests {
 
     #[test]
     fn local_provider_reranks_and_keeps_abstention() {
-        let items = [item("a", b"other", 1), item("b", b"actor heap", 2), item("c", &[255], 3)];
-        let result = evaluate_local(&mut LiteralProvider, &provider_scope(), "actor", &items, 3).unwrap();
+        let items = [
+            item("a", b"other", 1),
+            item("b", b"actor heap", 2),
+            item("c", &[255], 3),
+        ];
+        let result =
+            evaluate_local(&mut LiteralProvider, &provider_scope(), "actor", &items, 3).unwrap();
         assert_eq!(
-            result.iter().map(|r| r.candidate.key.as_str()).collect::<Vec<_>>(),
+            result
+                .iter()
+                .map(|r| r.candidate.key.as_str())
+                .collect::<Vec<_>>(),
             ["b", "a", "c"]
         );
         assert_eq!(
@@ -460,9 +507,13 @@ mod tests {
 
     #[test]
     fn rejects_invalid_batches_before_provider_call() {
-        struct Spy { calls: usize }
+        struct Spy {
+            calls: usize,
+        }
         impl DecisionProvider for Spy {
-            fn profile(&self) -> Digest { LiteralProvider.profile() }
+            fn profile(&self) -> Digest {
+                LiteralProvider.profile()
+            }
             fn evaluate(&mut self, request: &Request<'_>) -> Result<Vec<Receipt>, ProviderError> {
                 self.calls += 1;
                 LiteralProvider.evaluate(request)

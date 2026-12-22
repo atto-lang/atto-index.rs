@@ -10,13 +10,13 @@
 //!
 //! Nothing outside the changed units is rewritten.
 
+use rusqlite::OptionalExtension;
 use std::hash::BuildHasher;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, UNIX_EPOCH};
-use std::io::Read;
-use rusqlite::OptionalExtension;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -60,10 +60,8 @@ impl ScratchDir {
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed),
             ));
-            let path = std::env::temp_dir().join(format!(
-                "{prefix}-{}-{entropy:016x}",
-                std::process::id()
-            ));
+            let path = std::env::temp_dir()
+                .join(format!("{prefix}-{}-{entropy:016x}", std::process::id()));
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             {
@@ -77,7 +75,10 @@ impl ScratchDir {
             }
         }
         Err(err(last.unwrap_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::AlreadyExists, "scratch directory unavailable")
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "scratch directory unavailable",
+            )
         })))
     }
 
@@ -138,13 +139,15 @@ pub fn scan(root: &Path) -> Result<Vec<FileStat>> {
                     .map(|d| d.as_nanos() as i64)
                     .unwrap_or(0);
                 let relative = path.strip_prefix(root).map_err(err)?;
-                let mut parts=Vec::new();
-                for part in relative.components(){
-                    let std::path::Component::Normal(name)=part else{return Err("invalid workspace-relative component".into());};
-                    let name=name.to_str().ok_or("non-UTF-8 workspace path")?;
+                let mut parts = Vec::new();
+                for part in relative.components() {
+                    let std::path::Component::Normal(name) = part else {
+                        return Err("invalid workspace-relative component".into());
+                    };
+                    let name = name.to_str().ok_or("non-UTF-8 workspace path")?;
                     parts.push(name);
                 }
-                let rel=parts.join("/");
+                let rel = parts.join("/");
                 crate::facts::validate_unit_path(&rel)?;
                 out.push(FileStat {
                     rel,
@@ -156,26 +159,43 @@ pub fn scan(root: &Path) -> Result<Vec<FileStat>> {
         }
     }
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
-    if out.windows(2).any(|pair|pair[0].rel==pair[1].rel){return Err("duplicate normalized workspace path".into());}
+    if out.windows(2).any(|pair| pair[0].rel == pair[1].rel) {
+        return Err("duplicate normalized workspace path".into());
+    }
     Ok(out)
 }
 
-fn resolve_attoc(path:&Path)->Result<PathBuf>{
-    if path.components().count()>1 || path.is_absolute(){return path.canonicalize().map_err(err);}
-    for dir in std::env::split_paths(&std::env::var_os("PATH").ok_or("PATH is not set")?){
-        let p=dir.join(path);
-        if p.is_file(){return p.canonicalize().map_err(err);}
+fn resolve_attoc(path: &Path) -> Result<PathBuf> {
+    if path.components().count() > 1 || path.is_absolute() {
+        return path.canonicalize().map_err(err);
+    }
+    for dir in std::env::split_paths(&std::env::var_os("PATH").ok_or("PATH is not set")?) {
+        let p = dir.join(path);
+        if p.is_file() {
+            return p.canonicalize().map_err(err);
+        }
         #[cfg(windows)]
-        if p.with_extension("exe").is_file(){return p.with_extension("exe").canonicalize().map_err(err);}
+        if p.with_extension("exe").is_file() {
+            return p.with_extension("exe").canonicalize().map_err(err);
+        }
     }
     Err("compiler not found; supply --attoc".into())
 }
-fn compiler_digest(path:&Path)->Result<String>{
-    let mut file=std::fs::File::open(path).map_err(err)?;
-    if !file.metadata().map_err(err)?.is_file(){return Err("compiler must be a regular file".into());}
-    let mut hasher=Sha256::new();let mut buffer=[0u8;65536];
-    loop{let n=file.read(&mut buffer).map_err(err)?;if n==0{break;}hasher.update(&buffer[..n]);}
-    Ok(format!("{:x}",hasher.finalize()))
+fn compiler_digest(path: &Path) -> Result<String> {
+    let mut file = std::fs::File::open(path).map_err(err)?;
+    if !file.metadata().map_err(err)?.is_file() {
+        return Err("compiler must be a regular file".into());
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buffer).map_err(err)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 pub(crate) const SOURCE_LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) const FACTS_LIMIT: usize = 64 * 1024 * 1024;
@@ -187,7 +207,9 @@ pub(crate) fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
         return Err("expected regular file".into());
     }
     let mut bytes = Vec::new();
-    file.take((limit + 1) as u64).read_to_end(&mut bytes).map_err(err)?;
+    file.take((limit + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(err)?;
     if bytes.len() > limit {
         return Err(format!(
             "{} exceeds input budget of {limit} bytes",
@@ -200,23 +222,41 @@ pub(crate) fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
 pub(crate) fn read_text_bounded(path: &Path, limit: usize) -> Result<String> {
     String::from_utf8(read_bounded(path, limit)?).map_err(|_| "expected UTF-8 text".into())
 }
-fn read_facts(path:&Path)->Result<crate::facts::Unit>{
-    let bytes=read_bounded(path,FACTS_LIMIT)?;
-    let text=std::str::from_utf8(&bytes).map_err(err)?;
+fn read_facts(path: &Path) -> Result<crate::facts::Unit> {
+    let bytes = read_bounded(path, FACTS_LIMIT)?;
+    let text = std::str::from_utf8(&bytes).map_err(err)?;
     crate::facts::parse(text)
 }
 // This is the v1 CLI exit contract: code 1 is a semantic rejection,
 // not a generic nonzero process exit. Operational failures never publish.
-fn compiler_outcome(code:Option<i32>)->Result<bool>{
-    match code{Some(0)=>Ok(true),Some(1)=>Ok(false),_=>Err("compiler operational failure; no facts admitted".into())}
+fn compiler_outcome(code: Option<i32>) -> Result<bool> {
+    match code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err("compiler operational failure; no facts admitted".into()),
+    }
 }
-fn validate_probe(unit:&crate::facts::Unit,code:Option<i32>,git_sha:Option<&str>)->Result<()>{
-    if !compiler_outcome(code)? || unit.outcome!="accepted" || unit.diagnostic.is_some()
-        || unit.path!="probe.atto" || unit.sha256!=hex_sha256(PROBE_SOURCE.as_bytes())
-        || unit.compiler.trim().is_empty() || unit.compiler_version.trim().is_empty()
-        || !unit.records.iter().any(|r|r["kind"]=="function" && r["qname"]=="main")
-        || (git_sha.is_some() && unit.compiler_git_sha.as_deref()!=git_sha){
-        return Err("compiler identity probe facts do not match accepted probe source/revision".into());
+fn validate_probe(
+    unit: &crate::facts::Unit,
+    code: Option<i32>,
+    git_sha: Option<&str>,
+) -> Result<()> {
+    if !compiler_outcome(code)?
+        || unit.outcome != "accepted"
+        || unit.diagnostic.is_some()
+        || unit.path != "probe.atto"
+        || unit.sha256 != hex_sha256(PROBE_SOURCE.as_bytes())
+        || unit.compiler.trim().is_empty()
+        || unit.compiler_version.trim().is_empty()
+        || !unit
+            .records
+            .iter()
+            .any(|r| r["kind"] == "function" && r["qname"] == "main")
+        || (git_sha.is_some() && unit.compiler_git_sha.as_deref() != git_sha)
+    {
+        return Err(
+            "compiler identity probe facts do not match accepted probe source/revision".into(),
+        );
     }
     Ok(())
 }
@@ -230,7 +270,12 @@ pub(crate) fn attoc_version(
     std::fs::write(&probe, PROBE_SOURCE).map_err(err)?;
     let out = scratch.join("probe.jsonl");
     let mut cmd = Command::new(attoc);
-    cmd.arg("--check").arg(&probe).arg("--index").arg(&out).arg("--index-unit").arg("probe.atto");
+    cmd.arg("--check")
+        .arg(&probe)
+        .arg("--index")
+        .arg(&out)
+        .arg("--index-unit")
+        .arg("probe.atto");
     if let Some(sha) = git_sha {
         cmd.arg("--compiler-git-sha").arg(sha);
     }
@@ -253,8 +298,8 @@ pub(crate) fn attoc_version(
             status.stderr_lossy()
         ));
     }
-    let unit=read_facts(&out)?;
-    validate_probe(&unit,status.code,git_sha)?;
+    let unit = read_facts(&out)?;
+    validate_probe(&unit, status.code, git_sha)?;
     Ok(unit)
 }
 
@@ -275,15 +320,25 @@ fn update_inner(
     scratch: &Path,
     t0: Instant,
 ) -> Result<Value> {
-    let attoc=resolve_attoc(&opts.attoc)?;
-    let digest=compiler_digest(&attoc)?;
+    let attoc = resolve_attoc(&opts.attoc)?;
+    let digest = compiler_digest(&attoc)?;
     let identity = attoc_version(&attoc, scratch, opts.compiler_git_sha.as_deref())?;
-    let refresh_identity=json!({"profile":"closed-source-index-v1","compiler_binary_sha256":digest,
+    let refresh_identity =
+        json!({"profile":"closed-source-index-v1","compiler_binary_sha256":digest,
         "compiler":identity.compiler,"compiler_version":identity.compiler_version,
-        "declared_git_sha":identity.compiler_git_sha,"workspace":root}).to_string();
+        "declared_git_sha":identity.compiler_git_sha,"workspace":root})
+        .to_string();
     let base = store.generation()?;
-    let prior:Option<String>=store.conn.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
-    let same_identity=prior.as_deref()==Some(refresh_identity.as_str());
+    let prior: Option<String> = store
+        .conn
+        .query_row(
+            "SELECT value FROM meta WHERE key='refresh_identity_v1'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    let same_identity = prior.as_deref() == Some(refresh_identity.as_str());
     let files = scan(root)?;
     let known: std::collections::BTreeMap<String, (String, String, String, Option<String>)> = {
         let mut st = store
@@ -305,7 +360,7 @@ fn update_inner(
     let mut manifest = std::collections::BTreeMap::new();
     for f in &files {
         let prior = known.get(&f.rel);
-        let bytes=read_bounded(&f.abs,SOURCE_LIMIT)?;
+        let bytes = read_bounded(&f.abs, SOURCE_LIMIT)?;
         std::str::from_utf8(&bytes).map_err(err)?;
         let sha = hex_sha256(&bytes);
         manifest.insert(f.rel.clone(), sha.clone());
@@ -355,7 +410,9 @@ fn update_inner(
                         None,
                         process::STDERR_LIMIT,
                     ) {
-                        Ok(o) if out.exists() => compiler_outcome(o.code).map(|accepted|(out,accepted)),
+                        Ok(o) if out.exists() => {
+                            compiler_outcome(o.code).map(|accepted| (out, accepted))
+                        }
                         Ok(o) => Err(format!(
                             "{}: attoc wrote no facts (exit {:?}): {}",
                             f.rel,
@@ -381,7 +438,7 @@ fn update_inner(
     let mut reindexed = Vec::new();
     for ((f, bytes, sha), r) in todo.iter().zip(results) {
         let (facts, success) = r?;
-        let unit=read_facts(&facts)?;
+        let unit = read_facts(&facts)?;
         if unit.path != f.rel
             || unit.sha256 != *sha
             || unit.compiler != identity.compiler
@@ -406,7 +463,7 @@ fn update_inner(
     // Recheck the manifest before publication; not an immutable filesystem snapshot.
     let mut recheck = std::collections::BTreeMap::new();
     for f in scan(root)? {
-        recheck.insert(f.rel, hex_sha256(&read_bounded(&f.abs,SOURCE_LIMIT)?));
+        recheck.insert(f.rel, hex_sha256(&read_bounded(&f.abs, SOURCE_LIMIT)?));
     }
     if recheck != manifest {
         return Err("workspace changed during refresh; retry".into());
@@ -416,8 +473,16 @@ fn update_inner(
         .filter(|p| !manifest.contains_key(*p))
         .cloned()
         .collect();
-    if compiler_digest(&attoc)?!=digest{return Err("compiler changed during refresh; retry".into());}
-    let (rows, removed, generation) = crate::ingest::apply_refresh_with_identity(store,base,&prepared,&gone,Some(&refresh_identity))?;
+    if compiler_digest(&attoc)? != digest {
+        return Err("compiler changed during refresh; retry".into());
+    }
+    let (rows, removed, generation) = crate::ingest::apply_refresh_with_identity(
+        store,
+        base,
+        &prepared,
+        &gone,
+        Some(&refresh_identity),
+    )?;
     Ok(json!({
         "root": root.display().to_string(),
         "compiler_version": identity.compiler_version,
@@ -447,7 +512,7 @@ pub fn staleness(store: &Store, root: &Path) -> Result<Value> {
         match known.get(&f.rel) {
             None => unindexed.push(f.rel.clone()),
             Some((sha, _, _, _)) => {
-                let bytes=read_bounded(&f.abs,SOURCE_LIMIT)?;
+                let bytes = read_bounded(&f.abs, SOURCE_LIMIT)?;
                 if hex_sha256(&bytes) != *sha {
                     stale.push(f.rel.clone());
                 }
@@ -467,53 +532,77 @@ pub fn staleness(store: &Store, root: &Path) -> Result<Value> {
 }
 
 #[cfg(test)]
-mod admission_tests{
+mod admission_tests {
     use super::*;
-    #[test] fn only_semantic_rejection_exit_can_publish_rejected_facts(){
-        for code in -128..=255{
-            assert_eq!(compiler_outcome(Some(code)).ok(),match code{0=>Some(true),1=>Some(false),_=>None});
+    #[test]
+    fn only_semantic_rejection_exit_can_publish_rejected_facts() {
+        for code in -128..=255 {
+            assert_eq!(
+                compiler_outcome(Some(code)).ok(),
+                match code {
+                    0 => Some(true),
+                    1 => Some(false),
+                    _ => None,
+                }
+            );
         }
         assert!(compiler_outcome(None).is_err());
     }
-    #[test] fn probe_binds_path_hash_and_revision(){
-        let mut u=crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
-        u.path="probe.atto".into();u.sha256=hex_sha256(PROBE_SOURCE.as_bytes());u.outcome="accepted".into();u.diagnostic=None;
-        u.compiler_git_sha=Some("a".repeat(40));
-        u.records=vec![json!({"kind":"function","qname":"main"})];
-        assert!(validate_probe(&u,Some(0),Some(&"a".repeat(40))).is_ok());
-        assert!(validate_probe(&u,Some(0),Some(&"b".repeat(40))).is_err());
-        assert!(validate_probe(&u,Some(1),None).is_err());
-        u.sha256="0".repeat(64);assert!(validate_probe(&u,Some(0),None).is_err());
-        u.sha256=hex_sha256(PROBE_SOURCE.as_bytes());u.path="other.atto".into();
-        assert!(validate_probe(&u,Some(0),None).is_err());
-        u.path="probe.atto".into();u.records.clear();assert!(validate_probe(&u,Some(0),None).is_err());
+    #[test]
+    fn probe_binds_path_hash_and_revision() {
+        let mut u = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        u.path = "probe.atto".into();
+        u.sha256 = hex_sha256(PROBE_SOURCE.as_bytes());
+        u.outcome = "accepted".into();
+        u.diagnostic = None;
+        u.compiler_git_sha = Some("a".repeat(40));
+        u.records = vec![json!({"kind":"function","qname":"main"})];
+        assert!(validate_probe(&u, Some(0), Some(&"a".repeat(40))).is_ok());
+        assert!(validate_probe(&u, Some(0), Some(&"b".repeat(40))).is_err());
+        assert!(validate_probe(&u, Some(1), None).is_err());
+        u.sha256 = "0".repeat(64);
+        assert!(validate_probe(&u, Some(0), None).is_err());
+        u.sha256 = hex_sha256(PROBE_SOURCE.as_bytes());
+        u.path = "other.atto".into();
+        assert!(validate_probe(&u, Some(0), None).is_err());
+        u.path = "probe.atto".into();
+        u.records.clear();
+        assert!(validate_probe(&u, Some(0), None).is_err());
     }
-    #[test] fn read_cap_is_checked_at_boundary(){
-        let dir=std::env::temp_dir().join(format!("atto-index-input-cap-{}",std::process::id()));
-        std::fs::create_dir(&dir).unwrap();let p=dir.join("data");
-        std::fs::write(&p,b"1234").unwrap();
-        assert_eq!(read_bounded(&p,4).unwrap(),b"1234");
-        assert!(read_bounded(&p,3).is_err());
-        assert!(read_bounded(&dir,10).is_err());
+    #[test]
+    fn read_cap_is_checked_at_boundary() {
+        let dir = std::env::temp_dir().join(format!("atto-index-input-cap-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let p = dir.join("data");
+        std::fs::write(&p, b"1234").unwrap();
+        assert_eq!(read_bounded(&p, 4).unwrap(), b"1234");
+        assert!(read_bounded(&p, 3).is_err());
+        assert!(read_bounded(&dir, 10).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
-    #[test] fn scratch_is_private_and_removed_on_drop(){
-        let scratch=ScratchDir::new("atto-index-test").unwrap();
-        let path=scratch.path().to_path_buf();
+    #[test]
+    fn scratch_is_private_and_removed_on_drop() {
+        let scratch = ScratchDir::new("atto-index-test").unwrap();
+        let path = scratch.path().to_path_buf();
         assert!(path.is_dir());
-        #[cfg(unix)]{
+        #[cfg(unix)]
+        {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode()&0o777,0o700);
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
         }
         drop(scratch);
         assert!(!path.exists());
     }
-    #[test] fn scratch_collision_does_not_reuse_existing_directory(){
+    #[test]
+    fn scratch_collision_does_not_reuse_existing_directory() {
         // Drop must only remove the directory this guard created.
-        let scratch=ScratchDir::new("atto-index-test").unwrap();
-        let sentinel=scratch.path().join("sentinel");
-        std::fs::write(&sentinel,b"keep").unwrap();
-        let path=scratch.path().to_path_buf();
+        let scratch = ScratchDir::new("atto-index-test").unwrap();
+        let sentinel = scratch.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let path = scratch.path().to_path_buf();
         drop(scratch);
         assert!(!path.exists());
     }

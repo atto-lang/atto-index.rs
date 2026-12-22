@@ -208,11 +208,11 @@ impl Store {
         // URI that could redirect or reinterpret the target.
         let conn = Connection::open_with_flags(
             path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(err)?;
-        conn.busy_timeout(std::time::Duration::from_millis(250)).map_err(err)?;
+        conn.busy_timeout(std::time::Duration::from_millis(250))
+            .map_err(err)?;
         conn.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")
             .map_err(err)?;
         Ok(Store { conn })
@@ -258,7 +258,8 @@ impl Store {
 
     pub fn open_memory() -> Result<Store> {
         let conn = Connection::open_in_memory().map_err(err)?;
-        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;").map_err(err)?;
+        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")
+            .map_err(err)?;
         let s = Store { conn };
         s.migrate()?;
         Ok(s)
@@ -266,8 +267,12 @@ impl Store {
 
     fn migrate(&self) -> Result<()> {
         self.conn.execute_batch(DDL).map_err(err)?;
-        self.conn.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
-        self.conn.execute_batch(include_str!("../schema/error_inventory_v1.sql")).map_err(err)?;
+        self.conn
+            .execute_batch(include_str!("../schema/dependency_manifest_v1.sql"))
+            .map_err(err)?;
+        self.conn
+            .execute_batch(include_str!("../schema/error_inventory_v1.sql"))
+            .map_err(err)?;
         let v: Option<String> = self
             .conn
             .query_row(
@@ -315,10 +320,12 @@ impl Store {
         let next = Self::parse_generation(&raw)?
             .checked_add(1)
             .ok_or("index generation exhausted")?;
-        let changed = tx.execute(
-            "UPDATE meta SET value=?1 WHERE key='generation' AND value=?2",
-            params![next.to_string(), raw],
-        ).map_err(err)?;
+        let changed = tx
+            .execute(
+                "UPDATE meta SET value=?1 WHERE key='generation' AND value=?2",
+                params![next.to_string(), raw],
+            )
+            .map_err(err)?;
         if changed != 1 {
             return Err("index generation changed; retry".into());
         }
@@ -368,26 +375,45 @@ impl Store {
     }
 }
 
-
 #[cfg(test)]
 mod canonical_generation_regressions {
     use super::*;
 
     fn raw(store: &Store) -> String {
-        store.conn.query_row(
-            "SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)
-        ).unwrap()
+        store
+            .conn
+            .query_row("SELECT value FROM meta WHERE key='generation'", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
     }
 
     #[test]
     fn malformed_generation_is_never_normalized_or_advanced() {
         let mut store = Store::open_memory().unwrap();
-        for bad in ["bogus", "-1", "-0", "+1", "01", "1e3", " 1", "1 ", "",
-                    "9223372036854775808", "18446744073709551615"] {
-            store.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'", [bad]).unwrap();
+        for bad in [
+            "bogus",
+            "-1",
+            "-0",
+            "+1",
+            "01",
+            "1e3",
+            " 1",
+            "1 ",
+            "",
+            "9223372036854775808",
+            "18446744073709551615",
+        ] {
+            store
+                .conn
+                .execute("UPDATE meta SET value=?1 WHERE key='generation'", [bad])
+                .unwrap();
             assert!(store.generation().is_err(), "read accepted {bad:?}");
             let tx = store.conn.transaction().unwrap();
-            assert!(Store::bump_generation(&tx).is_err(), "write accepted {bad:?}");
+            assert!(
+                Store::bump_generation(&tx).is_err(),
+                "write accepted {bad:?}"
+            );
             // Even if the caller commits after the error, the generation was untouched.
             tx.commit().unwrap();
             assert_eq!(raw(&store), bad);
@@ -397,8 +423,13 @@ mod canonical_generation_regressions {
     #[test]
     fn maximum_generation_is_reachable_but_cannot_wrap_or_change() {
         let mut store = Store::open_memory().unwrap();
-        store.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'",
-            [(i64::MAX - 1).to_string()]).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE meta SET value=?1 WHERE key='generation'",
+                [(i64::MAX - 1).to_string()],
+            )
+            .unwrap();
         let tx = store.conn.transaction().unwrap();
         assert_eq!(Store::bump_generation(&tx).unwrap(), i64::MAX);
         tx.commit().unwrap();
@@ -416,7 +447,10 @@ mod canonical_generation_regressions {
         assert_eq!(Store::bump_generation(&tx).unwrap(), 1);
         tx.rollback().unwrap();
         assert_eq!(store.generation().unwrap(), 0);
-        store.conn.execute("DELETE FROM meta WHERE key='generation'", []).unwrap();
+        store
+            .conn
+            .execute("DELETE FROM meta WHERE key='generation'", [])
+            .unwrap();
         assert!(store.generation().is_err());
         let tx = store.conn.transaction().unwrap();
         assert!(Store::bump_generation(&tx).is_err());
@@ -442,8 +476,7 @@ mod canonical_generation_regressions {
         let reader = Store::open_readonly(&path).unwrap();
         assert_eq!(reader.generation().unwrap(), 0);
         drop(reader);
-        assert!(Store::open_readonly(std::path::Path::new("file:/no/such/index.sqlite"))
-            .is_err());
+        assert!(Store::open_readonly(std::path::Path::new("file:/no/such/index.sqlite")).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -462,7 +495,11 @@ mod canonical_generation_regressions {
         let path = root.join(".atto").join("index").join("static.sqlite");
         let store = Store::open(&path).unwrap();
         drop(store);
-        let dir_mode = std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777;
+        let dir_mode = std::fs::metadata(path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(dir_mode, 0o700);
         let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(file_mode, 0o600);
@@ -471,7 +508,10 @@ mod canonical_generation_regressions {
             sidecar.push(suffix);
             let p = std::path::PathBuf::from(sidecar);
             if p.exists() {
-                assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+                assert_eq!(
+                    std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
             }
         }
         let _ = std::fs::remove_dir_all(&root);

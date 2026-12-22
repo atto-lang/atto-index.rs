@@ -103,11 +103,11 @@ pub fn call_tool(
 ) -> Result<Value> {
     // Error flow owns its read transaction and must not nest it.
     if name == crate::error_query::TOOL {
-        return crate::error_query::query(store,a);
+        return crate::error_query::query(store, a);
     }
     if name == "execute_aql" {
-        let q=crate::aql::parse(crate::aql::Service::Index,crate::aql::query_text(a)?)?;
-        return call_tool(store,root,&q.name,&q.args);
+        let q = crate::aql::parse(crate::aql::Service::Index, crate::aql::query_text(a)?)?;
+        return call_tool(store, root, &q.name, &q.args);
     }
     if name == "atto_query" {
         if a.as_object().map(|o| o.len()) != Some(1) {
@@ -116,12 +116,23 @@ pub fn call_tool(
         return crate::web_queries::query(store, text(a, "query")?);
     }
     // Coverage helpers already own their complete multi-database read transaction.
-    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links") {
-        return call_tool_snapshot(store,root,name,a);
+    if matches!(
+        name,
+        "atto_index_coverage_manifest"
+            | "atto_index_coverage_maps"
+            | "atto_index_coverage_gaps"
+            | "atto_index_coverage_links"
+    ) {
+        return call_tool_snapshot(store, root, name, a);
     }
-    store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
+    store.read_snapshot(|store| call_tool_snapshot(store, root, name, a))
 }
-fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Value)->Result<Value>{
+fn call_tool_snapshot(
+    store: &Store,
+    root: Option<&std::path::Path>,
+    name: &str,
+    a: &Value,
+) -> Result<Value> {
     let ix = Index::new(&store.conn);
     match name {
         "atto_index_resolve" => ix.resolve_tool(text(a, "target")?, num(a, "limit", 20)),
@@ -195,7 +206,12 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
         }
         "atto_index_coverage_links" => {
             let (after, limit) = coverage_args(a, true)?;
-            crate::coverage::links(store, text(a, "map_id")?, after.as_i64().unwrap_or(-1), limit)
+            crate::coverage::links(
+                store,
+                text(a, "map_id")?,
+                after.as_i64().unwrap_or(-1),
+                limit,
+            )
         }
         "atto_index_coverage_gaps" => {
             let (after, limit) = coverage_args(a, true)?;
@@ -206,7 +222,9 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
                 limit,
             )
         }
-        "atto_index_similar" => crate::vector::similar(&store.conn, text(a, "query")?, num(a, "limit", 10)),
+        "atto_index_similar" => {
+            crate::vector::similar(&store.conn, text(a, "query")?, num(a, "limit", 10))
+        }
         "atto_index_status" => {
             let mut v = ix.status()?;
             if let Some(r) = root {
@@ -301,11 +319,25 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         };
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-        if req.get("jsonrpc").and_then(Value::as_str)!=Some("2.0") || method.is_empty() {
-            reply(&mut stdout,&id.unwrap_or(Value::Null),Err((-32600,"invalid request".into()))).map_err(crate::err)?;continue;
+        if req.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || method.is_empty() {
+            reply(
+                &mut stdout,
+                &id.unwrap_or(Value::Null),
+                Err((-32600, "invalid request".into())),
+            )
+            .map_err(crate::err)?;
+            continue;
         }
         let Some(id) = id else { continue };
-        if !id.is_string() && !id.is_number() {reply(&mut stdout,&Value::Null,Err((-32600,"invalid request ID".into()))).map_err(crate::err)?;continue;}
+        if !id.is_string() && !id.is_number() {
+            reply(
+                &mut stdout,
+                &Value::Null,
+                Err((-32600, "invalid request ID".into())),
+            )
+            .map_err(crate::err)?;
+            continue;
+        }
         let result = match method {
             "initialize" => Ok(json!({
                 "protocolVersion": match req.pointer("/params/protocolVersion").and_then(Value::as_str) {Some("2025-03-26")=>"2025-03-26",_=>"2025-06-18"},

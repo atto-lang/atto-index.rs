@@ -151,7 +151,9 @@ impl<'a> Index<'a> {
             &[&suffix],
         )?;
         if rows.len() > 1 {
-            return Err(format!("ambiguous source path '{p}'; use the full indexed unit path"));
+            return Err(format!(
+                "ambiguous source path '{p}'; use the full indexed unit path"
+            ));
         }
         Ok(rows.first().map(|r| sv(r, "path").to_string()))
     }
@@ -180,12 +182,23 @@ impl<'a> Index<'a> {
         }
         if let Some((path, rest)) = input.rsplit_once(".atto:") {
             let mut parts = rest.split(':');
-            let line = parts.next().and_then(|s| s.parse::<i64>().ok())
-                .filter(|n| *n > 0).ok_or("invalid source line")?;
-            let col = parts.next().map(|s| {
-                s.parse::<i64>().ok().filter(|n| *n > 0).ok_or("invalid source column")
-            }).transpose()?;
-            if parts.next().is_some() { return Err("invalid source location".into()); }
+            let line = parts
+                .next()
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|n| *n > 0)
+                .ok_or("invalid source line")?;
+            let col = parts
+                .next()
+                .map(|s| {
+                    s.parse::<i64>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or("invalid source column")
+                })
+                .transpose()?;
+            if parts.next().is_some() {
+                return Err("invalid source location".into());
+            }
             let p = format!("{path}.atto");
             if let Some(unit) = self.unit_for_path(&p)? {
                 return Ok(vec![Target::Location { unit, line, col }]);
@@ -901,7 +914,10 @@ impl<'a> Index<'a> {
             if !backward {
                 // Control dependence: statements under guards that read `n`.
                 let pat = format!("%\"{}\"%", like_escape(&n.replace('"', "")));
-                for gr in self.all("SELECT g.key FROM guards g WHERE g.reads LIKE ?1 ESCAPE '\\'", &[&pat])? {
+                for gr in self.all(
+                    "SELECT g.key FROM guards g WHERE g.reads LIKE ?1 ESCAPE '\\'",
+                    &[&pat],
+                )? {
                     let gk = sv(&gr, "key").to_string();
                     for s in self.all("SELECT s.line, u.path unit FROM sites s JOIN units u ON u.id=s.unit_id WHERE s.guard=?1", &[&gk])? {
                         lines.insert((sv(&s, "unit").to_string(), iv(&s, "line")));

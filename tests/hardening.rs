@@ -30,7 +30,9 @@ fn bin() -> Command {
 }
 
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
 }
 
 fn stderr(out: &std::process::Output) -> String {
@@ -86,14 +88,24 @@ fn cli_rejects_invalid_jobs_and_unrecognized_serve_arguments() {
         .unwrap();
     assert!(!out.status.success());
     assert!(stderr(&out).contains("--jobs"), "{}", stderr(&out));
-    assert!(!db.exists(), "invalid arguments must fail before opening the index");
+    assert!(
+        !db.exists(),
+        "invalid arguments must fail before opening the index"
+    );
 
     let db = t.0.join("mcp.sqlite");
     atto_index::store::Store::open(&db).unwrap();
     for args in [
         vec!["serve", "--mcp", "--db", db.to_str().unwrap(), "--bogus"],
         vec!["serve", "--mcp", "--db", db.to_str().unwrap(), "--mcp"],
-        vec!["serve", "--mcp", "--db", db.to_str().unwrap(), "--attach", "bogus"],
+        vec![
+            "serve",
+            "--mcp",
+            "--db",
+            db.to_str().unwrap(),
+            "--attach",
+            "bogus",
+        ],
         vec!["status", "--db", db.to_str().unwrap(), "--attach", "bogus"],
         vec!["status", "--db", db.to_str().unwrap(), "extra"],
     ] {

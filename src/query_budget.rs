@@ -20,10 +20,13 @@ pub(crate) fn run<T, E>(
 ) -> Result<T, E> {
     let start = Instant::now();
     let mut left = ticks;
-    conn.progress_handler(1000, Some(move || {
-        left = left.saturating_sub(1);
-        left == 0 || start.elapsed() >= time
-    }));
+    conn.progress_handler(
+        1000,
+        Some(move || {
+            left = left.saturating_sub(1);
+            left == 0 || start.elapsed() >= time
+        }),
+    );
     let _reset = Reset(conn);
     query()
 }
@@ -40,7 +43,9 @@ mod tests {
                 [], |r| r.get::<_, i64>(0),
             )
         });
-        assert!(matches!(result, Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::OperationInterrupted));
+        assert!(
+            matches!(result, Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::OperationInterrupted)
+        );
         let sum = conn.query_row(
             "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000) SELECT SUM(x) FROM n",
             [], |r| r.get::<_, i64>(0),

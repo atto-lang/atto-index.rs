@@ -231,7 +231,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.code, Some(0));
-        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
         assert!(out.stdout_truncated);
         assert!(out.stdout_string().is_err());
     }

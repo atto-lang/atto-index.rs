@@ -20,7 +20,7 @@ fn vectors_are_populated_by_ingest_and_similar_finds_functions() {
         .unwrap();
     assert!(n > 0, "ingest must embed function signatures");
     let v = atto_index::vector::similar(&store.conn, "payable", 10).unwrap();
-    assert!(v["results"].as_array().unwrap().len() > 0);
+    assert!(!v["results"].as_array().unwrap().is_empty());
     assert!(v["dim"].as_u64().unwrap() >= 8);
     // Empty query is rejected, not silently scored.
     assert!(atto_index::vector::similar(&store.conn, "  ", 10).is_err());
@@ -55,12 +55,24 @@ fn jev_fusion_ranks_vector_signal_above_lexical_only() {
         provider_profile: [4; 32],
     };
     let a = Candidate {
-        key: "a".into(), workspace: scope.workspace, snapshot: scope.snapshot, input: [5; 32],
-        lexical_rank: Some(1), vector_rank: None, ontology_rank: None, decision: None,
+        key: "a".into(),
+        workspace: scope.workspace,
+        snapshot: scope.snapshot,
+        input: [5; 32],
+        lexical_rank: Some(1),
+        vector_rank: None,
+        ontology_rank: None,
+        decision: None,
     };
     let b = Candidate {
-        key: "b".into(), workspace: scope.workspace, snapshot: scope.snapshot, input: [5; 32],
-        lexical_rank: Some(2), vector_rank: Some(1), ontology_rank: None, decision: None,
+        key: "b".into(),
+        workspace: scope.workspace,
+        snapshot: scope.snapshot,
+        input: [5; 32],
+        lexical_rank: Some(2),
+        vector_rank: Some(1),
+        ontology_rank: None,
+        decision: None,
     };
     let ranked = rank(&scope, vec![a, b], 2, false).unwrap();
     assert_eq!(ranked[0].candidate.key, "b");

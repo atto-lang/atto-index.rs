@@ -5,11 +5,7 @@ use atto_index::dependencies::{
 use std::collections::{BTreeMap, BTreeSet};
 
 fn fingerprints(bits: u8) -> Fingerprints {
-    Fingerprints::new(
-        &[bits & 1],
-        &[(bits >> 1) & 1],
-        &[(bits >> 2) & 1],
-    )
+    Fingerprints::new(&[bits & 1], &[(bits >> 1) & 1], &[(bits >> 2) & 1])
 }
 
 fn entry(bits: u8) -> Entry {
@@ -43,11 +39,14 @@ fn fixture(mask: u8, bits: u8) -> Manifest {
     .enumerate()
     {
         if mask & (1 << i) != 0 {
-            m.get_mut("consumer").unwrap().dependencies.insert(Dependency {
-                target: "provider".into(),
-                dimension,
-                consumed: consumed(&p, dimension),
-            });
+            m.get_mut("consumer")
+                .unwrap()
+                .dependencies
+                .insert(Dependency {
+                    target: "provider".into(),
+                    dimension,
+                    consumed: consumed(&p, dimension),
+                });
         }
     }
     m
@@ -81,7 +80,10 @@ fn body_change_does_not_require_interface_only_consumer() {
     let old = fixture(1, 0);
     let new = fixture(1, 2);
     let receipts = BTreeSet::from(["provider".into()]);
-    assert_eq!(verify_dimension_transition(&old, &new, &receipts).unwrap(), receipts);
+    assert_eq!(
+        verify_dimension_transition(&old, &new, &receipts).unwrap(),
+        receipts
+    );
     let old = fixture(2, 0);
     let new = fixture(2, 2);
     assert!(verify_dimension_transition(&old, &new, &receipts).is_err());
