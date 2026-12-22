@@ -35,7 +35,12 @@ fn one(h: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     Some(v)
 }
 fn same_secret(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |n,(x,y)| n | (x ^ y)) == 0
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff = (a.len() ^ b.len()) as u8;
+    for i in 0..a.len().max(b.len()) {
+        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
+    }
+    diff == 0
 }
 fn authorize(a: &App, req: &Request) -> Result<(), StatusCode> {
     let h = req.headers();
@@ -153,6 +158,14 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn secret_comparison_checks_length_and_content() {
+        assert!(same_secret("Bearer session", "Bearer session"));
+        assert!(!same_secret("Bearer session", "Bearer sessioN"));
+        assert!(!same_secret("Bearer session", "Bearer session-extra"));
+        assert!(!same_secret("", "x"));
+        assert!(same_secret("", ""));
     }
     #[test]
     fn duplicate_security_headers_rejected() {

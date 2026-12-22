@@ -10,8 +10,10 @@
 //!
 //! Nothing outside the changed units is rewritten.
 
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, UNIX_EPOCH};
 use std::io::Read;
 use rusqlite::OptionalExtension;
@@ -19,6 +21,7 @@ use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::process;
 use crate::store::Store;
 use crate::{err, Result};
 
@@ -35,6 +38,58 @@ pub struct UpdateOptions {
 
 pub fn default_db(root: &Path) -> PathBuf {
     root.join(".atto").join("index").join("static.sqlite")
+}
+
+pub const MAX_JOBS: usize = 64;
+
+/// Owner-private temporary directory removed on drop. Creation is atomic
+/// (`create_dir`, never following an existing path) with mode 0700 on Unix.
+pub(crate) struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    pub(crate) fn new(prefix: &str) -> Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut last: Option<std::io::Error> = None;
+        for _ in 0..8 {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let entropy = std::collections::hash_map::RandomState::new().hash_one((
+                stamp,
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+            ));
+            let path = std::env::temp_dir().join(format!(
+                "{prefix}-{}-{entropy:016x}",
+                std::process::id()
+            ));
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
+                Ok(()) => return Ok(ScratchDir(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+                Err(e) => return Err(err(e)),
+            }
+        }
+        Err(err(last.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::AlreadyExists, "scratch directory unavailable")
+        })))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// `ATTOC` env var, else `attoc` on PATH.
@@ -122,17 +177,28 @@ fn compiler_digest(path:&Path)->Result<String>{
     loop{let n=file.read(&mut buffer).map_err(err)?;if n==0{break;}hasher.update(&buffer[..n]);}
     Ok(format!("{:x}",hasher.finalize()))
 }
-const SOURCE_LIMIT:usize=16*1024*1024;
-const FACTS_LIMIT:usize=64*1024*1024;
-const PROBE_SOURCE:&str="fnc main(): int {\n  return 0;\n}\n";
+pub(crate) const SOURCE_LIMIT: usize = 16 * 1024 * 1024;
+pub(crate) const FACTS_LIMIT: usize = 64 * 1024 * 1024;
+const PROBE_SOURCE: &str = "fnc main(): int {\n  return 0;\n}\n";
 
-fn read_bounded(path:&Path,limit:usize)->Result<Vec<u8>>{
-    let file=std::fs::File::open(path).map_err(err)?;
-    if !file.metadata().map_err(err)?.is_file(){return Err("expected regular file".into());}
-    let mut bytes=Vec::new();
-    file.take((limit+1) as u64).read_to_end(&mut bytes).map_err(err)?;
-    if bytes.len()>limit{return Err(format!("{} exceeds input budget of {limit} bytes",path.display()));}
+pub(crate) fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file = std::fs::File::open(path).map_err(err)?;
+    if !file.metadata().map_err(err)?.is_file() {
+        return Err("expected regular file".into());
+    }
+    let mut bytes = Vec::new();
+    file.take((limit + 1) as u64).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len() > limit {
+        return Err(format!(
+            "{} exceeds input budget of {limit} bytes",
+            path.display()
+        ));
+    }
     Ok(bytes)
+}
+
+pub(crate) fn read_text_bounded(path: &Path, limit: usize) -> Result<String> {
+    String::from_utf8(read_bounded(path, limit)?).map_err(|_| "expected UTF-8 text".into())
 }
 fn read_facts(path:&Path)->Result<crate::facts::Unit>{
     let bytes=read_bounded(path,FACTS_LIMIT)?;
@@ -168,7 +234,13 @@ pub(crate) fn attoc_version(
     if let Some(sha) = git_sha {
         cmd.arg("--compiler-git-sha").arg(sha);
     }
-    let status = cmd.output().map_err(|e| {
+    let status = process::run_bounded(
+        &mut cmd,
+        process::COMPILER_TIMEOUT,
+        None,
+        process::STDERR_LIMIT,
+    )
+    .map_err(|e| {
         format!(
             "cannot run attoc '{}': {e} (set --attoc or ATTOC)",
             attoc.display()
@@ -178,11 +250,11 @@ pub(crate) fn attoc_version(
         return Err(format!(
             "attoc '{}' does not support --index: {}",
             attoc.display(),
-            String::from_utf8_lossy(&status.stderr).trim()
+            status.stderr_lossy()
         ));
     }
     let unit=read_facts(&out)?;
-    validate_probe(&unit,status.status.code(),git_sha)?;
+    validate_probe(&unit,status.code,git_sha)?;
     Ok(unit)
 }
 
@@ -192,15 +264,8 @@ pub fn update(store: &mut Store, opts: &UpdateOptions) -> Result<Value> {
         .root
         .canonicalize()
         .map_err(|e| format!("{}: {e}", opts.root.display()))?;
-    let scratch = std::env::temp_dir().join(format!(
-        "atto-index-{}-{}",
-        std::process::id(),
-        t0.elapsed().as_nanos()
-    ));
-    std::fs::create_dir(&scratch).map_err(err)?;
-    let result = update_inner(store, opts, &root, &scratch, t0);
-    let _ = std::fs::remove_dir_all(&scratch);
-    result
+    let scratch = ScratchDir::new("atto-index")?;
+    update_inner(store, opts, &root, scratch.path(), t0)
 }
 
 fn update_inner(
@@ -259,7 +324,7 @@ fn update_inner(
         todo.push((f, bytes, sha));
     }
     // Compile changed units in parallel; ingest serially (one writer).
-    let jobs = opts.jobs.max(1);
+    let jobs = opts.jobs.clamp(1, MAX_JOBS);
     let results: Vec<Compiled> = {
         let next = std::sync::atomic::AtomicUsize::new(0);
         let slots: Vec<std::sync::Mutex<Option<Compiled>>> =
@@ -284,13 +349,18 @@ fn update_inner(
                     if let Some(sha) = &opts.compiler_git_sha {
                         cmd.arg("--compiler-git-sha").arg(sha);
                     }
-                    let r = match cmd.output() {
-                        Ok(o) if out.exists() => compiler_outcome(o.status.code()).map(|accepted|(out,accepted)),
+                    let r = match process::run_bounded(
+                        &mut cmd,
+                        process::COMPILER_TIMEOUT,
+                        None,
+                        process::STDERR_LIMIT,
+                    ) {
+                        Ok(o) if out.exists() => compiler_outcome(o.code).map(|accepted|(out,accepted)),
                         Ok(o) => Err(format!(
                             "{}: attoc wrote no facts (exit {:?}): {}",
                             f.rel,
-                            o.status.code(),
-                            String::from_utf8_lossy(&o.stderr).trim()
+                            o.code,
+                            o.stderr_lossy()
                         )),
                         Err(e) => Err(format!("{}: cannot run attoc: {e}", f.rel)),
                     };
@@ -426,5 +496,25 @@ mod admission_tests{
         assert!(read_bounded(&p,3).is_err());
         assert!(read_bounded(&dir,10).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test] fn scratch_is_private_and_removed_on_drop(){
+        let scratch=ScratchDir::new("atto-index-test").unwrap();
+        let path=scratch.path().to_path_buf();
+        assert!(path.is_dir());
+        #[cfg(unix)]{
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode()&0o777,0o700);
+        }
+        drop(scratch);
+        assert!(!path.exists());
+    }
+    #[test] fn scratch_collision_does_not_reuse_existing_directory(){
+        // Drop must only remove the directory this guard created.
+        let scratch=ScratchDir::new("atto-index-test").unwrap();
+        let sentinel=scratch.path().join("sentinel");
+        std::fs::write(&sentinel,b"keep").unwrap();
+        let path=scratch.path().to_path_buf();
+        drop(scratch);
+        assert!(!path.exists());
     }
 }

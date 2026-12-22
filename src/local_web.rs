@@ -48,7 +48,27 @@ fn request(s:&mut TcpStream)->io::Result<Request>{
     Ok(Request{method,path,headers,body:data.split_off(head)})
 }
 fn token_valid(s:&str)->bool{(32..=128).contains(&s.len())&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')}
-fn equal(a:&str,b:&str)->bool{a.len()==b.len()&&a.bytes().zip(b.bytes()).fold(0u8,|d,(x,y)|d|(x^y))==0}
+fn equal(a:&str,b:&str)->bool{
+    let (a,b)=(a.as_bytes(),b.as_bytes());
+    let mut d=(a.len()^b.len()) as u8;
+    for i in 0..a.len().max(b.len()){
+        let x=a.get(i).copied().unwrap_or(0);
+        let y=b.get(i).copied().unwrap_or(0);
+        d|=x^y;
+    }
+    d==0
+}
+fn escape_html(s:&str)->String{
+    let mut out=String::with_capacity(s.len());
+    for c in s.chars(){match c{
+        '&'=>out.push_str("&amp;"),'<'=>out.push_str("&lt;"),'>'=>out.push_str("&gt;"),
+        '"'=>out.push_str("&quot;"),'\''=>out.push_str("&#39;"),_=>out.push(c),
+    }}
+    out
+}
+fn index_html(title:&str)->String{
+    include_str!("web/index.html").replace("ATTO_TITLE",&escape_html(title))
+}
 fn host(r:&Request,port:u16)->bool{r.headers.get("host").is_some_and(|h|h==&format!("127.0.0.1:{port}")||h==&format!("localhost:{port}"))}
 fn authorized(r:&Request,port:u16,token:&str)->bool{
     host(r,port)&&r.headers.get("origin").is_some_and(|o|o==&format!("http://{}",r.headers["host"]))
@@ -57,7 +77,7 @@ fn authorized(r:&Request,port:u16,token:&str)->bool{
     &&r.headers.get("sec-fetch-site").is_none_or(|v|v=="same-origin")
 }
 fn send(s:&mut TcpStream,status:&str,ty:&str,body:&[u8])->io::Result<()>{
-    let head=format!("HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n\r\n",body.len());
+    let head=format!("HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n\r\n",body.len());
     let end=Instant::now()+Duration::from_secs(3);
     for mut bytes in [head.as_bytes(),body]{
         while !bytes.is_empty(){s.set_write_timeout(Some(remaining(end)?))?;let n=s.write(bytes)?;if n==0{return Err(invalid("closed socket"));}bytes=&bytes[n..];}
@@ -80,7 +100,7 @@ fn handle(s:&mut TcpStream,port:u16,token:&str,title:&str,schema:&Value,query:&i
     let r=match request(s){Ok(r)=>r,Err(_)=>return send(s,"400 Bad Request","text/plain",b"invalid request")};
     if !host(&r,port){return send(s,"403 Forbidden","text/plain",b"invalid host");}
     match (r.method.as_str(),r.path.as_str()){
-        ("GET","/")=>send(s,"200 OK","text/html; charset=utf-8",include_str!("web/index.html").replace("ATTO_TITLE",title).as_bytes()),
+        ("GET","/")=>send(s,"200 OK","text/html; charset=utf-8",index_html(title).as_bytes()),
         ("GET","/app.js")=>send(s,"200 OK","text/javascript; charset=utf-8",include_bytes!("web/app.js")),
         ("GET","/style.css")=>send(s,"200 OK","text/css; charset=utf-8",include_bytes!("web/style.css")),
         ("POST","/api/schema"|"/api/query")=>{
@@ -110,6 +130,17 @@ pub fn serve(port:u16,title:&str,schema:Value,query:impl Fn(&str)->Result<Value,
         for b in ["GET / HTTP/1.1\r\nHost: a\r\nhost: b\r\n\r\n","POST /api/query HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n","POST /api/query HTTP/1.1\r\nContent-Length: 999999\r\n\r\n","GET /?x HTTP/1.1\r\n\r\n","GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n"]{assert!(parse_head(b.as_bytes()).is_err());}
     }
     #[test]fn bounded_output(){let mut w=Capped(Vec::new());assert!(w.write_all(&vec![0;RESPONSE]).is_ok());assert!(w.write_all(&[0]).is_err());}
+    #[test]fn comparison_is_length_and_content_exact(){
+        assert!(equal("",""));assert!(!equal("a",""));assert!(!equal("","a"));
+        assert!(equal("same-token","same-token"));assert!(!equal("same-token","same-tokeN"));
+        assert!(!equal("prefix","prefix-extra"));
+    }
+    #[test]fn title_is_html_escaped_in_index(){
+        let html=index_html(r#"<script>alert("x")</script>&'"#);
+        assert!(!html.contains("<script>alert"));
+        assert!(html.contains("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;&amp;&#39;"));
+        assert!(index_html("AttoIndex").contains("AttoIndex"));
+    }
     #[test]fn auth_matrix(){
         let token="x".repeat(40);
         for h in [false,true]{for o in [false,true]{for a in [false,true]{for c in [false,true]{for f in [false,true]{
@@ -154,6 +185,24 @@ mod socket_tests {
         assert!(exchange(&origin,&token,r#"{"query":"FROM coverage.maps"}"#).starts_with("HTTP/1.1 400"));
         let out=exchange(&origin,&token,r#""FROM coverage.maps""#);
         assert!(out.starts_with("HTTP/1.1 200"));assert!(out.contains(r#"{"data":[{"ok":true}]}"#));
+        assert!(out.contains("X-Frame-Options: DENY"));assert!(out.contains("Permissions-Policy: camera=()"));
+        worker.join().unwrap();
+    }
+    #[test]
+    fn index_page_escapes_untrusted_title() {
+        let listener=TcpListener::bind((std::net::Ipv4Addr::LOCALHOST,0)).unwrap();
+        let port=listener.local_addr().unwrap().port();
+        let worker=std::thread::spawn(move||{
+            let (mut socket,_)=listener.accept().unwrap();
+            handle(&mut socket,port,"x","<b>t</b>", &json!({}), &|_|Ok(json!({}))).unwrap();
+        });
+        let mut s=TcpStream::connect((std::net::Ipv4Addr::LOCALHOST,port)).unwrap();
+        write!(s,"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
+        s.shutdown(Shutdown::Write).unwrap();
+        let mut out=String::new();s.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 200"));
+        assert!(out.contains("&lt;b&gt;t&lt;/b&gt;"));
+        assert!(!out.contains("<b>t</b>"));
         worker.join().unwrap();
     }
 }

@@ -34,6 +34,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::facts::Unit;
+use crate::update::ScratchDir;
 use crate::{err, Result};
 
 pub struct PrOptions {
@@ -73,14 +74,16 @@ fn git_command(repo: &Path) -> Command {
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<(i32, String)> {
-    let o = git_command(repo)
-        .args(args)
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
-    Ok((
-        o.status.code().unwrap_or(-1),
-        String::from_utf8(o.stdout).map_err(err)?,
-    ))
+    let mut cmd = git_command(repo);
+    cmd.args(args);
+    let o = crate::process::run_bounded(
+        &mut cmd,
+        crate::process::GIT_TIMEOUT,
+        Some(crate::process::DEFAULT_STDOUT_LIMIT),
+        crate::process::STDERR_LIMIT,
+    )
+    .map_err(|e| format!("git: {e}"))?;
+    Ok((o.code.unwrap_or(-1), o.stdout_string()?))
 }
 
 fn git_ok(repo: &Path, args: &[&str]) -> Result<String> {
@@ -132,28 +135,6 @@ fn compiler_digest(path: &Path) -> Result<String> {
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "atto-index-pr-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(err)?
-                .as_nanos(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).map_err(err)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn cache_key(blob: &str, path: &str, identity: &Unit, binary: &str) -> String {
     hex(json!([
         "closed-pr-facts-v2",
@@ -179,6 +160,29 @@ fn validate_facts(text: &str, source: &str, path: &str, identity: &Unit) -> Resu
     Ok(unit)
 }
 
+fn valid_blob_sha(s: &str) -> bool {
+    matches!(s.len(), 40 | 64)
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Source paths are joined below the private scratch directory and passed to
+/// the compiler. Only relative, traversal-free `.atto` paths are admitted.
+fn safe_repo_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.len() > 4096
+        || path.starts_with('-')
+        || path.contains("//")
+        || !path.ends_with(".atto")
+    {
+        return false;
+    }
+    if path.chars().any(|c| c.is_control() || c == '\\' || c == ':') {
+        return false;
+    }
+    path.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
 /// `.atto` files of a commit: path -> blob sha.
 fn atto_blobs(repo: &Path, commit: &str) -> Result<BTreeMap<String, String>> {
     let out = git_ok(repo, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
@@ -200,9 +204,12 @@ fn atto_blobs(repo: &Path, commit: &str) -> Result<BTreeMap<String, String>> {
         }
         if path.ends_with(".atto") {
             crate::facts::validate_unit_path(path)?;
-            if path.starts_with('-') { return Err("option-like source path unsupported".into()); }
-            if parts[1] != "blob" || !matches!(parts[0], "100644" | "100755") {
-                return Err(format!("{path}: unsupported source tree entry"));
+            if !safe_repo_path(path)
+                || parts[1] != "blob"
+                || !matches!(parts[0], "100644" | "100755")
+                || !valid_blob_sha(parts[2])
+            {
+                return Err(format!("{path:?}: unsupported source tree entry"));
             }
             if !valid_oid(parts[2]) || m.insert(path.to_string(), parts[2].to_string()).is_some() {
                 return Err("invalid or duplicate Git blob identity".into());
@@ -226,20 +233,28 @@ fn facts_for(
     blob: &str,
     scratch: &Path,
 ) -> Result<Facts> {
+    if !safe_repo_path(path) || !valid_blob_sha(blob) {
+        return Err("invalid source tree path or blob id".into());
+    }
     // Read and verify the source even on cache hits. A blob-keyed filename
     // alone is not evidence that its contents belong to this compiler input.
-    let o = git_command(&opts.repo)
-        .args(["cat-file", "blob", blob])
-        .output()
-        .map_err(err)?;
-    if !o.status.success() {
+    let mut cat = git_command(&opts.repo);
+    cat.args(["cat-file", "blob", blob]);
+    let o = crate::process::run_bounded(
+        &mut cat,
+        crate::process::GIT_TIMEOUT,
+        Some(crate::update::SOURCE_LIMIT),
+        crate::process::STDERR_LIMIT,
+    )
+    .map_err(|e| format!("{path}: {e}"))?;
+    if o.code != Some(0) {
         return Err(format!("cannot read blob {blob} ({path})"));
     }
-    let source = String::from_utf8(o.stdout).map_err(err)?;
+    let source = o.stdout_string().map_err(|e| format!("{path}: {e}"))?;
     let key = cache_key(blob, path, identity, binary);
     let cached = opts.cache.join(format!("{key}.jsonl"));
     if cached.exists() {
-        let text = std::fs::read_to_string(&cached).map_err(err)?;
+        let text = crate::update::read_text_bounded(&cached, crate::update::FACTS_LIMIT)?;
         let unit = validate_facts(&text, &source, path, identity)?;
         return Ok(Facts { unit, source });
     }
@@ -249,32 +264,38 @@ fn facts_for(
     std::fs::create_dir_all(src.parent().unwrap_or(&dir)).map_err(err)?;
     std::fs::write(&src, source.as_bytes()).map_err(err)?;
     let out = dir.join("facts.jsonl");
-    let r = Command::new(compiler)
+    let mut compile = Command::new(compiler);
+    compile
         .current_dir(&dir)
         .arg("--check")
         .arg(path)
         .arg("--index")
         .arg(&out)
         .arg("--index-unit")
-        .arg(path)
-        .output()
-        .map_err(|e| format!("attoc: {e}"))?;
+        .arg(path);
+    let r = crate::process::run_bounded(
+        &mut compile,
+        crate::process::COMPILER_TIMEOUT,
+        None,
+        crate::process::STDERR_LIMIT,
+    )
+    .map_err(|e| format!("attoc: {e}"))?;
     if !out.exists() {
         return Err(format!(
             "{path}: attoc wrote no facts: {}",
-            String::from_utf8_lossy(&r.stderr).trim()
+            r.stderr_lossy()
         ));
     }
-    let text = std::fs::read_to_string(&out).map_err(err)?;
+    let text = crate::update::read_text_bounded(&out, crate::update::FACTS_LIMIT)?;
     let unit = validate_facts(&text, &source, path, identity)?;
     let expected = if unit.outcome == "accepted" { 0 } else { 1 };
-    if r.status.code() != Some(expected) {
+    if r.code != Some(expected) {
         return Err(format!("{path}: compiler exit does not match fact outcome"));
     }
     if compiler_digest(compiler)? != binary {
         return Err("compiler changed during PR analysis; retry".into());
     }
-    std::fs::create_dir_all(&opts.cache).map_err(err)?;
+    crate::store::create_private_dir_all(&opts.cache)?;
     // Publish the complete validated cache record atomically on the same
     // filesystem; an interrupted write must not become a cache hit.
     let tmp = opts.cache.join(format!(
@@ -284,11 +305,14 @@ fn facts_for(
     ));
     let published = (|| -> Result<()> {
         use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(err)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut f = options.open(&tmp).map_err(err)?;
         f.write_all(text.as_bytes()).map_err(err)?;
         f.sync_all().map_err(err)?;
         drop(f);
@@ -647,14 +671,16 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
     }
     let mb = unique_merge_base(
         &git_ok(&opts.repo, &["merge-base", "--all", &base, &head])?, base.len())?;
-    let scratch = Scratch::new()?;
+    let scratch = ScratchDir::new("atto-index-pr")?;
+    let scratch = scratch.path();
     let compiler = resolve_compiler(&opts.attoc)?;
     let binary = compiler_digest(&compiler)?;
-    let identity = crate::update::attoc_version(&compiler, &scratch.0, None)?;
+    let identity = crate::update::attoc_version(&compiler, scratch, None)?;
+    let impact_depth = opts.impact_depth.clamp(1, 64);
     (|| -> Result<Value> {
-        let s_mb = side(opts, &compiler, &identity, &binary, &mb, &scratch.0)?;
-        let s_base = side(opts, &compiler, &identity, &binary, &base, &scratch.0)?;
-        let s_head = side(opts, &compiler, &identity, &binary, &head, &scratch.0)?;
+        let s_mb = side(opts, &compiler, &identity, &binary, &mb, scratch)?;
+        let s_base = side(opts, &compiler, &identity, &binary, &base, scratch)?;
+        let s_head = side(opts, &compiler, &identity, &binary, &head, scratch)?;
         if compiler_digest(&compiler)? != binary {
             return Err("compiler changed during PR analysis; retry".into());
         }
@@ -670,7 +696,7 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
         let ix = crate::query::Index::new(&store.conn);
         let mut impact = Vec::new();
         for k in ["added", "modified"].iter().flat_map(|field| keys(&head_changes, field)).collect::<BTreeSet<_>>() {
-            if let Ok(t) = ix.call_tree(&k, true, opts.impact_depth, 100) {
+            if let Ok(t) = ix.call_tree(&k, true, impact_depth, 100) {
                 impact.push(json!({"fn": k, "callers": t["edges"], "truncated":t["truncated"], "partial_coverage":t["partial_coverage"]}));
             }
         }
@@ -842,6 +868,24 @@ mod cache_tests {
         assert!(unique_merge_base("", 40).is_err());
         assert!(unique_merge_base(&"A".repeat(40), 40).is_err());
         assert!(unique_merge_base(&"a".repeat(64), 40).is_err());
+    }
+
+    #[test]
+    fn source_tree_paths_and_blob_ids_are_strictly_validated() {
+        let oid = "a".repeat(40);
+        assert!(valid_blob_sha(&oid));
+        assert!(valid_blob_sha(&"b".repeat(64)));
+        assert!(!valid_blob_sha(&oid.to_uppercase()));
+        assert!(!valid_blob_sha("--help"));
+        assert!(!valid_blob_sha(&"a".repeat(39)));
+        assert!(safe_repo_path("src/pay.atto"));
+        assert!(safe_repo_path("a/b-c_d/e.atto"));
+        for bad in [
+            "", "../x.atto", "a/../../x.atto", "a/./b.atto", "/abs.atto", "C:/x.atto",
+            "a\\b.atto", "-x.atto", "src/pay.atto.txt", "src//pay.atto", "src/pay\n.atto",
+        ] {
+            assert!(!safe_repo_path(bad), "{bad:?}");
+        }
     }
 
     #[test]
