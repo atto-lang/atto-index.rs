@@ -1,0 +1,559 @@
+//! Typed correlation with the versioned AttoCoverage runtime store.
+//! No SQL or filename is accepted from a query caller.
+use crate::{err, store::Store, Result};
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+fn hex64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+fn hash(v: &Value) -> Result<String> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(v).map_err(err)?)
+    ))
+}
+pub(crate) fn manifest(db: &Connection) -> Result<String> {
+    let mut q=db.prepare("SELECT path,sha256,compiler,compiler_version,compiler_git_sha,schema,outcome FROM units ORDER BY path COLLATE BINARY LIMIT 100001").map_err(err)?;
+    let rows = q
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })
+        .map_err(err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(err)?;
+    if rows.is_empty() || rows.len() > 100000 {
+        return Err("empty or oversized static manifest".into());
+    }
+    let mut units = Vec::new();
+    for (path, sha, compiler, version, git, schema, outcome) in rows {
+        if !hex64(&sha) || outcome != "accepted" || schema != "atto-index-facts-v1" {
+            return Err("invalid or rejected static unit; coverage binding unavailable".into());
+        }
+        units.push((
+            path,
+            hash(&json!([sha, compiler, version, git, schema, outcome]))?,
+        ));
+    }
+    hash(&json!({"config":"atto-index-facts-v1","units":units}))
+}
+pub fn manifest_report(store: &Store) -> Result<Value> {
+    let tx = store.conn.unchecked_transaction().map_err(err)?;
+    let digest = manifest(&tx)?;
+    tx.commit().map_err(err)?;
+    Ok(
+        json!({"static_manifest_sha256":digest,"profile":"atto-index-facts-v1","scope":"declared unit identities; compiler configuration and source authenticity not independently established"}),
+    )
+}
+fn check_runtime(db: &Connection) -> Result<()> {
+    let v: u32 = db
+        .query_row(
+            "SELECT version FROM runtime.cov_schema WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if v != 1 {
+        return Err("unsupported runtime coverage schema".into());
+    }
+    Ok(())
+}
+pub fn maps(store: &Store, after: &str, limit: u32) -> Result<Value> {
+    if (!after.is_empty() && !hex64(after)) || !(1..=100).contains(&limit) {
+        return Err("invalid map pagination".into());
+    }
+    let tx = store.conn.unchecked_transaction().map_err(err)?;
+    check_runtime(&tx)?;
+    let digest = manifest(&tx)?;
+    let mut rows = {
+        let mut q=tx.prepare("SELECT map_id,backend,target,source_tree,static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id>?1 ORDER BY map_id LIMIT ?2").map_err(err)?;
+        let v=q.query_map(params![after,limit+1],|r|Ok(json!({"map_id":r.get::<_,String>(0)?,"backend":r.get::<_,String>(1)?,"target":r.get::<_,String>(2)?,"source_tree":r.get::<_,String>(3)?,"matches_manifest":r.get::<_,Option<String>>(4)?.as_deref()==Some(digest.as_str())}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+        v
+    };
+    let truncated = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let next = rows
+        .last()
+        .and_then(|r| r["map_id"].as_str())
+        .map(str::to_owned);
+    tx.commit().map_err(err)?;
+    Ok(json!({"maps":rows,"truncated":truncated,"next_after":next}))
+}
+pub fn gaps(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
+    site_report(store, map, after, limit, true)
+}
+/// Inspect every declared site, not just uncovered/unasserted sites.
+pub fn links(store: &Store, map: &str, after: i64, limit: u32) -> Result<Value> {
+    site_report(store, map, after, limit, false)
+}
+fn site_report(store: &Store, map: &str, after: i64, limit: u32, only_gaps: bool) -> Result<Value> {
+    if !hex64(map) || after < -1 || !(1..=100).contains(&limit) {
+        return Err("invalid coverage pagination".into());
+    }
+    let tx = store.conn.unchecked_transaction().map_err(err)?;
+    check_runtime(&tx)?;
+    let digest = manifest(&tx)?;
+    let binding: Option<String> = tx
+        .query_row(
+            "SELECT static_manifest_sha256 FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
+            [map],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if binding.as_deref() != Some(digest.as_str()) {
+        return Err("missing or stale static manifest binding".into());
+    }
+    let mut rows = {
+        let mut q=tx.prepare("SELECT s.ordinal,s.semantic_id,s.kind,s.symbol,s.file,s.line,s.column_no,s.covered,EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=s.map_id AND a.ordinal=s.ordinal) FROM runtime.cov_index_sites_v1 s WHERE s.map_id=?1 AND s.ordinal>?2 AND (?4=0 OR s.covered=0 OR (s.kind IN ('error','cleanup','ownership','cancellation','actor','resource') AND NOT EXISTS(SELECT 1 FROM runtime.cov_index_assertions_v1 a WHERE a.map_id=s.map_id AND a.ordinal=s.ordinal))) ORDER BY s.ordinal LIMIT ?3").map_err(err)?;
+        let v = q
+            .query_map(params![map, after, limit + 1, only_gaps], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, bool>(7)?,
+                    r.get::<_, bool>(8)?,
+                ))
+            })
+            .map_err(err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(err)?;
+        v
+    };
+    let truncated = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let next = rows.last().map(|r| r.0);
+    let mut gaps = Vec::new();
+    for (ordinal, id, kind, symbol, file, line, col, covered, asserted) in rows {
+        // Require explicit compiler-issued key plus independent unit/start-position consistency; never guess from positions.
+        let mut q = tx
+            .prepare(include_str!("coverage_site_candidates.sql"))
+            .map_err(err)?;
+        let candidates=q.query_map(params![&id,&file,line,col,&kind],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"key":r.get::<_,String>(1)?,"unit":r.get::<_,String>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+        // Broad lookup is diagnostic only; it can never authorize a match.
+        let (mapping, reason) = match candidates.as_slice() {
+            [] => {
+                let mut diagnostic = tx
+                    .prepare(include_str!("coverage_site_diagnostics.sql"))
+                    .map_err(err)?;
+                let has_exact = diagnostic
+                    .exists(params![&id, &file, line, col])
+                    .map_err(err)?;
+                if has_exact {
+                    ("unmapped", "incompatible_static_kind_or_owner")
+                } else {
+                    ("unmapped", "no_exact_key_unit_and_position")
+                }
+            }
+            [_] => ("matched", "exact_declared_key_unit_and_position"),
+            _ => ("ambiguous", "multiple_exact_candidates"),
+        };
+        gaps.push(json!({"ordinal":ordinal,"semantic_id":id,"kind":kind,"symbol":symbol,"file":file,"line":line,"column":col,"covered":covered,"has_eligible_assertion":asserted,"mapping":mapping,"mapping_reason":reason,"static_candidates":candidates}));
+    }
+    tx.commit().map_err(err)?;
+    let mut result = json!({"map_id":map,"static_manifest_sha256":digest,"truncated":truncated,"next_after":next,"scope":"declared exact key/unit/position correspondence and coverage observations; not compiler completeness, semantic equivalence, or release qualification"});
+    result[if only_gaps { "gaps" } else { "links" }] = json!(gaps);
+    Ok(result)
+}
+
+// PR snapshots reuse the exact manifest algorithm above and capture fact
+// receipts in the same SQLite read transaction. A digest binds the declared
+// snapshot, not a Git tree or independently authenticated compiler output.
+/// (manifest digest, receipt digest, per-unit receipts, per-unit fact digests)
+type PrSnapshot = (
+    String,
+    String,
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+);
+fn pr_snapshot_inner(store: &Store) -> Result<PrSnapshot> {
+    let tx = store.conn.unchecked_transaction().map_err(err)?;
+    let result = pr_snapshot_read(&tx)?;
+    tx.commit().map_err(err)?;
+    Ok(result)
+}
+fn pr_snapshot_read(tx: &Connection) -> Result<PrSnapshot> {
+    let digest = manifest(tx)?;
+    let mut units = std::collections::BTreeMap::new();
+    let mut sources = std::collections::BTreeMap::new();
+    {
+        let mut q=tx.prepare("SELECT u.path,u.sha256,u.compiler,u.compiler_version,u.compiler_git_sha,u.schema,u.outcome,r.fact_sha256 FROM units u LEFT JOIN unit_fact_receipts r ON r.unit_id=u.id ORDER BY u.path COLLATE BINARY LIMIT 100001").map_err(err)?;
+        let mut rows = q.query([]).map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            let path: String = r.get(0).map_err(err)?;
+            let source: String = r.get(1).map_err(err)?;
+            let compiler: String = r.get(2).map_err(err)?;
+            let version: String = r.get(3).map_err(err)?;
+            let git: Option<String> = r.get(4).map_err(err)?;
+            let schema: String = r.get(5).map_err(err)?;
+            let outcome: String = r.get(6).map_err(err)?;
+            let facts: Option<String> = r.get(7).map_err(err)?;
+            let facts = facts
+                .filter(|f| hex64(f))
+                .ok_or("missing or invalid unit fact receipt; re-index required")?;
+            if path.is_empty() || units.len() >= 100000 {
+                return Err("invalid path or PR snapshot exceeds unit budget".into());
+            }
+            let fingerprint = hash(&json!([
+                source, compiler, version, git, schema, outcome, facts
+            ]))?;
+            sources.insert(path.clone(), source);
+            if units.insert(path, fingerprint).is_some() {
+                return Err("duplicate unit identity".into());
+            }
+        }
+    }
+    if units.is_empty() {
+        return Err("empty PR snapshot".into());
+    }
+    let id = hash(&json!({"schema":"atto-pr-static-snapshot-v1","manifest":digest,"units":units}))?;
+    Ok((id, digest, units, sources))
+}
+
+pub fn pr_snapshot(store: &Store) -> Result<Value> {
+    let (id, manifest, units, sources) = pr_snapshot_inner(store)?;
+    Ok(
+        json!({"schema":"atto-pr-static-snapshot-v1","snapshot_id":id,"static_manifest_sha256":manifest,"units":units,"source_sha256_by_unit":sources,
+        "scope":"declared static unit and fact receipts; source tree and producer authenticity not established"}),
+    )
+}
+
+fn classify(a: Option<&str>, b: Option<&str>, h: Option<&str>) -> &'static str {
+    if a == b && a == h {
+        "unchanged"
+    } else if b == h {
+        "both_same_declared_change"
+    } else if a == b {
+        "head_only"
+    } else if a == h {
+        "base_only"
+    } else {
+        "both_changed_differently"
+    }
+}
+
+pub fn pr_delta(
+    ancestor: &Store,
+    base: &Store,
+    head: &Store,
+    expected: [&str; 3],
+) -> Result<Value> {
+    if expected.iter().any(|x| !hex64(x)) {
+        return Err("invalid expected snapshot identity".into());
+    }
+    let (a_id, a_manifest, a, _) = pr_snapshot_inner(ancestor)?;
+    let (b_id, b_manifest, b, _) = pr_snapshot_inner(base)?;
+    let (h_id, h_manifest, h, _) = pr_snapshot_inner(head)?;
+    if [a_id.as_str(), b_id.as_str(), h_id.as_str()] != expected {
+        return Err("stale or mismatched PR snapshot".into());
+    }
+    let keys: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).chain(h.keys()).collect();
+    let mut changes = Vec::new();
+    for key in keys {
+        let x = a.get(key).map(String::as_str);
+        let y = b.get(key).map(String::as_str);
+        let z = h.get(key).map(String::as_str);
+        let state = classify(x, y, z);
+        if state != "unchanged" {
+            changes.push(
+                json!({"unit":key,"ancestor":x,"base":y,"head":z,"classification":state,
+                "requires_overlap_review":state=="both_changed_differently"}),
+            );
+        }
+    }
+    Ok(
+        json!({"schema":"atto-pr-static-delta-v1","ancestor_snapshot":a_id,"base_snapshot":b_id,"head_snapshot":h_id,
+        "ancestor_manifest":a_manifest,"base_manifest":b_manifest,"head_manifest":h_manifest,"changes":changes,
+        "merge_eligible":false,"scope":"declared unit fingerprint comparison only; independent per-database snapshots; no symbol equivalence, Git freshness or semantic conflict proof"}),
+    )
+}
+
+#[cfg(test)]
+mod pr_delta_tests {
+    use super::*;
+    #[test]
+    fn all_three_way_states() {
+        let values = [None, Some("a"), Some("b"), Some("c")];
+        for a in values {
+            for b in values {
+                for h in values {
+                    let c = classify(a, b, h);
+                    assert_eq!(c == "unchanged", a == b && a == h);
+                    assert_eq!(c == "both_changed_differently", a != b && a != h && b != h);
+                    assert_eq!(c == "head_only", a == b && a != h);
+                    assert_eq!(c == "base_only", a == h && a != b);
+                    assert_eq!(c == "both_same_declared_change", b == h && a != b);
+                }
+            }
+        }
+    }
+    #[test]
+    fn empty_snapshot_fails() {
+        assert!(pr_snapshot(&Store::open_memory().unwrap()).is_err());
+    }
+    #[test]
+    fn delete_edit_overlap() {
+        assert_eq!(
+            classify(Some("old"), None, Some("edited")),
+            "both_changed_differently"
+        );
+    }
+}
+
+/// Candidate preservation of declared unit fingerprints, not semantic proof.
+fn candidate_class(
+    a: Option<&str>,
+    b: Option<&str>,
+    h: Option<&str>,
+    m: Option<&str>,
+) -> (&'static str, &'static str) {
+    let change = classify(a, b, h);
+    if change == "both_changed_differently" {
+        return (change, "overlap_requires_review");
+    }
+    let expected = if b == a { h } else { b };
+    let assessment = if m == expected {
+        "declared_fingerprint_preserved"
+    } else if change == "unchanged" {
+        "candidate_only_change"
+    } else {
+        "expected_fingerprint_not_preserved"
+    };
+    (change, assessment)
+}
+
+/// Four independently pinned declared snapshots, not an atomic multi-DB read.
+pub fn pr_candidate(
+    ancestor: &Store,
+    base: &Store,
+    head: &Store,
+    candidate: &Store,
+    expected: [&str; 4],
+) -> Result<Value> {
+    if expected.iter().any(|x| !hex64(x)) {
+        return Err("invalid expected snapshot identity".into());
+    }
+    let (a_id, a_manifest, a, _) = pr_snapshot_inner(ancestor)?;
+    let (b_id, b_manifest, b, _) = pr_snapshot_inner(base)?;
+    let (h_id, h_manifest, h, _) = pr_snapshot_inner(head)?;
+    let (m_id, m_manifest, m, _) = pr_snapshot_inner(candidate)?;
+    if [a_id.as_str(), b_id.as_str(), h_id.as_str(), m_id.as_str()] != expected {
+        return Err("stale or mismatched candidate snapshot".into());
+    }
+    let keys: std::collections::BTreeSet<_> = a
+        .keys()
+        .chain(b.keys())
+        .chain(h.keys())
+        .chain(m.keys())
+        .collect();
+    let mut changes = Vec::new();
+    let mut review_count = 0usize;
+    for key in keys {
+        let x = a.get(key).map(String::as_str);
+        let y = b.get(key).map(String::as_str);
+        let z = h.get(key).map(String::as_str);
+        let w = m.get(key).map(String::as_str);
+        let (change, assessment) = candidate_class(x, y, z, w);
+        if change == "unchanged" && assessment == "declared_fingerprint_preserved" {
+            continue;
+        }
+        let review = assessment != "declared_fingerprint_preserved";
+        if review {
+            review_count += 1;
+        }
+        changes.push(
+            json!({"unit":key,"ancestor":x,"base":y,"head":z,"candidate":w,
+            "classification":change,"candidate_assessment":assessment,"requires_review":review}),
+        );
+    }
+    Ok(json!({"schema":"atto-pr-static-candidate-v1",
+        "ancestor_snapshot":a_id,"base_snapshot":b_id,"head_snapshot":h_id,"candidate_snapshot":m_id,
+        "ancestor_manifest":a_manifest,"base_manifest":b_manifest,"head_manifest":h_manifest,"candidate_manifest":m_manifest,
+        "review_count":review_count,"changes":changes,"merge_eligible":false,
+        "scope":"declared unit fingerprint observations only; no Git tree binding, symbol equivalence, dependency completeness, semantic verification or merge authorization"}))
+}
+
+#[cfg(test)]
+mod pr_candidate_tests {
+    use super::*;
+    #[test]
+    fn exhaustive_candidate_partition() {
+        let values = [None, Some("a"), Some("b"), Some("c")];
+        for a in values {
+            for b in values {
+                for h in values {
+                    for m in values {
+                        let (_, result) = candidate_class(a, b, h, m);
+                        let overlap = a != b && a != h && b != h;
+                        assert_eq!(result == "overlap_requires_review", overlap);
+                        let preserves = !overlap && if a == b { m == h } else { m == b };
+                        assert_eq!(result == "declared_fingerprint_preserved", preserves);
+                        assert_eq!(
+                            result == "candidate_only_change",
+                            a == b && a == h && a != m
+                        );
+                        assert_eq!(
+                            result == "expected_fingerprint_not_preserved",
+                            !overlap && !preserves && !(a == b && a == h)
+                        );
+                        assert_eq!(candidate_class(a, b, h, m).1, candidate_class(a, h, b, m).1);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn never_bless_conflict_or_candidate_only_edit() {
+        assert_eq!(
+            candidate_class(Some("a"), None, Some("b"), Some("b")).1,
+            "overlap_requires_review"
+        );
+        assert_eq!(
+            candidate_class(None, None, None, Some("extra")).1,
+            "candidate_only_change"
+        );
+        assert_eq!(
+            candidate_class(Some("a"), Some("a"), None, Some("a")).1,
+            "expected_fingerprint_not_preserved"
+        );
+    }
+}
+
+/// Produce a historical test-priority request using only exact declared
+/// function and statement keys. Callers must independently pin the historical
+/// tree, snapshot, map and full test inventory. This is never a test skip gate.
+pub fn pr_affected_sites(store: &Store, request: &Value) -> Result<Value> {
+    use std::collections::BTreeSet;
+    let fields = [
+        "map_id",
+        "source_tree",
+        "static_manifest_sha256",
+        "snapshot_id",
+        "affected_functions",
+        "expected_tests",
+    ];
+    let obj = request.as_object().ok_or("expected request object")?;
+    if obj.len() != fields.len() || fields.iter().any(|k| !obj.contains_key(*k)) {
+        return Err("invalid affected-sites request fields".into());
+    }
+    let get = |k: &str| {
+        request[k]
+            .as_str()
+            .ok_or_else(|| format!("missing string {k}"))
+    };
+    let map = get("map_id")?;
+    let tree = get("source_tree")?;
+    let expected_manifest = get("static_manifest_sha256")?;
+    let snapshot = get("snapshot_id")?;
+    if !hex64(map)
+        || !hex64(expected_manifest)
+        || !hex64(snapshot)
+        || !matches!(tree.len(), 40 | 64)
+        || !tree
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || tree.bytes().all(|b| b == b'0')
+    {
+        return Err("invalid pinned evidence identity".into());
+    }
+    fn ids(v: &Value, empty: bool) -> Result<BTreeSet<String>> {
+        let a = v.as_array().ok_or("expected identity array")?;
+        if a.len() > 4096 || (!empty && a.is_empty()) {
+            return Err("identity array budget or empty inventory".into());
+        }
+        let mut out = BTreeSet::new();
+        for x in a {
+            let s = x.as_str().ok_or("expected string identity")?;
+            if s.is_empty()
+                || s.len() > 512
+                || s.chars().any(char::is_control)
+                || !out.insert(s.to_owned())
+            {
+                return Err("invalid or duplicate identity".into());
+            }
+        }
+        Ok(out)
+    }
+    let affected = ids(&request["affected_functions"], true)?;
+    let tests = ids(&request["expected_tests"], false)?;
+    store.with_query_budget(|| {
+        let tx=store.conn.unchecked_transaction().map_err(err)?;
+        check_runtime(&tx)?;
+        let (actual_snapshot,digest,_,_)=pr_snapshot_read(&tx)?;
+        if actual_snapshot!=snapshot||digest!=expected_manifest{
+            return Err("stale static snapshot or manifest".into());
+        }
+        let (map_tree,binding,n):(String,Option<String>,i64)=tx.query_row(
+            "SELECT source_tree,static_manifest_sha256,site_count FROM runtime.cov_index_maps_v1 WHERE map_id=?1",
+            [map],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
+        if map_tree!=tree||binding.as_deref()!=Some(expected_manifest)||!(1..=100000).contains(&n){
+            return Err("map/tree/manifest mismatch or map budget exceeded".into());
+        }
+        let mut unknown_functions=BTreeSet::new();
+        let mut no_mapped_sites=affected.clone();
+        let mut selected=BTreeSet::new();
+        let mut unmapped_count=0usize;
+        let mut seen_ids=BTreeSet::new();
+        {
+            let mut check=tx.prepare("SELECT EXISTS(SELECT 1 FROM functions WHERE key=?1)").map_err(err)?;
+            for key in &affected {
+                let exists:bool=check.query_row([key],|r|r.get(0)).map_err(err)?;
+                if !exists {unknown_functions.insert(key.clone());}
+            }
+            let mut q=tx.prepare("SELECT ordinal,semantic_id,kind,file,line,column_no FROM runtime.cov_index_sites_v1 WHERE map_id=?1 ORDER BY ordinal LIMIT 100001").map_err(err)?;
+            let mut rows=q.query([map]).map_err(err)?;
+            let mut candidates=tx.prepare(include_str!("pr_priority_candidates.sql")).map_err(err)?;
+            let mut count=0i64;
+            while let Some(r)=rows.next().map_err(err)? {
+                let ordinal:i64=r.get(0).map_err(err)?;
+                let id:String=r.get(1).map_err(err)?;
+                let kind:String=r.get(2).map_err(err)?;
+                let file:String=r.get(3).map_err(err)?;
+                let line:i64=r.get(4).map_err(err)?;
+                let col:i64=r.get(5).map_err(err)?;
+                if ordinal!=count||count>=n||id.is_empty()||id.len()>512||
+                   id.chars().any(char::is_control)||!seen_ids.insert(id.clone()) {
+                    return Err("invalid declared site inventory".into());
+                }
+                count+=1;
+                let found=candidates.query_map(params![id,file,line,col,kind],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))
+                    .map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+                match found.as_slice(){
+                    [(actual,owner)] if (kind=="function"&&actual=="function")||(matches!(kind.as_str(),"region"|"error")&&actual=="site")=>{
+                        if affected.contains(owner)&&!unknown_functions.contains(owner){
+                            selected.insert(id);
+                            no_mapped_sites.remove(owner);
+                            if selected.len()>4096{return Err("affected site budget exceeded".into());}
+                        }
+                    }
+                    _=>unmapped_count+=1
+                }
+            }
+            if count!=n{return Err("incomplete declared map inventory".into());}
+        }
+        let report=json!({"schema":"atto-pr-affected-sites-v1","snapshot_id":actual_snapshot,
+            "priority_request":{"map_id":map,"source_tree":tree,"static_manifest_sha256":digest,
+                "expected_tests":tests,"affected_sites":selected},
+            "unknown_affected_functions":unknown_functions,"affected_functions_without_mapped_sites":no_mapped_sites,
+            "unmapped_or_unsupported_map_sites":unmapped_count,"full_inventory_required":true,
+            "can_skip_tests":false,"merge_eligible":false,
+            "scope":"historical declared function/region/error correspondence only; no complete dependency or current test evidence claim"});
+        tx.commit().map_err(err)?;
+        Ok(report)
+    })
+}

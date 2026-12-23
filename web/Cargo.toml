@@ -1,0 +1,17 @@
+[package]
+name = "atto-index-web"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Isolate experimental HTTP dependencies from the existing locked host/guest builds.
+[workspace]
+
+[dependencies]
+atto-index = { path = ".." }
+axum = "0.7"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+getrandom = "0.2"
+maud = "0.26"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

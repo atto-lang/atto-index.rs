@@ -1,0 +1,36 @@
+# Store and incrementality
+
+The store is a single SQLite file, `.atto/index/static.sqlite` (WAL, `foreign_keys=ON`).
+
+- `units` has one row per source file: path, sha256, size and mtime (the stat fast path), compiler identity, outcome, the diagnostic, the source text (for snippets), and the generation that wrote it.
+- Each fact table (`functions`, `bindings`, `refs`, `field_refs`, `calls`, `flows`, `guards`, `sites`) carries `unit_id REFERENCES units ON DELETE CASCADE`.
+- Edges refer to **qualified string keys**, never to row ids.
+
+## Contract
+
+1. **Re-indexing one unit rewrites only that unit.** `replace_unit` deletes the unit's row (cascading to its facts) and inserts the new facts, all in **one transaction**. Rows of other units, including their rowids and generation, are untouched (test `a2`).
+2. **Incremental equals clean.** After any sequence of replaces, the normalized facts equal those of a clean index of the final sources (test `a1`).
+3. **Crash safety.** A malformed facts file is rejected before the transaction opens. A constraint failure mid-transaction rolls back. Either way the last consistent index survives (test `a6`). WAL with synchronous=FULL is used for durability; actual device/power-loss behavior remains a qualification obligation.
+4. **Freshness.** `update` hashes every source file, even if size and mtime match. An equal source hash under the same resolved compiler binary digest, declared Git SHA, version, workspace root and refresh profile reuses existing facts without any metadata write. A changed identity requires all previously live units to be replaced or deleted atomically. Manual ingestion invalidates the refresh identity. `status ROOT` and MCP `atto_index_status` report stale, unindexed and missing units. Compiler outputs must match unit path, source hash and compiler version. The source is rechecked before ingest; filesystem edits after recheck remain possible. Workspace-wide publication is generation-checked and atomic. Compiler executable bytes are hashed before and after refresh. This is not attestation of dynamically loaded libraries, environment, or an adversarial filesystem. Linked dependencies remain unsupported until a complete compiler dependency manifest is available.
+5. **Generations.** `meta.generation` grows by one per committed change. Every answer carries `snapshot.generation`.
+
+`update` compiles changed units in parallel (`--jobs`) with `attoc --check FILE --index OUT --index-unit FILE`, then commits all replacements and deletions in a single SQLite transaction guarded by the starting generation. A no-op refresh writes no rows and does not advance the generation. A compiler rejection with a matching rejected fact stream is valid partial evidence; an operational failure rolls back the entire refresh.
+
+## Cross-unit edges
+
+Today the producer indexes single source files, so every call resolves inside its unit. For linked packages, producers will emit callee keys qualified by the *defining* unit. Because edges are keys, a callee unit can be re-indexed without touching its callers' rows.
+
+A receipt table stores the SHA-256 of canonical sorted serialized fact records (multiplicity retained), outcome, diagnostic and line count. Same source/compiler/schema identity with divergent receipt rejects the transaction. Identical receipts with identical stored source are no-ops. Legacy rows without receipts must be replaced once. Changing the workspace/compiler executable identity deliberately bypasses receipt reuse for the whole configuration. This is current-state integrity, not authentication or historical proof.
+
+### Canonical workspace identity
+Scanned unit paths use lossless UTF-8 normal components joined by `/`. Reject reserved colon/backslash, control characters, empty/dot/dot-dot components and duplicate normalized identities rather than conflating two source files. JSONL admission uses the same path validator and requires lowercase SHA-256 source identity. This is not a filesystem sandbox: symlink replacement and concurrent workspace mutation still require trusted workspace isolation or immutable snapshots. Case-folding/Unicode normalization across different filesystems remains outside this profile.
+
+### Producer admission and bounded files
+The closed-unit refresh lane accepts only exit 0 with accepted facts or exit 1 with rejected facts; other exits and signals abort publication even when a sidecar exists. The identity probe must describe the exact known source and logical path, an accepted outcome with no diagnostic and a nonempty compiler identity/version and main declaration. Source and sidecar reads are capped at 16 MiB and 64 MiB per file, respectively. This does not bound total workspace memory, compiler subprocess output, process duration, or prove full compiler semantics. Those remain separate engineering obligations.
+
+### Persistent dependency manifest v1 (closed-unit, host API)
+`dependency_store::publish` stores a complete compiler-declared function manifest for an already committed fact generation and SHA-256 of `refresh_identity_v1`. It checks exact function inventory, declared-full accepted facts, consumed dimension hashes, reanalysis receipts for changed/new functions and every function in changed units, and current generation/configuration inside an IMMEDIATE transaction. Unchanged declaration/dependency rows are untouched. Cycles use deferred foreign keys; stale/dangling consumption rejects. `current` refuses a stale generation/configuration. This is a separate publication, not atomic combined fact+manifest refresh: after fact changes, readers must see stale until republished. Receipt claims and fingerprint contents are not independently authenticated. Closed-unit profile only; linked imports, synthetic lookup dependencies, actual compiler fingerprint emission, and function-level fact replacement remain pending. No release qualification.
+
+The declared manifest additionally must include an interface dependency for every indexed exact direct call to a known callable. Publication and current-manifest reads independently derive this lower bound from the stored call facts; an omitted edge rejects. This does not establish completeness of unknown calls, lookup dependencies, implementation or analysis dimensions. The finite SQLite oracle in formal/dependency_edges.py exercises duplicate calls, unknown targets and certainty/kind distinctions.
+
+The executable `formal/dependency_transaction.py` checks the exact SQL schema against all 512 three-declaration directed graphs (including self edges and cycles) and each of three declaration deletions. It verifies deferred foreign-key admission, rejection/rollback of dangling-target commits including metadata generation, and preservation of unrelated declaration row IDs on valid deletion. This tests SQLite itself, not the Rust publisher or actual compiler-issued fingerprints.

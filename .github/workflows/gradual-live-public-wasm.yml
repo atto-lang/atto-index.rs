@@ -1,0 +1,58 @@
+name: Gradual LLVM-to-Wasm integration (public pinned sources)
+on:
+  pull_request:
+    paths:
+      - 'tools/gradual-scalar-wasm-parity.mjs'
+      - 'tools/gradual-wasm-overflow-diagnostic.mjs'
+      - 'tests/gradual-wasm-overflow-diagnostic.test.mjs'
+      - '.github/workflows/gradual-live-public-wasm.yml'
+permissions:
+  contents: read
+jobs:
+  public-wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      LLVM_HEAD: 'd83bda4941c162c189291ad363f80b46d2553d9d'
+      LLVM_TREE: '88bd73f8acfff3a83d38e8e86e22b33cc8ed74f4'
+      WASM_HEAD: '782663e414749de9e6c40f1e41dbf8c03430b850'
+      WASM_TREE: '093ecfa75a0dffe17574a112cd4b1ed54d2da1b0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Fetch exact public LLVM and Wasm bridge trees
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          fetch_public() {
+            local repo="$1" sha="$2" tree="$3" root="$4"
+            git init -q "$root"
+            git -C "$root" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 "https://github.com/atto-lang/$repo.git" "$sha"
+            git -C "$root" checkout --detach FETCH_HEAD
+            test "$(git -C "$root" rev-parse HEAD)" = "$sha"
+            test "$(git -C "$root" rev-parse 'HEAD^{tree}')" = "$tree"
+            test -z "$(git -C "$root" status --porcelain)"
+            printf 'PUBLIC_COMPILER_PIN %s %s %s\n' "$repo" "$sha" "$tree"
+          }
+          fetch_public atto-source.llvm "$LLVM_HEAD" "$LLVM_TREE" "$RUNNER_TEMP/atto-llvm"
+          fetch_public atto-runtime.wasm "$WASM_HEAD" "$WASM_TREE" "$RUNNER_TEMP/atto-wasm"
+      - name: Build LLVM and execute real Wasm bridge guests
+        run: |
+          set -euo pipefail
+          node tests/gradual-wasm-overflow-diagnostic.test.mjs
+          node --test "$RUNNER_TEMP/atto-wasm/tests/checked-overflow-ir.test.mjs"
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang lld llvm-dev
+          cmake -S "$RUNNER_TEMP/atto-llvm" -B "$RUNNER_TEMP/atto-llvm-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build "$RUNNER_TEMP/atto-llvm-build" --target oreslang-llvmc --parallel 2
+          node tools/gradual-scalar-wasm-parity.mjs "$RUNNER_TEMP/atto-wasm" "$RUNNER_TEMP/atto-llvm-build/oreslang-llvmc" "$(command -v clang)" "$(command -v wasm-ld)" | tee "$RUNNER_TEMP/wasm-parity.log"
+          grep -Fx 'LIVE_LLVM_WASM_INTEGRATION_EXECUTED fixtures=4 guests=4 independent_compiler=false' "$RUNNER_TEMP/wasm-parity.log"

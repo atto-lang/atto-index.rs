@@ -1,0 +1,3 @@
+fnc main(): int {
+  return missing_name;
+}

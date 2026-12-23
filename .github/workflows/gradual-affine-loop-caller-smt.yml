@@ -1,0 +1,35 @@
+name: Affine loop caller precondition SMT
+on:
+  pull_request:
+    paths:
+      - 'formal/gradual_affine_loop_caller_smt.mjs'
+      - 'tests/gradual-affine-loop-caller-smt.test.mjs'
+      - '.github/workflows/gradual-affine-loop-caller-smt.yml'
+      - 'formal/gradual_affine_loop_admission.mjs'
+      - 'formal/scalar_cfg_checker.mjs'
+permissions:
+  contents: read
+jobs:
+  affine-caller:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Execute exact-head caller SMT
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          node 'tests/gradual-affine-loop-caller-smt.test.mjs' "$(command -v z3)" | tee "$RUNNER_TEMP/affine-caller.log"
+          grep -Fx 'AFFINE_CALLER_MODELS models=10 queries=30 controls=51 SOLVER_EXECUTED MODEL_ONLY' "$RUNNER_TEMP/affine-caller.log"

@@ -1,4 +1,5 @@
-/target
+/target/
+/.atto/index/
 .atto/
 *.sqlite
 *.sqlite-wal

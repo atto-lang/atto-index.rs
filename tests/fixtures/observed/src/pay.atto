@@ -1,0 +1,37 @@
+fnc calculate_tax(int amount): int {
+  return amount / 8;
+}
+
+fnc apply_discount(int value): int {
+  if value > 100 {
+    return value - 5;
+  }
+  return value;
+}
+
+fnc process(int amount): int {
+  val subtotal = amount;
+  val tax = calculate_tax(subtotal);
+  val total = subtotal + tax;
+  let payable = total;
+  payable = apply_discount(payable);
+  return payable;
+}
+
+fnc charge(int balance, int amount): int {
+  if amount <= 0 {
+    return 0;
+  } elif balance < amount {
+    return -1;
+  } else {
+    val x = process(amount);
+    return x;
+  }
+}
+
+fnc main(): int {
+  val b = 500;
+  val r = charge(b, 120);
+  stdio.println(r);
+  return 0;
+}

@@ -1,0 +1,115 @@
+"""Execute Rust, Java and LLVM on the same source bytes, then compare the
+closed-scalar declaration projection. This is not full semantic/AOT parity.
+
+Required environment: ATTOC, JAVA_CP, LLVM_ATTOC, ATTO_INDEX; optional JAVA.
+All are trusted local toolchains. No checkout, network, or fixture overwrite.
+"""
+import hashlib
+import itertools
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from triad_admission import strict_json, canonical_rows, require_fields, require_report
+
+def executable(key, default=None):
+    value=os.environ.get(key,default)
+    if not value:
+        raise RuntimeError(f"missing {key}")
+    path=shutil.which(value)
+    if not path:
+        raise RuntimeError(f"cannot locate {key}: {value}")
+    return str(Path(path).resolve())
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+def run(args, root):
+    result=subprocess.run(args,cwd=root,capture_output=True,timeout=60)
+    if result.returncode != 0:
+        raise RuntimeError(f"{args[0]} failed: {result.returncode}: {result.stderr[-4096:]!r}")
+    if len(result.stdout)>16*1024*1024:
+        raise RuntimeError("stdout exceeds fixture profile budget")
+    return result.stdout
+
+def projection(facts, source, key, producer):
+    rows=[strict_json(line) for line in facts.splitlines() if line.strip()]
+    if not rows or rows[0].get("kind")!="unit":
+        raise RuntimeError("missing unit header")
+    header=rows[0]
+    expected={"schema":"atto-index-facts-v1","unit":key,"source_sha256":sha(source),
+              "compiler":producer,"outcome":"accepted","diagnostic":None}
+    require_fields(header,expected)
+    if not isinstance(header.get("compiler_version"),str) or not header["compiler_version"].strip():
+        raise RuntimeError("missing producer version")
+    result=[]
+    for r in rows[1:]:
+        if r["kind"]=="function":
+            result.append(["function",r["id"],r["qname"],r["arity"],r["owner"],r["ret"],r["suspends"]])
+        elif r["kind"]=="binding" and r["role"]=="param":
+            result.append(["param",r["id"],r["fn"],r["name"],r["type"],r["param_index"],r["mutable"]])
+    return canonical_rows(result),header
+
+# Independently specified shared declarations; not generated from one backend.
+FIXTURES=[
+("scalar_order",b"fnc choose(bool enabled, int first, int second): int {\n  if enabled { return first; }\n  return second;\n}\nfnc main(): int { return choose(true, 21, 42); }\n",
+ [["function","choose/3","choose",3,"top","int",False],["function","main/0","main",0,"top","int",False],
+  ["param","choose/3#enabled@0","choose/3","enabled","bool",0,False],["param","choose/3#first@0","choose/3","first","int",1,False],
+  ["param","choose/3#second@0","choose/3","second","int",2,False]]),
+("scalar_chain",b"fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n",
+ [["function","increment/1","increment",1,"top","int",False],["function","twice/1","twice",1,"top","int",False],
+  ["function","main/0","main",0,"top","int",False],["param","increment/1#input@0","increment/1","input","int",0,False],
+  ["param","twice/1#input@0","twice/1","input","int",0,False]])
+]
+
+def main():
+    rs=executable("ATTOC")
+    llvm=executable("LLVM_ATTOC")
+    java=executable("JAVA","java")
+    index=executable("ATTO_INDEX")
+    # Resolve relative classpath components before changing subprocess cwd.
+    cp=os.pathsep.join(str(Path(x).absolute()) for x in os.environ["JAVA_CP"].split(os.pathsep))
+    identities={k:{"path":p,"sha256":sha(Path(p).read_bytes())} for k,p in
+                [("rust",rs),("llvm",llvm),("java_launcher",java),("index",index)]}
+    evidence=[]
+    with tempfile.TemporaryDirectory(prefix="atto-triad-") as temp:
+        root=Path(temp)
+        for name,source,expected in FIXTURES:
+            src=root/(name+".atto")
+            src.write_bytes(source)
+            # Exercise exact UTF-8/JSON transport, not just extracted helpers.
+            logical=("src/日本語/é 😀 \"quoted\"/"+src.name) if name=="scalar_chain" else "src/"+src.name
+            paths={k:root/(name+"."+k+".jsonl") for k in ("rs","java","llvm")}
+            run([rs,"--check",str(src),"--index",str(paths["rs"]),"--index-unit",logical],root)
+            paths["java"].write_bytes(run([java,"-cp",cp,"dev.oreslang.launcher.OresMain","--index-facts-v1",str(src),logical],root))
+            paths["llvm"].write_bytes(run([llvm,"--index-facts-v1",str(src),logical],root))
+            declarations={}
+            for kind,path in paths.items():
+                if path.stat().st_size>16*1024*1024:
+                    raise RuntimeError("fact stream exceeds fixture profile budget")
+                data=path.read_bytes()
+                actual,header=projection(data,source,logical,"atto-source."+kind)
+                if actual!=canonical_rows(expected):
+                    raise RuntimeError(f"{name}/{kind}: declaration inventory differs from independent oracle")
+                declarations[kind]={"fact_sha256":sha(data),"declared_version":header["compiler_version"],
+                                    "declared_revision":header.get("compiler_git_sha"),"rows":len(actual)}
+            for left,right in itertools.combinations(paths,2):
+                report=strict_json(run([index,"parity-declarations",str(src),str(paths[left]),str(paths[right])],root))
+                require_report(report,source,logical,left,right,sum(row[0]=="function" for row in expected))
+            if src.read_bytes()!=source:
+                raise RuntimeError("fixture source changed during comparison")
+            for kind,path in paths.items():
+                if sha(path.read_bytes())!=declarations[kind]["fact_sha256"]:
+                    raise RuntimeError("fact stream changed during comparison")
+            evidence.append({"case":name,"unit":logical,"source_sha256":sha(source),"producers":declarations,"pairs":3})
+    for key,entry in identities.items():
+        if sha(Path(entry["path"]).read_bytes())!=entry["sha256"]:
+            raise RuntimeError(f"executable changed during test: {key}")
+    print(json.dumps({"scope":"closed-scalar-declarations-v1","full_fact_parity":False,
+                      "fixtures":evidence,"executables":identities,
+                      "limits":"Java launcher digest does not attest classpath; exact builds and dynamic dependencies need independent provenance; no guest execution"},indent=2))
+
+if __name__=="__main__":
+    main()

@@ -1,0 +1,25 @@
+[package]
+name = "atto-index"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "AttoIndex: incremental, compiler-native semantic index for AttoLang, queryable by humans and LLM agents (CLI + MCP)"
+rust-version = "1.82"
+
+[lib]
+name = "atto_index"
+path = "src/lib.rs"
+
+[[bin]]
+name = "atto-index"
+path = "src/main.rs"
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled", "hooks"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+
+[profile.release]
+opt-level = 3
