@@ -1,6 +1,2 @@
 /target/
 /.atto/index/
-.atto/
-*.sqlite
-*.sqlite-wal
-*.sqlite-shm
