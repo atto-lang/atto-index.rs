@@ -464,6 +464,13 @@ fn run() -> Result<Value, String> {
             })?;
             Ok(Value::Null)
         }
+        "vendored" => {
+            // Works before the first `update`: with no index every unit reports UNINDEXED.
+            let root = PathBuf::from(p(1).unwrap_or_else(|| ".".into()));
+            let db = db_for(&root);
+            let store = if db.exists() { Store::open_readonly(&db)? } else { Store::open_memory()? };
+            atto_index::vendored::report(&store, &root)
+        }
         tool => {
             let root = PathBuf::from(".");
             let store = Store::open_readonly(&db_for(&root))?;
@@ -531,10 +538,6 @@ fn run() -> Result<Value, String> {
                 "status" => {
                     let r = p(1).map(PathBuf::from);
                     return mcp::call_tool(&store, r.as_deref(), "atto_index_status", &json!({}));
-                }
-                "vendored" => {
-                    let r = PathBuf::from(p(1).unwrap_or_else(|| ".".into()));
-                    return mcp::call_tool(&store, Some(&r), "atto_index_vendored", &json!({}));
                 }
                 "aql" => { return mcp::call_tool(&store, None, "execute_aql", &json!({"query":need(1,"QUERY")?})); }
                 "aql-preview" => return atto_index::web_queries::query(&store,&need(1,"AQL")?),

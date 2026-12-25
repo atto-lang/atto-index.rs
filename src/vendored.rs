@@ -25,6 +25,12 @@ pub const LOCK_PATH: &str = "vendor/atto-stdlib/lock.json";
 const UPSTREAM_REPO: &str = "atto-lang/atto-common-source";
 const LOCK_LIMIT: u64 = 4 * 1024 * 1024;
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
+/// Unit keys this reader understands. Others are reported per unit, not refused,
+/// so a newer lock producer does not break older indexes.
+const KNOWN_KEYS: &[&str] = &[
+    "source", "output", "source_sha256", "output_sha256",
+    "extension", "extension_sha256", "variant_reason", "module_wrap",
+];
 
 /// A workspace-relative path with no root, prefix or `..` component.
 fn safe_rel(p: &str) -> bool {
@@ -76,6 +82,16 @@ pub fn parse_lock(lock: &Value) -> std::result::Result<Vec<Value>, Vec<String>> 
                 errors.push(format!("units[{i}]: extension needs a relative path and extension_sha256"));
             }
         }
+        match (u.get("extension"), u.get("variant_reason")) {
+            (Some(_), Some(_)) => errors.push(format!("units[{i}]: extension and variant_reason are mutually exclusive")),
+            (None, Some(v)) if !v.as_str().is_some_and(|s| !s.trim().is_empty()) => {
+                errors.push(format!("units[{i}].variant_reason must be a nonempty string"))
+            }
+            _ => {}
+        }
+        if u.get("module_wrap").is_some_and(|m| !m.is_boolean()) {
+            errors.push(format!("units[{i}].module_wrap must be a boolean"));
+        }
         if let Some(o) = u["output"].as_str() {
             if !outputs.insert(o.to_string()) {
                 errors.push(format!("units[{i}].output '{o}' is listed twice"));
@@ -105,8 +121,21 @@ pub fn report(store: &Store, root: &Path) -> Result<Value> {
         let (src_sha, out_sha) = (u["source_sha256"].as_str().unwrap(), u["output_sha256"].as_str().unwrap());
         let disk = read_limited(&root.join(output), FILE_LIMIT)?.map(|b| hex_sha256(&b));
         let index_sha: Option<String> = indexed.query_row([output], |r| r.get(0)).optional().map_err(err)?;
+        let variant = u.get("variant_reason").and_then(Value::as_str);
+        let kind = if variant.is_some() {
+            "variant"
+        } else if u.get("extension").is_some() {
+            "extension"
+        } else if src_sha == out_sha {
+            "whole_file"
+        } else {
+            "transformed"
+        };
+        // DRIFTED: the bytes on disk differ from the backend's own declared
+        // output. A declared variant whose bytes match is VARIANT, never DRIFTED.
         let state = match disk.as_deref() {
             None => { missing += 1; "MISSING" }
+            Some(d) if d == out_sha && variant.is_some() => "VARIANT",
             Some(d) if d == out_sha => "PINNED",
             Some(_) => { drifted += 1; "DRIFTED" }
         };
@@ -118,7 +147,8 @@ pub fn report(store: &Store, root: &Path) -> Result<Value> {
         let mut row = json!({
             "output": output,
             "canonical": {"repo": UPSTREAM_REPO, "commit": commit, "path": source, "sha256": src_sha},
-            "whole_file_pin": src_sha == out_sha && u.get("extension").is_none(),
+            "kind": kind,
+            "whole_file_pin": kind == "whole_file",
             "output_sha256": out_sha,
             "disk_sha256": disk,
             "state": state,
@@ -126,6 +156,19 @@ pub fn report(store: &Store, root: &Path) -> Result<Value> {
         });
         if let Some(e) = u.get("extension") {
             row["extension"] = json!({"path": e, "sha256": u["extension_sha256"]});
+        }
+        if let Some(v) = variant {
+            row["variant_reason"] = json!(v);
+        }
+        if let Some(m) = u.get("module_wrap") {
+            row["module_wrap"] = m.clone();
+        }
+        let extra: Vec<&String> = u
+            .as_object()
+            .map(|o| o.keys().filter(|k| !KNOWN_KEYS.contains(&k.as_str())).collect())
+            .unwrap_or_default();
+        if !extra.is_empty() {
+            row["unknown_keys"] = json!(extra);
         }
         rows.push(row);
     }
@@ -135,7 +178,7 @@ pub fn report(store: &Store, root: &Path) -> Result<Value> {
         "valid": true,
         "upstream": {"repo": UPSTREAM_REPO, "commit": commit, "tree": lock["upstream"]["tree"]},
         "summary": {"units": rows.len(), "drifted": drifted, "missing": missing, "stale_index": stale_index},
-        "note": "PINNED compares disk bytes with output_sha256 only; it does not re-derive the output from the canonical source.",
+        "note": "PINNED/VARIANT compare disk bytes with output_sha256 only; they do not re-derive the output from the canonical source plus extension.",
         "units": rows,
     }))
 }
@@ -169,6 +212,9 @@ mod tests {
             json!({"version":1,"units":[{"source":"x.atto","output":"/etc/x","source_sha256":sha('a'),"output_sha256":sha('a')}]}),
             json!({"version":1,"units":[{"source":"x.atto","output":"x.atto","source_sha256":sha('A'),"output_sha256":sha('a')}]}),
             json!({"version":1,"units":[{"source":"x.atto","output":"x.atto","source_sha256":sha('a'),"output_sha256":sha('a'),"extension":"e.inc"}]}),
+            json!({"version":1,"units":[{"source":"x.atto","output":"x.atto","source_sha256":sha('a'),"output_sha256":sha('b'),"extension":"e.inc","extension_sha256":sha('e'),"variant_reason":"both"}]}),
+            json!({"version":1,"units":[{"source":"x.atto","output":"x.atto","source_sha256":sha('a'),"output_sha256":sha('b'),"variant_reason":" "}]}),
+            json!({"version":1,"units":[{"source":"x.atto","output":"x.atto","source_sha256":sha('a'),"output_sha256":sha('a'),"module_wrap":"yes"}]}),
             json!({"version":1,"units":[
                 {"source":"x.atto","output":"x.atto","source_sha256":sha('a'),"output_sha256":sha('a')},
                 {"source":"y.atto","output":"x.atto","source_sha256":sha('b'),"output_sha256":sha('b')}]}),

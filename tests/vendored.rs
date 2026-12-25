@@ -61,3 +61,33 @@ fn absent_and_invalid_locks_are_reported_not_fatal() {
     assert!(r["errors"].to_string().contains("workspace-relative"), "{r:#}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn declared_variants_module_wrap_and_unknown_keys() {
+    let root = workspace();
+    let canon = b"pub fnc split(p: str): int { return 0; }\n";
+    let local = b"pub fnc split(p: str): int { return 1; }\n";
+    std::fs::create_dir_all(root.join("core")).unwrap();
+    std::fs::write(root.join("library/core/path.atto"), local).unwrap();
+    std::fs::write(root.join("core/identity.atto"), canon).unwrap();
+    let lock = json!({"version": 1, "upstream": {"commit": "c".repeat(40)}, "units": [
+        {"source": "stdlib/std/path.atto", "output": "library/core/path.atto", "source_sha256": hex_sha256(canon), "output_sha256": hex_sha256(local),
+         "variant_reason": "backend keeps empty components"},
+        {"source": "stdlib/core/identity.atto", "output": "core/identity.atto", "source_sha256": hex_sha256(canon), "output_sha256": hex_sha256(canon),
+         "module_wrap": true, "future_field": 1},
+    ]});
+    std::fs::write(root.join(vendored::LOCK_PATH), lock.to_string()).unwrap();
+    let r = vendored::report(&Store::open_memory().unwrap(), &root).unwrap();
+    assert_eq!(r["summary"]["drifted"], 0, "{r:#}");
+    let u = r["units"].as_array().unwrap();
+    assert_eq!((u[0]["state"].as_str(), u[0]["kind"].as_str(), u[0]["whole_file_pin"].as_bool()), (Some("VARIANT"), Some("variant"), Some(false)));
+    assert_eq!(u[0]["variant_reason"], "backend keeps empty components");
+    assert_eq!((u[1]["state"].as_str(), u[1]["kind"].as_str()), (Some("PINNED"), Some("whole_file")));
+    assert_eq!(u[1]["module_wrap"], true);
+    assert_eq!(u[1]["unknown_keys"], json!(["future_field"]));
+    // A variant whose bytes changed after pinning is still DRIFTED.
+    std::fs::write(root.join("library/core/path.atto"), b"// edited\n").unwrap();
+    let r = vendored::report(&Store::open_memory().unwrap(), &root).unwrap();
+    assert_eq!(r["units"][0]["state"], "DRIFTED");
+    let _ = std::fs::remove_dir_all(&root);
+}
