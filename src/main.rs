@@ -18,6 +18,11 @@ USAGE
       Compare declared full position-free facts against exact source bytes.
   atto-index ingest FACTS.jsonl... [--db PATH] [--source FILE]
       Ingest atto-index-facts-v1 files produced by `attoc --index`.
+  atto-index columnar export TABLE OUT [--db PATH]
+      Export an allowlisted table (calls, functions, bindings, flows, guards,
+      sites) to a checksummed ACOL columnar file. Derived; rebuild anytime.
+  atto-index columnar scan FILE [COL=VALUE] [--columns a,b]
+      Scan a columnar file, optionally filtering one column and projecting.
   atto-index serve --mcp [--db PATH] [--root DIR] [--auto-refresh] [--attoc PATH] [--attach NAME=DB]
       Read-only MCP server on stdio.\n  atto index serve [--db PATH] [--port PORT] [--attach runtime=DB]\n      Local web console.\n  atto index aql AQL [--db PATH] [--attach runtime=DB]
   atto-index <tool> [ARGS...] [--db PATH] [--json]
@@ -27,6 +32,7 @@ USAGE
         conditions FILE:LINE | related TARGET [up|down|both] | origin TARGET
         descendants TARGET | slice FILE:LINE [backward|forward] | effects TARGET
         actors [NAME] | impact TARGET | context TARGET [TASK] [MAX_TOKENS]
+        similar QUERY [LIMIT] | vector-search QUERY [LIMIT]
         status [ROOT] | query SQL | aql QUERY
         vendored [ROOT]   (shared-stdlib copies pinned by vendor/atto-stdlib/lock.json)
   Default DB: ROOT/.atto/index/static.sqlite (ROOT = . for queries).
@@ -59,6 +65,7 @@ fn parse(raw: Vec<String>) -> Args {
         "--cache",
         "--runtime",
         "--depth",
+        "--columns",
     ];
     let mut pos = Vec::new();
     let mut flags = Vec::new();
@@ -98,7 +105,10 @@ impl Args {
 // Reserved local subcommands never fall through to Git/attoc execution.
 fn local_pr_mode(raw: &[String]) -> bool {
     raw.first().map(String::as_str) == Some("pr")
-        && matches!(raw.get(1).map(String::as_str), Some("snapshot" | "delta" | "candidate" | "affected-sites"))
+        && matches!(
+            raw.get(1).map(String::as_str),
+            Some("snapshot" | "delta" | "candidate" | "affected-sites")
+        )
 }
 
 // Validate the execution-capable lane before any Git or compiler call.
@@ -107,9 +117,19 @@ fn validate_git_pr(raw: &[String]) -> Result<(), String> {
     let mut seen = HashSet::new();
     let mut args = raw.iter().skip(1);
     while let Some(flag) = args.next() {
-        if !matches!(flag.as_str(), "--repo" | "--base" | "--head" | "--pr" |
-            "--remote" | "--cache" | "--attoc" | "--runtime" | "--depth")
-            || !seen.insert(flag.as_str()) {
+        if !matches!(
+            flag.as_str(),
+            "--repo"
+                | "--base"
+                | "--head"
+                | "--pr"
+                | "--remote"
+                | "--cache"
+                | "--attoc"
+                | "--runtime"
+                | "--depth"
+        ) || !seen.insert(flag.as_str())
+        {
             return Err(format!("invalid or duplicate PR flag: {flag}"));
         }
         let value = args.next().ok_or("missing PR flag value")?;
@@ -117,13 +137,24 @@ fn validate_git_pr(raw: &[String]) -> Result<(), String> {
             return Err("empty or option-like PR flag value".into());
         }
         match flag.as_str() {
-            "--base" | "--head" | "--remote" if !atto_index::pr::valid_ref(value) =>
-                return Err("invalid Git ref or remote".into()),
-            "--pr" if !value.bytes().all(|b| b.is_ascii_digit()) ||
-                value.parse::<u64>().ok().filter(|n| *n > 0).is_none() =>
-                return Err("invalid PR number".into()),
-            "--depth" if value.parse::<usize>().is_err() =>
-                return Err("invalid PR depth".into()),
+            "--base" | "--head" | "--remote" if !atto_index::pr::valid_ref(value) => {
+                return Err("invalid Git ref or remote".into())
+            }
+            "--pr"
+                if !value.bytes().all(|b| b.is_ascii_digit())
+                    || value.parse::<u64>().ok().filter(|n| *n > 0).is_none() =>
+            {
+                return Err("invalid PR number".into())
+            }
+            "--depth"
+                if value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=64).contains(n))
+                    .is_none() =>
+            {
+                return Err("invalid PR depth".into())
+            }
             _ => {}
         }
     }
@@ -138,20 +169,34 @@ fn validate_git_pr(raw: &[String]) -> Result<(), String> {
 }
 
 // Operator-local file I/O only; never called from MCP.
-fn bounded_error_file(path:&str,max:usize)->Result<Vec<u8>,String>{
+fn bounded_file(path: &str, max: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
-    if !file.metadata().map_err(|e|e.to_string())?.is_file(){
-        return Err("error-flow input must be a regular file".into());
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("input must be a regular file".into());
     }
-    let mut bytes=Vec::new();
-    file.take((max+1) as u64).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
-    if bytes.len()>max{return Err("error-flow input exceeds budget".into());}
+    let mut bytes = Vec::new();
+    file.take((max + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > max {
+        return Err(format!("input exceeds budget of {max} bytes"));
+    }
     Ok(bytes)
 }
-fn error_flow_local(raw:&[String])->Result<Value,String>{
-    use atto_index::{error_query,error_inventory_store};
-    if raw.iter().skip(1).any(|a|a.is_empty()||a.starts_with('-')){
+fn bounded_text(path: &str, max: usize) -> Result<String, String> {
+    String::from_utf8(bounded_file(path, max)?).map_err(|_| "input is not valid UTF-8".into())
+}
+fn bounded_error_file(path: &str, max: usize) -> Result<Vec<u8>, String> {
+    bounded_file(path, max).map_err(|e| format!("error-flow input: {e}"))
+}
+fn error_flow_local(raw: &[String]) -> Result<Value, String> {
+    use atto_index::{error_inventory_store, error_query};
+    if raw
+        .iter()
+        .skip(1)
+        .any(|a| a.is_empty() || a.starts_with('-'))
+    {
         return Err("error-flow requires exact positional arguments".into());
     }
     match raw.get(1).map(String::as_str){
@@ -211,12 +256,82 @@ fn error_flow_local(raw:&[String])->Result<Value,String>{
     }
 }
 
+/// `columnar export TABLE OUT [--db PATH]` / `columnar scan FILE [COL=VALUE] [--columns a,b]`.
+/// Export reads a read-only store; scan reads only the columnar file.
+fn columnar_local(raw: &[String]) -> Result<Value, String> {
+    use atto_index::columnar::{self, Cell};
+    match raw.get(1).map(String::as_str) {
+        Some("export") if raw.len() == 4 || raw.len() == 6 => {
+            let table = &raw[2];
+            let out = &raw[3];
+            let db = if raw.len() == 6 {
+                if raw[4] != "--db" {
+                    return Err("usage: atto-index columnar export TABLE OUT [--db PATH]".into());
+                }
+                PathBuf::from(&raw[5])
+            } else {
+                update::default_db(std::path::Path::new("."))
+            };
+            if !db.is_file() {
+                return Err(format!("{}: no index (run `atto-index update <root>` first)", db.display()));
+            }
+            let store = Store::open_readonly(&db)?;
+            let bytes = columnar::export_table(&store.conn, table)?;
+            std::fs::write(out, &bytes).map_err(|e| e.to_string())?;
+            Ok(json!({"table": table, "bytes": bytes.len(), "output": out}))
+        }
+        Some("scan") if raw.len() >= 3 => {
+            let bytes = bounded_file(&raw[2], columnar::MAX_FILE_BYTES)?;
+            let file = columnar::ColumnarFile::parse(&bytes)?;
+            let mut filter = None;
+            let mut projection: Option<Vec<&str>> = None;
+            let mut i = 3;
+            while i < raw.len() {
+                if raw[i] == "--columns" {
+                    let spec = raw.get(i + 1).ok_or("missing --columns value")?;
+                    projection = Some(spec.split(',').collect());
+                    i += 2;
+                } else if let Some((col, val)) = raw[i].split_once('=') {
+                    if col.is_empty() || val.is_empty() || filter.is_some() {
+                        return Err("scan takes at most one COL=VALUE filter".into());
+                    }
+                    filter = Some((col.to_string(), val.to_string()));
+                    i += 1;
+                } else {
+                    return Err("usage: atto-index columnar scan FILE [COL=VALUE] [--columns a,b]".into());
+                }
+            }
+            let filter_cell = filter.as_ref().map(|(col, val)| -> Result<_, String> {
+                let ty = file.columns.iter().find(|c| &c.name == col)
+                    .ok_or_else(|| format!("unknown filter column {col}"))?.ty;
+                Ok((col.clone(), match ty {
+                    columnar::ColType::DictString => Cell::Str(val.clone()),
+                    columnar::ColType::I64 => Cell::Int(val.parse().map_err(|_| format!("invalid integer filter value {val}"))?),
+                    columnar::ColType::F32 => Cell::Float(val.parse().map_err(|_| format!("invalid float filter value {val}"))?),
+                }))
+            }).transpose()?;
+            let rows = file.scan(
+                filter_cell.as_ref().map(|(c, v)| (c.as_str(), v)),
+                projection.as_deref(),
+            )?;
+            Ok(json!({"rows": rows, "count": rows.len()}))
+        }
+        _ => Err("usage: atto-index columnar export TABLE OUT [--db PATH] | atto-index columnar scan FILE [COL=VALUE] [--columns a,b]".into()),
+    }
+}
+
 fn run() -> Result<Value, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    if raw.first().map(String::as_str)==Some("error-flow"){return error_flow_local(&raw);}
+    if raw.first().map(String::as_str) == Some("error-flow") {
+        return error_flow_local(&raw);
+    }
     // Strict local PR evidence commands: no arbitrary flags, Git fetch or execution.
     if local_pr_mode(&raw) {
-        if raw.iter().skip(2).any(|v| v.is_empty() || v.starts_with('-')) {
+        if raw
+            .iter()
+            .skip(2)
+            .any(|v| v.is_empty() || v.starts_with('-'))
+        {
             return Err("invalid positional PR evidence argument".into());
         }
         return match raw.get(1).map(String::as_str) {
@@ -278,6 +393,9 @@ fn run() -> Result<Value, String> {
             _=>Err("usage: atto-index pr snapshot DB | pr delta A_DB B_DB H_DB A_ID B_ID H_ID | pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID".into())
         };
     }
+    if raw.first().map(String::as_str) == Some("columnar") {
+        return columnar_local(&raw);
+    }
     if raw.first().map(String::as_str) == Some("pr") {
         validate_git_pr(&raw)?;
     }
@@ -305,6 +423,19 @@ fn run() -> Result<Value, String> {
         }
         "update" => {
             let root = PathBuf::from(p(1).unwrap_or_else(|| ".".into()));
+            let jobs = match a.get("--jobs") {
+                Some(v) => v
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=update::MAX_JOBS).contains(n))
+                    .ok_or_else(|| {
+                        format!("--jobs must be an integer in 1..={}", update::MAX_JOBS)
+                    })?,
+                None => std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .clamp(1, update::MAX_JOBS),
+            };
             let mut store = Store::open(&db_for(&root))?;
             update::update(
                 &mut store,
@@ -314,14 +445,7 @@ fn run() -> Result<Value, String> {
                         .get("--attoc")
                         .map(PathBuf::from)
                         .unwrap_or_else(update::default_attoc),
-                    jobs: a
-                        .get("--jobs")
-                        .and_then(|j| j.parse().ok())
-                        .unwrap_or_else(|| {
-                            std::thread::available_parallelism()
-                                .map(|n| n.get())
-                                .unwrap_or(4)
-                        }),
+                    jobs,
                     force: a.has("--force"),
                     compiler_git_sha: a.get("--compiler-git-sha").map(str::to_string),
                 },
@@ -358,11 +482,13 @@ fn run() -> Result<Value, String> {
         }
         "parity-declarations" => {
             if a.pos.len() != 4 || !a.flags.is_empty() {
-                return Err("usage: atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl".into());
+                return Err(
+                    "usage: atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl".into(),
+                );
             }
-            let source = std::fs::read(need(1, "SOURCE")?).map_err(|e| e.to_string())?;
-            let l = std::fs::read_to_string(need(2, "LEFT.jsonl")?).map_err(|e| e.to_string())?;
-            let r = std::fs::read_to_string(need(3, "RIGHT.jsonl")?).map_err(|e| e.to_string())?;
+            let source = bounded_file(&need(1, "SOURCE")?, 16 * 1024 * 1024)?;
+            let l = bounded_text(&need(2, "LEFT.jsonl")?, 64 * 1024 * 1024)?;
+            let r = bounded_text(&need(3, "RIGHT.jsonl")?, 64 * 1024 * 1024)?;
             let v = atto_index::parity::compare_declarations(&source, &l, &r)?;
             if v["equal"] != true {
                 println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
@@ -372,29 +498,23 @@ fn run() -> Result<Value, String> {
         }
         "parity-source" => {
             if a.pos.len() != 4 || !a.flags.is_empty() {
-                return Err("usage: atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto".into());
+                return Err(
+                    "usage: atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto".into(),
+                );
             }
-            use std::io::Read;
-            fn bounded(path:&str,max:usize)->Result<Vec<u8>,String>{
-                let mut bytes=Vec::new();
-                std::fs::File::open(path).map_err(|e|e.to_string())?
-                    .take((max+1) as u64).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
-                if bytes.len()>max{return Err("parity input exceeds budget".into());}
-                Ok(bytes)
-            }
-            let l=String::from_utf8(bounded(&need(1,"LEFT.jsonl")?,64*1024*1024)?).map_err(|e|e.to_string())?;
-            let r=String::from_utf8(bounded(&need(2,"RIGHT.jsonl")?,64*1024*1024)?).map_err(|e|e.to_string())?;
-            let src=bounded(&need(3,"SOURCE.atto")?,16*1024*1024)?;
-            let v=atto_index::parity::compare_source_bound(&l,&r,&src)?;
-            if v["source_bound_profile_match"]!=true{
-                println!("{}",serde_json::to_string_pretty(&v).unwrap_or_default());
+            let l = bounded_text(&need(1, "LEFT.jsonl")?, 64 * 1024 * 1024)?;
+            let r = bounded_text(&need(2, "RIGHT.jsonl")?, 64 * 1024 * 1024)?;
+            let src = bounded_file(&need(3, "SOURCE.atto")?, 16 * 1024 * 1024)?;
+            let v = atto_index::parity::compare_source_bound(&l, &r, &src)?;
+            if v["source_bound_profile_match"] != true {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
                 return Err("source-bound parity profile mismatch".into());
             }
             Ok(v)
         }
         "parity" => {
-            let l = std::fs::read_to_string(need(1, "LEFT.jsonl")?).map_err(|e| e.to_string())?;
-            let r = std::fs::read_to_string(need(2, "RIGHT.jsonl")?).map_err(|e| e.to_string())?;
+            let l = bounded_text(&need(1, "LEFT.jsonl")?, 64 * 1024 * 1024)?;
+            let r = bounded_text(&need(2, "RIGHT.jsonl")?, 64 * 1024 * 1024)?;
             let v = atto_index::parity::compare(&l, &r)?;
             if v["equal"] != true {
                 println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
@@ -408,9 +528,8 @@ fn run() -> Result<Value, String> {
             for f in a.pos.iter().skip(1) {
                 let src = a
                     .get("--source")
-                    .map(std::fs::read_to_string)
-                    .transpose()
-                    .map_err(|e| e.to_string())?;
+                    .map(|p| bounded_text(p, 16 * 1024 * 1024))
+                    .transpose()?;
                 let s = atto_index::ingest::ingest_file(
                     &mut store,
                     std::path::Path::new(f),
@@ -424,33 +543,65 @@ fn run() -> Result<Value, String> {
         }
         "serve" => {
             if !a.has("--mcp") {
-                if a.pos.len()!=1{return Err("unexpected serve argument".into());}
-                let mut seen=std::collections::HashSet::new();
-                for (flag,value) in &a.flags{
-                    if !matches!(flag.as_str(),"--db"|"--root"|"--port"|"--attach")||value.is_none()||(flag!="--attach"&&!seen.insert(flag)){return Err(format!("unsupported or duplicate web flag {flag}"));}
+                if a.pos.len() != 1 {
+                    return Err("unexpected serve argument".into());
                 }
-                let root=PathBuf::from(a.get("--root").unwrap_or("."));
-                let store=Store::open_readonly(&db_for(&root))?;
-                for spec in a.all("--attach"){
-                    let (alias,path)=spec.split_once('=').ok_or("invalid --attach")?;
-                    store.attach_readonly(alias,std::path::Path::new(path))?;
+                let mut seen = std::collections::HashSet::new();
+                for (flag, value) in &a.flags {
+                    if !matches!(flag.as_str(), "--db" | "--root" | "--port" | "--attach")
+                        || value.is_none()
+                        || (flag != "--attach" && !seen.insert(flag))
+                    {
+                        return Err(format!("unsupported or duplicate web flag {flag}"));
+                    }
                 }
-                let port=a.get("--port").unwrap_or("7402").parse::<u16>().map_err(|_|"invalid port")?;
-                local_web::serve(port,"AttoIndex",atto_index::web_queries::schema(),|q|atto_index::web_queries::query(&store,q))?;
+                let root = PathBuf::from(a.get("--root").unwrap_or("."));
+                let store = Store::open_readonly(&db_for(&root))?;
+                for spec in a.all("--attach") {
+                    let (alias, path) = spec.split_once('=').ok_or("invalid --attach")?;
+                    store.attach_readonly(alias, std::path::Path::new(path))?;
+                }
+                let port = a
+                    .get("--port")
+                    .unwrap_or("7402")
+                    .parse::<u16>()
+                    .map_err(|_| "invalid port")?;
+                local_web::serve(port, "AttoIndex", atto_index::web_queries::schema(), |q| {
+                    atto_index::web_queries::query(&store, q)
+                })?;
                 return Ok(Value::Null);
+            }
+            let mut seen = std::collections::HashSet::new();
+            if a.pos.len() != 1 {
+                return Err("unexpected serve argument".into());
+            }
+            for (flag, value) in &a.flags {
+                let boolean = matches!(flag.as_str(), "--mcp" | "--auto-refresh" | "--allow-pr");
+                let valued = matches!(flag.as_str(), "--db" | "--root" | "--attoc" | "--attach");
+                if boolean {
+                    if value.is_some() || !seen.insert(flag.as_str()) {
+                        return Err(format!("unsupported or duplicate MCP flag {flag}"));
+                    }
+                } else if valued {
+                    if value.is_none() || (flag != "--attach" && !seen.insert(flag.as_str())) {
+                        return Err(format!("unsupported or duplicate MCP flag {flag}"));
+                    }
+                } else {
+                    return Err(format!("unsupported MCP flag {flag}"));
+                }
             }
             let root = a.get("--root").map(PathBuf::from);
             let db = a.get("--db").map(PathBuf::from).unwrap_or_else(|| {
                 update::default_db(root.as_deref().unwrap_or(std::path::Path::new(".")))
             });
-            let attach = a
-                .all("--attach")
-                .into_iter()
-                .filter_map(|s| {
-                    s.split_once('=')
-                        .map(|(n, p)| (n.to_string(), PathBuf::from(p)))
-                })
-                .collect();
+            let mut attach = Vec::new();
+            for spec in a.all("--attach") {
+                let (name, path) = spec
+                    .split_once('=')
+                    .filter(|(n, p)| !n.is_empty() && !p.is_empty())
+                    .ok_or("invalid --attach (expected NAME=DB)")?;
+                attach.push((name.to_string(), PathBuf::from(path)));
+            }
             mcp::serve(mcp::ServeOptions {
                 db,
                 root,
@@ -472,9 +623,18 @@ fn run() -> Result<Value, String> {
             atto_index::vendored::report(&store, &root)
         }
         tool => {
-            let root = PathBuf::from(".");
-            let store = Store::open_readonly(&db_for(&root))?;
-            for (alias, path) in a.all("--attach").iter().filter_map(|s| s.split_once('=')) {
+            let db_root = if tool == "status" {
+                p(1).map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."))
+            } else {
+                PathBuf::from(".")
+            };
+            let store = Store::open_readonly(&db_for(&db_root))?;
+            for spec in a.all("--attach") {
+                let (alias, path) = spec
+                    .split_once('=')
+                    .filter(|(n, p)| !n.is_empty() && !p.is_empty())
+                    .ok_or("invalid --attach (expected NAME=DB)")?;
                 store.attach_readonly(alias, std::path::Path::new(path))?;
             }
             let (name, args) = match tool {
@@ -539,10 +699,33 @@ fn run() -> Result<Value, String> {
                     let r = p(1).map(PathBuf::from);
                     return mcp::call_tool(&store, r.as_deref(), "atto_index_status", &json!({}));
                 }
-                "aql" => { return mcp::call_tool(&store, None, "execute_aql", &json!({"query":need(1,"QUERY")?})); }
-                "aql-preview" => return atto_index::web_queries::query(&store,&need(1,"AQL")?),
+                "aql" => {
+                    return mcp::call_tool(
+                        &store,
+                        None,
+                        "execute_aql",
+                        &json!({"query":need(1,"QUERY")?}),
+                    );
+                }
+                "aql-preview" => return atto_index::web_queries::query(&store, &need(1, "AQL")?),
+                "similar" => (
+                    "atto_index_similar",
+                    json!({"query": need(1, "QUERY")?, "limit": p(2).and_then(|d| d.parse::<u64>().ok()).unwrap_or(10)}),
+                ),
+                "vector-search" => {
+                    return atto_index::vector::similar(
+                        &store.conn,
+                        &need(1, "QUERY")?,
+                        p(2).and_then(|d| d.parse::<usize>().ok()).unwrap_or(10),
+                    )
+                }
                 "query" | "sql" => {
-                    return atto_index::query::Index::new(&store.conn).sql(&need(1, "SQL")?, 200)
+                    // Operator-local escape hatch, but still under the same
+                    // cooperative query budget as typed AQL.
+                    let q = need(1, "SQL")?;
+                    return store.with_query_budget(|| {
+                        atto_index::query::Index::new(&store.conn).sql(&q, 200)
+                    });
                 }
                 other => return Err(format!("unknown command '{other}'\n\n{USAGE}")),
             };
@@ -576,42 +759,55 @@ fn pr_refs(repo: &std::path::Path, n: &str, remote: &str) -> Result<(String, Str
     if !atto_index::pr::valid_ref(remote) {
         return Err("invalid --remote".into());
     }
-    let out = std::process::Command::new("gh")
-        .current_dir(repo)
-        .args([
-            "pr",
-            "view",
-            n,
-            "--json",
-            "baseRefName",
-            "-q",
-            ".baseRefName",
-        ])
-        .output()
-        .map_err(|e| format!("gh: {e}"))?;
-    let base = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !out.status.success() || !atto_index::pr::valid_ref(&base) {
-        return Err(format!(
-            "gh pr view {n} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+    let mut gh = std::process::Command::new("gh");
+    gh.current_dir(repo).args([
+        "pr",
+        "view",
+        n,
+        "--json",
+        "baseRefName",
+        "-q",
+        ".baseRefName",
+    ]);
+    let out = atto_index::process::run_bounded(
+        &mut gh,
+        std::time::Duration::from_secs(60),
+        Some(64 * 1024),
+        64 * 1024,
+    )
+    .map_err(|e| format!("gh: {e}"))?;
+    let base = out
+        .stdout_string()
+        .map_err(|e| format!("gh: {e}"))?
+        .trim()
+        .to_string();
+    if out.code != Some(0) || !atto_index::pr::valid_ref(&base) {
+        return Err(format!("gh pr view {n} failed: {}", out.stderr_lossy()));
     }
     let head_ref = format!("refs/atto-index/pr/{n}");
     let base_ref = format!("refs/atto-index/pr/{n}-base");
-    let st = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args([
-            "fetch",
-            "-q",
-            remote,
-            &format!("+pull/{n}/head:{head_ref}"),
-            &format!("+refs/heads/{base}:{base_ref}"),
-        ])
-        .status()
-        .map_err(|e| format!("git fetch: {e}"))?;
-    if !st.success() {
-        return Err(format!("git fetch of PR {n} failed"));
+    let mut fetch = std::process::Command::new("git");
+    fetch.arg("-C").arg(repo).args([
+        "fetch",
+        "-q",
+        remote,
+        &format!("+pull/{n}/head:{head_ref}"),
+        &format!("+refs/heads/{base}:{base_ref}"),
+    ]);
+    let out = atto_index::process::run_bounded(
+        &mut fetch,
+        atto_index::process::GIT_TIMEOUT,
+        None,
+        64 * 1024,
+    )
+    .map_err(|e| format!("git fetch: {e}"))?;
+    if out.code != Some(0) {
+        let detail = out.stderr_lossy();
+        return Err(if detail.is_empty() {
+            format!("git fetch of PR {n} failed")
+        } else {
+            format!("git fetch of PR {n} failed: {detail}")
+        });
     }
     Ok((base_ref, head_ref))
 }
@@ -619,11 +815,18 @@ fn pr_refs(repo: &std::path::Path, n: &str, remote: &str) -> Result<(String, Str
 #[cfg(test)]
 mod pr_dispatch_tests {
     use super::*;
-    fn args(s: &[&str]) -> Vec<String> { s.iter().map(|v| v.to_string()).collect() }
+    fn args(s: &[&str]) -> Vec<String> {
+        s.iter().map(|v| v.to_string()).collect()
+    }
     #[test]
     fn reserved_evidence_commands_never_select_git_lane() {
         for cmd in ["snapshot", "delta", "candidate"] {
-            for suffix in [vec![], vec!["--pr", "42"], vec!["db"], vec!["--base", "main", "--head", "feature"]] {
+            for suffix in [
+                vec![],
+                vec!["--pr", "42"],
+                vec!["db"],
+                vec!["--base", "main", "--head", "feature"],
+            ] {
                 let mut a = vec!["pr", cmd];
                 a.extend(suffix);
                 assert!(local_pr_mode(&args(&a)));
@@ -633,21 +836,37 @@ mod pr_dispatch_tests {
     }
     #[test]
     fn git_pr_admission_is_exclusive_and_strict() {
-        let flags = [("--pr", "42"), ("--base", "main"), ("--head", "feature"), ("--remote", "origin")];
+        let flags = [
+            ("--pr", "42"),
+            ("--base", "main"),
+            ("--head", "feature"),
+            ("--remote", "origin"),
+        ];
         for mask in 0..16 {
             let mut a = vec!["pr"];
-            for (i, (k,v)) in flags.iter().enumerate() {
-                if mask & (1 << i) != 0 { a.extend([*k,*v]); }
+            for (i, (k, v)) in flags.iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    a.extend([*k, *v]);
+                }
             }
             let expected = matches!(mask, 1 | 6 | 9);
             assert_eq!(validate_git_pr(&args(&a)).is_ok(), expected, "{a:?}");
             assert!(!local_pr_mode(&args(&a)));
         }
         for bad in [
-            vec!["pr","--pr","0"], vec!["pr","--pr","-1"], vec!["pr","--pr","42","--pr","43"],
-            vec!["pr","--pr","42","--unknown","x"], vec!["pr","--pr","42","--repo"],
-            vec!["pr","--base","main","--head","--pr"], vec!["pr","--pr","42","--depth","no"],
-            vec!["pr","--pr","42","surprise"],
-        ] { assert!(validate_git_pr(&args(&bad)).is_err(), "{bad:?}"); }
+            vec!["pr", "--pr", "0"],
+            vec!["pr", "--pr", "-1"],
+            vec!["pr", "--pr", "42", "--pr", "43"],
+            vec!["pr", "--pr", "42", "--unknown", "x"],
+            vec!["pr", "--pr", "42", "--repo"],
+            vec!["pr", "--base", "main", "--head", "--pr"],
+            vec!["pr", "--pr", "42", "--depth", "no"],
+            vec!["pr", "--pr", "42", "--depth", "0"],
+            vec!["pr", "--pr", "42", "--depth", "65"],
+            vec!["pr", "--pr", "42", "surprise"],
+        ] {
+            assert!(validate_git_pr(&args(&bad)).is_err(), "{bad:?}");
+        }
+        assert!(validate_git_pr(&args(&["pr", "--pr", "42", "--depth", "64"])).is_ok());
     }
 }

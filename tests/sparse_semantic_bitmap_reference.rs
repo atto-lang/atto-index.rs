@@ -265,4 +265,3 @@ fn identical_bits_do_not_imply_identical_declarations() {
         );
     }
 }
-

@@ -1,13 +1,25 @@
 //! Concrete scan/content hash regression, not semantic index or compiler proof.
 use atto_index::update::{hex_sha256, scan};
-use std::{fs, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
 struct Scratch(PathBuf);
-impl Drop for Scratch { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 fn snapshot(root: &Path) -> Vec<(String, String)> {
-    scan(root).unwrap().into_iter().map(|file| {
-        let hash = hex_sha256(&fs::read(file.abs).unwrap());
-        (file.rel, hash)
-    }).collect()
+    scan(root)
+        .unwrap()
+        .into_iter()
+        .map(|file| {
+            let hash = hex_sha256(&fs::read(file.abs).unwrap());
+            (file.rel, hash)
+        })
+        .collect()
 }
 #[test]
 fn same_size_edit_rename_and_delete_are_observable() {
@@ -19,7 +31,10 @@ fn same_size_edit_rename_and_delete_are_observable() {
     fs::create_dir(root.0.join("target")).unwrap();
     fs::write(root.0.join("target/ignored.atto"), "ignored").unwrap();
     let initial = snapshot(&root.0);
-    assert_eq!(initial.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["a.atto", "z.atto"]);
+    assert_eq!(
+        initial.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(),
+        ["a.atto", "z.atto"]
+    );
     assert_eq!(snapshot(&root.0), initial);
     fs::write(root.0.join("z.atto"), "fnc a(): int { return 3; }").unwrap();
     let edited = snapshot(&root.0);

@@ -11,7 +11,10 @@ fn git(root: &Path, args: &[&str]) -> Output {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
         .output()
         .expect("git must be installed")
 }
@@ -36,7 +39,7 @@ fn generated_index_is_ignored_without_hiding_inputs() {
     )));
     std::fs::create_dir(&root.0).unwrap();
     assert!(git(&root.0, &["init", "-q"]).status.success());
-    std::fs::write(&root.0.join(".gitignore"), include_str!("../.gitignore")).unwrap();
+    std::fs::write(root.0.join(".gitignore"), include_str!("../.gitignore")).unwrap();
     let ignored = [
         ".atto/index/static.sqlite",
         ".atto/index/static.sqlite-wal",
@@ -130,7 +133,13 @@ fn generated_index_is_ignored_without_hiding_inputs() {
     let linked = Temp(root.0.with_extension("linked"));
     let output = git(
         &root.0,
-        &["worktree", "add", "--detach", linked.0.to_str().unwrap(), "HEAD"],
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            linked.0.to_str().unwrap(),
+            "HEAD",
+        ],
     );
     assert!(output.status.success(), "{:?}", output.stderr);
     let other_cache = linked.0.join(".atto/index");
@@ -154,7 +163,10 @@ fn generated_index_is_ignored_without_hiding_inputs() {
         assert_eq!(check, "ok");
     }
     let linked_status = || {
-        let output = git(&linked.0, &["status", "--porcelain", "--untracked-files=all"]);
+        let output = git(
+            &linked.0,
+            &["status", "--porcelain", "--untracked-files=all"],
+        );
         assert!(output.status.success());
         assert!(output.stdout.is_empty(), "{:?}", output.stdout);
     };

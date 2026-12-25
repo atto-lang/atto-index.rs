@@ -63,18 +63,24 @@ pub fn evaluate_local(
     items: &[Item<'_>],
     limit: usize,
 ) -> Result<Vec<Ranked>, ProviderError> {
-    if items.is_empty() || items.len() > MAX_BATCH
-        || predicate.is_empty() || predicate.len() > MAX_PREDICATE
+    if items.is_empty()
+        || items.len() > MAX_BATCH
+        || predicate.is_empty()
+        || predicate.len() > MAX_PREDICATE
     {
         return Err(ProviderError::Budget);
     }
-    if provider.profile() != scope.provider_profile || predicate_digest(predicate) != scope.predicate {
+    if provider.profile() != scope.provider_profile
+        || predicate_digest(predicate) != scope.predicate
+    {
         return Err(ProviderError::Scope);
     }
     let mut total = predicate.len();
     let mut keys = BTreeSet::new();
     for item in items {
-        total = total.checked_add(item.payload.len()).ok_or(ProviderError::Budget)?;
+        total = total
+            .checked_add(item.payload.len())
+            .ok_or(ProviderError::Budget)?;
         if item.payload.len() > MAX_PAYLOAD || total > MAX_TOTAL {
             return Err(ProviderError::Budget);
         }
@@ -88,7 +94,11 @@ pub fn evaluate_local(
     // Validate even candidates that would fall below top-k before provider I/O.
     let candidates: Vec<_> = items.iter().map(|i| i.candidate.clone()).collect();
     rank(scope, candidates.clone(), limit, false).map_err(ProviderError::Rank)?;
-    let response = provider.evaluate(&Request { scope, predicate, items })?;
+    let response = provider.evaluate(&Request {
+        scope,
+        predicate,
+        items,
+    })?;
     if response.len() != items.len() {
         return Err(ProviderError::Response);
     }
@@ -106,7 +116,9 @@ pub fn evaluate_local(
     }
     let mut scored = candidates;
     for candidate in &mut scored {
-        let receipt = by_key.remove(&candidate.key).ok_or(ProviderError::Response)?;
+        let receipt = by_key
+            .remove(&candidate.key)
+            .ok_or(ProviderError::Response)?;
         if receipt.input != candidate.input {
             return Err(ProviderError::Response);
         }
@@ -126,19 +138,23 @@ impl DecisionProvider for LiteralProvider {
     }
 
     fn evaluate(&mut self, request: &Request<'_>) -> Result<Vec<Receipt>, ProviderError> {
-        Ok(request.items.iter().map(|item| {
-            let decision = match std::str::from_utf8(item.payload) {
-                Ok(text) if text.contains(request.predicate) => Decision::ScoreBps(10000),
-                Ok(_) => Decision::ScoreBps(0),
-                Err(_) => Decision::Abstain,
-            };
-            Receipt {
-                scope: request.scope.clone(),
-                key: item.candidate.key.clone(),
-                input: item.candidate.input,
-                decision,
-            }
-        }).collect())
+        Ok(request
+            .items
+            .iter()
+            .map(|item| {
+                let decision = match std::str::from_utf8(item.payload) {
+                    Ok(text) if text.contains(request.predicate) => Decision::ScoreBps(10000),
+                    Ok(_) => Decision::ScoreBps(0),
+                    Err(_) => Decision::Abstain,
+                };
+                Receipt {
+                    scope: request.scope.clone(),
+                    key: item.candidate.key.clone(),
+                    input: item.candidate.input,
+                    decision,
+                }
+            })
+            .collect())
     }
 }
 
@@ -171,20 +187,37 @@ mod tests {
         }
     }
 
-    struct Spy { calls: usize, defect: u8 }
+    struct Spy {
+        calls: usize,
+        defect: u8,
+    }
 
     impl DecisionProvider for Spy {
-        fn profile(&self) -> Digest { LiteralProvider.profile() }
+        fn profile(&self) -> Digest {
+            LiteralProvider.profile()
+        }
         fn evaluate(&mut self, request: &Request<'_>) -> Result<Vec<Receipt>, ProviderError> {
             self.calls += 1;
             let mut result = LiteralProvider.evaluate(request)?;
             match self.defect {
-                1 => { result.pop(); }
-                2 => { result[1] = result[0].clone(); }
-                3 => { result[1].input[0] ^= 1; }
-                4 => { result[1].scope.workspace[0] ^= 1; }
-                5 => { result[1].decision = Decision::ScoreBps(10001); }
-                6 => { result[1].key = "unexpected".into(); }
+                1 => {
+                    result.pop();
+                }
+                2 => {
+                    result[1] = result[0].clone();
+                }
+                3 => {
+                    result[1].input[0] ^= 1;
+                }
+                4 => {
+                    result[1].scope.workspace[0] ^= 1;
+                }
+                5 => {
+                    result[1].decision = Decision::ScoreBps(10001);
+                }
+                6 => {
+                    result[1].key = "unexpected".into();
+                }
                 7 => return Err(ProviderError::Unavailable),
                 _ => result.reverse(),
             }
@@ -194,22 +227,47 @@ mod tests {
 
     #[test]
     fn local_provider_reranks_and_keeps_abstention() {
-        let items = [item("a", b"other", 1), item("b", b"actor heap", 2), item("c", &[255], 3)];
+        let items = [
+            item("a", b"other", 1),
+            item("b", b"actor heap", 2),
+            item("c", &[255], 3),
+        ];
         let result = evaluate_local(&mut LiteralProvider, &scope(), "actor", &items, 3).unwrap();
-        assert_eq!(result.iter().map(|r| r.candidate.key.as_str()).collect::<Vec<_>>(), ["b", "a", "c"]);
-        assert_eq!(result[2].candidate.decision.as_ref().unwrap().decision, Decision::Abstain);
+        assert_eq!(
+            result
+                .iter()
+                .map(|r| r.candidate.key.as_str())
+                .collect::<Vec<_>>(),
+            ["b", "a", "c"]
+        );
+        assert_eq!(
+            result[2].candidate.decision.as_ref().unwrap().decision,
+            Decision::Abstain
+        );
     }
 
     #[test]
     fn rejects_invalid_batches_before_provider_call() {
-        let mut provider = Spy { calls: 0, defect: 0 };
+        let mut provider = Spy {
+            calls: 0,
+            defect: 0,
+        };
         let mut bad = item("b", b"actor", 2);
         bad.candidate.input[0] ^= 1;
-        assert_eq!(evaluate_local(&mut provider, &scope(), "actor", &[bad], 1), Err(ProviderError::Input));
+        assert_eq!(
+            evaluate_local(&mut provider, &scope(), "actor", &[bad], 1),
+            Err(ProviderError::Input)
+        );
         let good = [item("a", b"actor", 1)];
-        assert_eq!(evaluate_local(&mut provider, &scope(), "different", &good, 1), Err(ProviderError::Scope));
+        assert_eq!(
+            evaluate_local(&mut provider, &scope(), "different", &good, 1),
+            Err(ProviderError::Scope)
+        );
         let duplicate = [item("a", b"actor", 1), item("a", b"other", 2)];
-        assert_eq!(evaluate_local(&mut provider, &scope(), "actor", &duplicate, 1), Err(ProviderError::Input));
+        assert_eq!(
+            evaluate_local(&mut provider, &scope(), "actor", &duplicate, 1),
+            Err(ProviderError::Input)
+        );
         assert!(evaluate_local(&mut provider, &scope(), "actor", &good, 0).is_err());
         assert_eq!(provider.calls, 0);
     }
@@ -227,11 +285,22 @@ mod tests {
 
     #[test]
     fn aggregate_and_single_payload_budgets() {
-        let mut provider = Spy { calls: 0, defect: 0 };
+        let mut provider = Spy {
+            calls: 0,
+            defect: 0,
+        };
         let bytes = vec![b'a'; MAX_PAYLOAD + 1];
-        assert_eq!(evaluate_local(&mut provider, &scope(), "actor", &[item("a", &bytes, 1)], 1), Err(ProviderError::Budget));
-        let items: Vec<_> = (0..17).map(|i| item(&i.to_string(), &bytes[..MAX_PAYLOAD], 1)).collect();
-        assert_eq!(evaluate_local(&mut provider, &scope(), "actor", &items, 1), Err(ProviderError::Budget));
+        assert_eq!(
+            evaluate_local(&mut provider, &scope(), "actor", &[item("a", &bytes, 1)], 1),
+            Err(ProviderError::Budget)
+        );
+        let items: Vec<_> = (0..17)
+            .map(|i| item(&i.to_string(), &bytes[..MAX_PAYLOAD], 1))
+            .collect();
+        assert_eq!(
+            evaluate_local(&mut provider, &scope(), "actor", &items, 1),
+            Err(ProviderError::Budget)
+        );
         assert_eq!(provider.calls, 0);
     }
 

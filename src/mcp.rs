@@ -77,15 +77,18 @@ pub fn tools() -> Value {
         {"name":"atto_query","description":"Read-only AQL preview","inputSchema":s(&[("query","string","AQL query")],&["query"])},
         {"name":"atto_index_vendored","description":"Shared-stdlib provenance: which workspace files are pinned copies of atto-common-source/stdlib (vendor/atto-stdlib/lock.json), their canonical path and commit, whether each is a whole-file pin, and whether the bytes on disk or the indexed copy drifted from the pin. Needs a known root.",
          "inputSchema": s(&[], &[])},
+        {"name":"atto_index_similar","description":"Nearest indexed functions by deterministic hashed-embedding cosine similarity to a free-text query. A lexical similarity signal, not semantic proof.","inputSchema": s(&[("query","string","free-text query"),("limit","integer","default 10")], &["query"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
     ])
 }
 
+/// Bound numeric arguments before they reach graph traversals.
+const MAX_NUM: usize = 10_000;
 fn num(a: &Value, k: &str, d: usize) -> usize {
     a.get(k)
         .and_then(Value::as_u64)
-        .map(|n| n as usize)
+        .map(|n| usize::try_from(n).unwrap_or(MAX_NUM).min(MAX_NUM))
         .unwrap_or(d)
 }
 fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
@@ -102,11 +105,11 @@ pub fn call_tool(
 ) -> Result<Value> {
     // Error flow owns its read transaction and must not nest it.
     if name == crate::error_query::TOOL {
-        return crate::error_query::query(store,a);
+        return crate::error_query::query(store, a);
     }
     if name == "execute_aql" {
-        let q=crate::aql::parse(crate::aql::Service::Index,crate::aql::query_text(a)?)?;
-        return call_tool(store,root,&q.name,&q.args);
+        let q = crate::aql::parse(crate::aql::Service::Index, crate::aql::query_text(a)?)?;
+        return call_tool(store, root, &q.name, &q.args);
     }
     if name == "atto_query" {
         if a.as_object().map(|o| o.len()) != Some(1) {
@@ -115,12 +118,23 @@ pub fn call_tool(
         return crate::web_queries::query(store, text(a, "query")?);
     }
     // Coverage helpers already own their complete multi-database read transaction.
-    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links") {
-        return call_tool_snapshot(store,root,name,a);
+    if matches!(
+        name,
+        "atto_index_coverage_manifest"
+            | "atto_index_coverage_maps"
+            | "atto_index_coverage_gaps"
+            | "atto_index_coverage_links"
+    ) {
+        return call_tool_snapshot(store, root, name, a);
     }
-    store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
+    store.read_snapshot(|store| call_tool_snapshot(store, root, name, a))
 }
-fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Value)->Result<Value>{
+fn call_tool_snapshot(
+    store: &Store,
+    root: Option<&std::path::Path>,
+    name: &str,
+    a: &Value,
+) -> Result<Value> {
     let ix = Index::new(&store.conn);
     match name {
         "atto_index_resolve" => ix.resolve_tool(text(a, "target")?, num(a, "limit", 20)),
@@ -194,7 +208,12 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
         }
         "atto_index_coverage_links" => {
             let (after, limit) = coverage_args(a, true)?;
-            crate::coverage::links(store, text(a, "map_id")?, after.as_i64().unwrap_or(-1), limit)
+            crate::coverage::links(
+                store,
+                text(a, "map_id")?,
+                after.as_i64().unwrap_or(-1),
+                limit,
+            )
         }
         "atto_index_coverage_gaps" => {
             let (after, limit) = coverage_args(a, true)?;
@@ -204,6 +223,9 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
                 after.as_i64().unwrap_or(-1),
                 limit,
             )
+        }
+        "atto_index_similar" => {
+            crate::vector::similar(&store.conn, text(a, "query")?, num(a, "limit", 10))
         }
         "atto_index_status" => {
             let mut v = ix.status()?;
@@ -303,11 +325,25 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         };
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-        if req.get("jsonrpc").and_then(Value::as_str)!=Some("2.0") || method.is_empty() {
-            reply(&mut stdout,&id.unwrap_or(Value::Null),Err((-32600,"invalid request".into()))).map_err(crate::err)?;continue;
+        if req.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || method.is_empty() {
+            reply(
+                &mut stdout,
+                &id.unwrap_or(Value::Null),
+                Err((-32600, "invalid request".into())),
+            )
+            .map_err(crate::err)?;
+            continue;
         }
         let Some(id) = id else { continue };
-        if !id.is_string() && !id.is_number() {reply(&mut stdout,&Value::Null,Err((-32600,"invalid request ID".into()))).map_err(crate::err)?;continue;}
+        if !id.is_string() && !id.is_number() {
+            reply(
+                &mut stdout,
+                &Value::Null,
+                Err((-32600, "invalid request ID".into())),
+            )
+            .map_err(crate::err)?;
+            continue;
+        }
         let result = match method {
             "initialize" => Ok(json!({
                 "protocolVersion": match req.pointer("/params/protocolVersion").and_then(Value::as_str) {Some("2025-03-26")=>"2025-03-26",_=>"2025-06-18"},
@@ -341,13 +377,17 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     }
                     if opts.auto_refresh {
                         if let Some(root) = &opts.root {
+                            let jobs = std::thread::available_parallelism()
+                                .map(|n| n.get())
+                                .unwrap_or(4)
+                                .clamp(1, 8);
                             let mut w = Store::open(&opts.db)?;
                             crate::update::update(
                                 &mut w,
                                 &crate::update::UpdateOptions {
                                     root: root.clone(),
                                     attoc: opts.attoc.clone(),
-                                    jobs: 4,
+                                    jobs,
                                     force: false,
                                     compiler_git_sha: None,
                                 },
@@ -361,11 +401,13 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     call_tool(&store, opts.root.as_deref(), &name, &args)
                 })();
                 Ok(match r {
-                    Ok(v) if v.to_string().len() <= 262144 => {
-                        json!({"content":[{"type":"text","text": v.to_string()}], "structuredContent": v, "isError": false})
-                    }
-                    Ok(_) => {
-                        json!({"content":[{"type":"text","text":"response exceeds 256 KiB; reduce query budget"}],"isError":true})
+                    Ok(v) => {
+                        let text = v.to_string();
+                        if text.len() <= 262144 {
+                            json!({"content":[{"type":"text","text": text}], "structuredContent": v, "isError": false})
+                        } else {
+                            json!({"content":[{"type":"text","text":"response exceeds 256 KiB; reduce query budget"}],"isError":true})
+                        }
                     }
                     Err(e) => json!({"content":[{"type":"text","text": e}], "isError": true}),
                 })
@@ -401,6 +443,21 @@ fn pr_call(opts: &ServeOptions, a: &Value) -> Result<Value> {
             .iter()
             .find(|(n, _)| n == "runtime")
             .map(|(_, p)| p.clone()),
-        impact_depth: num(a, "depth", 3),
+        impact_depth: num(a, "depth", 3).min(64),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_arguments_are_clamped_and_typed() {
+        assert_eq!(num(&json!({}), "limit", 100), 100);
+        assert_eq!(num(&json!({"limit": 50}), "limit", 100), 50);
+        assert_eq!(num(&json!({"limit": u64::MAX}), "limit", 100), MAX_NUM);
+        assert_eq!(num(&json!({"limit": 1.5}), "limit", 100), 100);
+        assert_eq!(num(&json!({"limit": -1}), "limit", 100), 100);
+        assert_eq!(num(&json!({"limit": "50"}), "limit", 100), 100);
+    }
 }

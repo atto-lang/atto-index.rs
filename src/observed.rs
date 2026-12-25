@@ -33,7 +33,10 @@ impl<'a> Index<'a> {
     }
 
     pub fn observations(&self) -> Result<Observations> {
-        let attached = self.all("SELECT name FROM pragma_database_list WHERE name='runtime'", &[])?;
+        let attached = self.all(
+            "SELECT name FROM pragma_database_list WHERE name='runtime'",
+            &[],
+        )?;
         if attached.is_empty() {
             return Err("no runtime evidence attached (serve --mcp --attach runtime=.atto/index/runtime.sqlite)".into());
         }
@@ -50,9 +53,16 @@ impl<'a> Index<'a> {
              WHERE m.static_manifest_sha256=?1 GROUP BY s.semantic_id",
             &[&manifest],
         )? {
-            covered.insert(Self::sv(&r, "sid"), r.get("cov").and_then(Value::as_i64).unwrap_or(0) == 1);
+            covered.insert(
+                Self::sv(&r, "sid"),
+                r.get("cov").and_then(Value::as_i64).unwrap_or(0) == 1,
+            );
         }
-        Ok(Observations { covered, maps, manifest })
+        Ok(Observations {
+            covered,
+            maps,
+            manifest,
+        })
     }
 
     fn key_status(obs: &Observations, keys: &[String]) -> &'static str {
@@ -66,7 +76,12 @@ impl<'a> Index<'a> {
     }
 
     /// Evidence for the statement site(s) at `unit:line`.
-    fn line_status(&self, obs: &Observations, unit: &str, line: i64) -> Result<(&'static str, Vec<String>)> {
+    fn line_status(
+        &self,
+        obs: &Observations,
+        unit: &str,
+        line: i64,
+    ) -> Result<(&'static str, Vec<String>)> {
         let keys: Vec<String> = self
             .all("SELECT s.key FROM site_keys s JOIN units u ON u.id=s.unit_id WHERE u.path=?1 AND s.line=?2", &[&unit, &line])?
             .iter()
@@ -85,14 +100,22 @@ impl<'a> Index<'a> {
     }
 
     /// Static slice with each statement labelled by runtime evidence.
-    pub fn observed_slice(&self, at: &str, backward: bool, max_depth: usize, limit: usize) -> Result<Value> {
+    pub fn observed_slice(
+        &self,
+        at: &str,
+        backward: bool,
+        max_depth: usize,
+        limit: usize,
+    ) -> Result<Value> {
         let obs = self.observations()?;
         let mut v = self.slice(at, backward, max_depth, limit)?;
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         if let Some(stmts) = v.get_mut("statements").and_then(Value::as_array_mut) {
             for s in stmts.iter_mut() {
                 let at = s["at"].as_str().unwrap_or("").to_string();
-                let Some((unit, line)) = at.rsplit_once(':') else { continue };
+                let Some((unit, line)) = at.rsplit_once(':') else {
+                    continue;
+                };
                 let line: i64 = line.parse().unwrap_or(0);
                 let (status, keys) = self.line_status(&obs, unit, line)?;
                 *counts.entry(status).or_default() += 1;
@@ -114,7 +137,11 @@ impl<'a> Index<'a> {
     /// Why did this line not execute in the observed runs?
     pub fn explain_non_execution(&self, at: &str) -> Result<Value> {
         let obs = self.observations()?;
-        let target = self.resolve(at)?.into_iter().next().ok_or_else(|| format!("no indexed entity matches '{at}'"))?;
+        let target = self
+            .resolve(at)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("no indexed entity matches '{at}'"))?;
         let Target::Location { unit, line, .. } = target else {
             return Err("explain_non_execution needs a file.atto:LINE location".into());
         };
@@ -139,9 +166,15 @@ impl<'a> Index<'a> {
                 let arm = Self::key_status(&obs, &inside);
                 let conds = self.conditions_for_guard(Some(&gk))?;
                 // conditions_for_guard returns the whole chain; keep this guard's own requirement(s).
-                let own: Vec<Value> = conds.into_iter().filter(|c| {
-                    c["guard"].as_str() == Some(gk.as_str()) || r.get("negates").and_then(Value::as_str).is_some_and(|n| c["guard"].as_str().is_some_and(|g| n.contains(g)))
-                }).collect();
+                let own: Vec<Value> = conds
+                    .into_iter()
+                    .filter(|c| {
+                        c["guard"].as_str() == Some(gk.as_str())
+                            || r.get("negates")
+                                .and_then(Value::as_str)
+                                .is_some_and(|n| c["guard"].as_str().is_some_and(|g| n.contains(g)))
+                    })
+                    .collect();
                 let entry = json!({"guard": gk, "form": Self::sv(&r, "form"), "line": r.get("line"),
                     "requires": own, "region_evidence": arm});
                 if blocking.is_none() && parent_ran && arm == "NOT_OBSERVED" {

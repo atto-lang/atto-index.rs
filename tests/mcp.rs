@@ -64,9 +64,9 @@ fn a5_mcp_stdio_roundtrip() {
     assert!(names.contains(&"atto_index_paths") && names.contains(&"atto_index_related"));
     assert!(names.contains(&"atto_query"));
     let aql=c.rpc(json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"atto_query","arguments":{"query":"FROM index.manifest"}}}));
-    assert_eq!(aql["result"]["isError"],false);
+    assert_eq!(aql["result"]["isError"], false);
     let denied=c.rpc(json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"atto_query","arguments":{"query":"DROP TABLE units"}}}));
-    assert_eq!(denied["result"]["isError"],true);
+    assert_eq!(denied["result"]["isError"], true);
     let r = c.rpc(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"atto_index_paths","arguments":{"to":"src/pay.atto:7"}}}));
     assert_eq!(r["result"]["isError"], false);
     assert_eq!(
@@ -81,10 +81,10 @@ fn a5_mcp_stdio_roundtrip() {
     assert_eq!(bad["result"]["isError"], true);
     let direct = c.rpc(json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"atto_index_resolve","arguments":{"target":"main","limit":50}}}));
     let aql = c.rpc(json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"execute_aql","arguments":{"query":"call atto_index_resolve\ntarget = \"main\""}}}));
-    assert_eq!(direct["result"]["isError"],false);
-    assert_eq!(aql["result"],direct["result"]);
+    assert_eq!(direct["result"]["isError"], false);
+    assert_eq!(aql["result"], direct["result"]);
     let bad = c.rpc(json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"execute_aql","arguments":{"query":"call atto_index_query"}}}));
-    assert_eq!(bad["result"]["isError"],true);
+    assert_eq!(bad["result"]["isError"], true);
     drop(c);
     child.wait().unwrap();
     let _ = std::fs::remove_file(&db);

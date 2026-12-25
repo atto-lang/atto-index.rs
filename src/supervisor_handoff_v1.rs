@@ -48,13 +48,20 @@ pub struct Receiver<T> {
 }
 impl<T> Clone for Receiver<T> {
     fn clone(&self) -> Self {
-        Self { cell: Arc::clone(&self.cell) }
+        Self {
+            cell: Arc::clone(&self.cell),
+        }
     }
 }
 
 pub fn channel<T>() -> (Publisher<T>, Receiver<T>) {
     let cell = Arc::new(Mutex::new(State::Local));
-    (Publisher { cell: Arc::clone(&cell) }, Receiver { cell })
+    (
+        Publisher {
+            cell: Arc::clone(&cell),
+        },
+        Receiver { cell },
+    )
 }
 
 impl<T> Publisher<T> {
@@ -62,8 +69,18 @@ impl<T> Publisher<T> {
     pub fn offer(&mut self, value: T) -> Result<(), Rejected<T>> {
         let mut state = match self.cell.try_lock() {
             Ok(state) => state,
-            Err(TryLockError::WouldBlock) => return Err(Rejected { reason: Refusal::Busy, value }),
-            Err(TryLockError::Poisoned(_)) => return Err(Rejected { reason: Refusal::Poisoned, value }),
+            Err(TryLockError::WouldBlock) => {
+                return Err(Rejected {
+                    reason: Refusal::Busy,
+                    value,
+                })
+            }
+            Err(TryLockError::Poisoned(_)) => {
+                return Err(Rejected {
+                    reason: Refusal::Poisoned,
+                    value,
+                })
+            }
         };
         let reason = match &*state {
             State::Local => {
@@ -80,6 +97,9 @@ impl<T> Publisher<T> {
     /// Withdraw an offered value if no receiver has acquired it. This is
     /// terminal, not a reset: AlreadyClaimed means consumed by either side.
     /// Busy, Empty and Poisoned leave the value and state unchanged.
+    // Public lifecycle API exercised by the tests below; unused in the
+    // non-test lib build, where dead_code would otherwise fire.
+    #[allow(dead_code)]
     pub fn cancel(&mut self) -> Claim<T> {
         take_once(&self.cell)
     }
@@ -111,7 +131,10 @@ fn take_once<T>(cell: &Mutex<State<T>>) -> Claim<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{atomic::{AtomicUsize, Ordering}, Barrier};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Barrier,
+    };
     use std::thread;
 
     #[test]
@@ -125,7 +148,9 @@ mod tests {
         assert_eq!(rejected.reason, Refusal::AlreadyOffered);
         assert_eq!(rejected.value, "later");
         drop(publisher);
-        let Claim::Acquired(value) = receiver.claim() else { panic!("missing value") };
+        let Claim::Acquired(value) = receiver.claim() else {
+            panic!("missing value")
+        };
         assert_eq!(value.as_ptr(), ptr);
         assert_eq!(value, "primary-and-secondary");
         assert!(matches!(receiver.claim(), Claim::AlreadyClaimed));
@@ -146,7 +171,9 @@ mod tests {
         assert!(thread::spawn(move || {
             let _guard = poison.cell.lock().unwrap();
             panic!("deliberate poison control");
-        }).join().is_err());
+        })
+        .join()
+        .is_err());
         let rejected = p.offer(rejected.value).unwrap_err();
         assert_eq!(rejected.reason, Refusal::Poisoned);
         assert_eq!(rejected.value.as_ptr(), ptr);
@@ -163,7 +190,9 @@ mod tests {
         assert!(thread::spawn(move || {
             let _guard = poison.cell.lock().unwrap();
             panic!("deliberate poison after publication");
-        }).join().is_err());
+        })
+        .join()
+        .is_err());
         assert!(matches!(r.claim(), Claim::Poisoned));
         let refused = p.offer(String::from("second")).unwrap_err();
         assert_eq!(refused.reason, Refusal::Poisoned);
@@ -173,7 +202,9 @@ mod tests {
             Err(poisoned) => poisoned.into_inner(),
             Ok(_) => panic!("missing poison"),
         };
-        let State::Offered(retained) = &*guard else { panic!("offered value lost"); };
+        let State::Offered(retained) = &*guard else {
+            panic!("offered value lost");
+        };
         assert_eq!(retained.as_ptr(), ptr);
         assert_eq!(retained, "already offered");
     }
@@ -188,7 +219,9 @@ mod tests {
         let guard = r.cell.lock().unwrap();
         assert!(matches!(p.cancel(), Claim::Busy));
         drop(guard);
-        let Claim::Acquired(value) = p.cancel() else { panic!("lost value") };
+        let Claim::Acquired(value) = p.cancel() else {
+            panic!("lost value")
+        };
         assert_eq!(value.as_ptr(), ptr);
         assert!(matches!(r.claim(), Claim::AlreadyClaimed));
         assert!(matches!(p.cancel(), Claim::AlreadyClaimed));
