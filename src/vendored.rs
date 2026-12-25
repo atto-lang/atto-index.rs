@@ -89,8 +89,15 @@ pub fn parse_lock(lock: &Value) -> std::result::Result<Vec<Value>, Vec<String>> 
             }
             _ => {}
         }
-        if u.get("module_wrap").is_some_and(|m| !m.is_boolean()) {
-            errors.push(format!("units[{i}].module_wrap must be a boolean"));
+        // module_wrap: sync wraps the whole shared source in a named module, so
+        // output_sha256 covers the wrapped bytes. It must be `true` and cannot
+        // be combined with an extension or a variant (docs/SHARED_STDLIB.md).
+        if let Some(m) = u.get("module_wrap") {
+            if m != &Value::Bool(true) {
+                errors.push(format!("units[{i}].module_wrap must be true when present"));
+            } else if u.get("extension").is_some() || u.get("variant_reason").is_some() {
+                errors.push(format!("units[{i}]: module_wrap is mutually exclusive with extension and variant_reason"));
+            }
         }
         if let Some(o) = u["output"].as_str() {
             if !outputs.insert(o.to_string()) {
@@ -126,6 +133,8 @@ pub fn report(store: &Store, root: &Path) -> Result<Value> {
             "variant"
         } else if u.get("extension").is_some() {
             "extension"
+        } else if u.get("module_wrap").is_some() {
+            "module_wrap"
         } else if src_sha == out_sha {
             "whole_file"
         } else {
@@ -215,6 +224,8 @@ mod tests {
             json!({"version":1,"units":[{"source":"x.atto","output":"x.atto","source_sha256":sha('a'),"output_sha256":sha('b'),"extension":"e.inc","extension_sha256":sha('e'),"variant_reason":"both"}]}),
             json!({"version":1,"units":[{"source":"x.atto","output":"x.atto","source_sha256":sha('a'),"output_sha256":sha('b'),"variant_reason":" "}]}),
             json!({"version":1,"units":[{"source":"x.atto","output":"x.atto","source_sha256":sha('a'),"output_sha256":sha('a'),"module_wrap":"yes"}]}),
+            json!({"version":1,"units":[{"source":"x.atto","output":"x.atto","source_sha256":sha('a'),"output_sha256":sha('a'),"module_wrap":false}]}),
+            json!({"version":1,"units":[{"source":"x.atto","output":"x.atto","source_sha256":sha('a'),"output_sha256":sha('b'),"module_wrap":true,"variant_reason":"v"}]}),
             json!({"version":1,"units":[
                 {"source":"x.atto","output":"x.atto","source_sha256":sha('a'),"output_sha256":sha('a')},
                 {"source":"y.atto","output":"x.atto","source_sha256":sha('b'),"output_sha256":sha('b')}]}),

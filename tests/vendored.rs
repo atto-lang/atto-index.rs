@@ -82,7 +82,7 @@ fn declared_variants_module_wrap_and_unknown_keys() {
     let u = r["units"].as_array().unwrap();
     assert_eq!((u[0]["state"].as_str(), u[0]["kind"].as_str(), u[0]["whole_file_pin"].as_bool()), (Some("VARIANT"), Some("variant"), Some(false)));
     assert_eq!(u[0]["variant_reason"], "backend keeps empty components");
-    assert_eq!((u[1]["state"].as_str(), u[1]["kind"].as_str()), (Some("PINNED"), Some("whole_file")));
+    assert_eq!((u[1]["state"].as_str(), u[1]["kind"].as_str(), u[1]["whole_file_pin"].as_bool()), (Some("PINNED"), Some("module_wrap"), Some(false)));
     assert_eq!(u[1]["module_wrap"], true);
     assert_eq!(u[1]["unknown_keys"], json!(["future_field"]));
     // A variant whose bytes changed after pinning is still DRIFTED.
