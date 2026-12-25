@@ -2,7 +2,7 @@
 
 **Status: proposal. Nothing in this document is implemented.** [ACCEPTANCE.md](ACCEPTANCE.md) places "semantic history" and "embeddings" beyond 1.0; this RFC describes what they would be, so that 1.0 work does not close doors on them. All tooling proposed here is Rust, under the organization's Rust-first rule.
 
-**Relationship to other work.** This RFC extends [SEMANTIC_HISTORY_V1.md](SEMANTIC_HISTORY_V1.md) (merged in #194), which proposes `atto index hist <path-or-qname>`: walk first-parent history and report the revisions where a function's behavioural fingerprint changed, with a delta class. That note's `hist` is the function-level query here (`hist fn`); this RFC adds line seams, a persistent store, conflict-resolution records and a statistical layer around it, and uses its command name and delta classes. The embedding parts reuse the vector store proposed in draft #54 ([VECTOR_SEARCH.md](https://github.com/atto-lang/atto-index.rs/pull/54) on that branch) and the rank fusion in draft #197 rather than defining a second vector store.
+**Relationship to other work.** This RFC extends [SEMANTIC_HISTORY_V1.md](SEMANTIC_HISTORY_V1.md) (merged in #194), which proposes `atto index hist <path-or-qname>`: walk first-parent history and report the revisions where a function's behavioural fingerprint changed, with a delta class. That note's `hist` is the function-level query here (`hist fn`); this RFC adds line seams, a persistent store, conflict-resolution records and a statistical layer around it, and uses its command name and delta classes. The embedding parts reuse the vector contract and `jev` rank fusion already on main (#206–#208, [VECTORS_JEV.md](VECTORS_JEV.md)) rather than defining a second one, and pick up learned embeddings when the provider work in draft #54 lands.
 
 ## Problem
 
@@ -16,7 +16,8 @@ When a defect shows up at `pay.atto:142`, the useful question is "which changes 
 
 - `atto-index pr` ([PR.md](PR.md), `src/pr.rs`) produces facts for the merge base, base and head straight from git objects, caches them by (blob, unit path, compiler identity, executable digest), fingerprints each function position-free (signature, return type, calls, guards, lineage), runs `git merge-tree --write-tree`, and reports semantic conflicts git cannot see (`both_sides_changed`, `call_to_removed_or_resignatured`, `new_caller_of_changed_behavior`). Its output is per run and not persisted.
 - [SEMANTIC_HISTORY_V1.md](SEMANTIC_HISTORY_V1.md) proposes `hist` over first-parent history with delta classes (signature change, call-edge change, guard change, literal-only) and "divergence history" for merges. Not implemented.
-- Draft #54 proposes a dedicated `vector.sqlite` with pinned model profiles, an `EmbeddingProvider` abstraction (local by default), exact cosine search, entity kinds that already include commits and PRs, and similarity edges that stay `SUGGESTED`. Draft #197 stacks typed rank fusion on it. Neither is merged.
+- Main has a `vectors` table in `static.sqlite` (#206–#208): one deterministic hashed-token embedding per function, cascading with its unit, searched by bounded brute-force cosine through `atto-index similar` and the `atto_index_similar` MCP tool. `src/jev.rs` fuses lexical, vector and ontology ranks by fixed-point reciprocal-rank fusion with an opt-in, digest-bound local reranker ([VECTORS_JEV.md](VECTORS_JEV.md)).
+- Draft #54 proposes learned-model profiles and an `EmbeddingProvider` abstraction (local by default) with similarity edges that stay `SUGGESTED`. Not merged.
 - [PR_SNAPSHOT_V1.md](PR_SNAPSHOT_V1.md) already handles merge-tree conflict stages (1 ancestor, 2 base, 3 head) and the identity rules for refusing to guess.
 - Separate SQLite stores are ATTACHed read-only for cross-store queries (`runtime.sqlite` today).
 - Function keys `unit::qname/arity`, site keys, and the certainty vocabulary `EXACT` / `MAY` / `UNKNOWN` ([QUERIES.md](QUERIES.md)).
@@ -247,17 +248,17 @@ Embeddings add fuzzy similarity where exact keys fail:
 - **Similar conflicts.** Embed each recorded conflict (stages plus outcome). When a new conflict appears, show how similar ones were resolved: a fuzzy, cross-file version of `rerere`. Suggestions only; a resolution is never applied from a match.
 - **Functions like this one.** Embeddings built from facts (call neighbourhood, effects, guard shapes) rather than raw text can find functions that changed for similar reasons, even under different names.
 
-This layer does not define its own vector store. It contributes inputs to the one proposed in draft #54:
+This layer reuses the vector contract already on main ([VECTORS_JEV.md](VECTORS_JEV.md), `src/vector.rs`, `src/jev.rs`) instead of inventing one:
 
-- **New entity kinds:** `hunk` and `resolution_region`, keyed by the `history.sqlite` row identity plus commit, so a vector always resolves back to a structural row. Their canonical input template (hunk text, function keys, delta classes, seam kinds; or conflict stages plus outcome) is versioned like #54's declaration template.
-- **New graph edges:** the `changes` edges #54 lists (commit → function) come from `hunk_entities`, with their certainty; `resolves` edges link a merge to its regions. Similarity edges stay `SUGGESTED`, as #54 requires.
-- **Ranking:** `suspects` contributes its structural channels to the rank fusion of #197 as typed, explained channels; it does not hand its ranking to a fused score.
+- **Embedding function and search.** Use `vector::embed_text`, `encode` / `decode` and `cosine` unchanged, so history vectors and function vectors are produced and compared the same way. Today these are deterministic hashed-token embeddings: a **lexical** signal, not a learned semantic model, and results are described that way. When a learned provider replaces `embed_text` behind the same contract (the model-profile and `EmbeddingProvider` work in draft #54), history vectors are re-embedded with it.
+- **Separate table, same column contract.** Main's `vectors` table lives in `static.sqlite`, is keyed by the current function key and cascades when its unit is replaced. History entities must outlive their units, so they cannot go there. `history.sqlite` gets a `hist_vectors` table with the same columns and checks (`dim`, `embedding` BLOB of `dim * 4` bytes, `source_sha256`), plus `entity_kind` (`hunk` | `resolution_region`), the history row id it refers to, and the embedding profile (function name and version, dimension, input template version). Every vector resolves back to a structural row.
+- **Input templates.** A hunk's input is its changed text plus function keys, delta classes and seam kinds; a resolution region's is its three stages plus the outcome. Templates are versioned; a template or profile change re-embeds, and vectors from different profiles are never compared.
+- **Ranking.** `suspects` feeds each structural channel (proximity, same entity, upstream) and, when asked, the similarity channel into `jev`'s fixed-point reciprocal-rank fusion as separate ranked lists. The output keeps every channel's reasons; a fused rank never replaces them. An opt-in local reranker uses `jev`'s digest-bound judgments, with abstention distinct from a zero score.
 
-Constraints, all of which #54 already states and this RFC relies on:
+Constraints:
 
-- **Model identity is bound like compiler identity.** Model, revision, template and dimensions are part of every vector's identity. A model change re-embeds; vectors from different models are never compared.
-- **Local by default.** Embedding source through a hosted API sends code off the machine, and the organization does not expose private source. Remote providers are an explicit per-workspace opt-in.
-- **Exact search first.** Exact cosine is the reference; an approximate index is added only when measured scale needs it. A repository's history (tens to hundreds of thousands of hunks) is within exact search's range.
+- **Local by default.** The current embeddings run locally with no dependencies. Any future model provider follows #54: local inference by default, remote providers only as an explicit per-workspace opt-in, because the organization does not send private source off the machine.
+- **Exact search first, within main's bounds.** Main scans at most 100,000 vectors per search. A long history can exceed that, so `hist similar` filters by path, entity or `--since` before scanning, and reports truncation instead of silently searching part of the history. Any larger cap or approximate index needs a measurement first.
 - **Embeddings rank; they do not decide.** In `suspects`, similarity can reorder candidates that a structural channel already found, or be listed separately as "also similar". It never introduces a candidate with no structural link unless asked (`--include statistical`).
 
 ### Evaluation before claims
@@ -300,7 +301,7 @@ The statistical layer earns a default-on place only by beating the structural ra
 | H1 | Entity mapping from the `pr` blob cache, `hist fn`, same-entity and upstream (`slice`) channels | compiler facts |
 | H2 | Merge reconstruction, resolution outcomes, evil-merge edits, semantic-conflict follow-up, `record-resolution`, patch-id identity | H0 |
 | H3 | Fix labels, SZZ, co-change, the evaluation harness and baseline numbers | H1 |
-| H4 | `hunk` and `resolution_region` entities in the #54 vector store; `hist similar`; measured against H3 | H3, #54 merged |
+| H4 | `hist_vectors` for hunks and resolution regions on main's vector contract; `hist similar`; `jev` fusion in `suspects`; measured against H3 | H3 (learned embeddings later, via #54) |
 
 Each milestone ships with tests on synthetic repositories built in the test (as `tests/git_artifact_policy.rs` does) covering renames, deletions, merges with each outcome, evil merges and rebased commits.
 
