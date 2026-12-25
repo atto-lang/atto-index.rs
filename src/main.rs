@@ -13,6 +13,11 @@ atto-index: incremental, compiler-native semantic index for AttoLang
 USAGE
   atto-index error-flow query DB REQUEST.json\n  atto-index error-flow publish-path DB REQUEST.json PATH.tsv\n  atto-index error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv\n      Operator-local partial error inventory; no proof authority.\n  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
+  atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--generated PATTERN]...
+  atto-index hist suspects PATH:LINE [--radius N] [--since REF] [--limit K] [--repo DIR] [--db PATH]
+  atto-index hist seams PATH[:A-B] [--limit K] [--repo DIR] [--db PATH]
+      Git-only change history (H0): first-parent hunks, seams and carried anchors
+      in .atto/index/history.sqlite; proximity-ranked suspect commits for a line.
   atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
   atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto
       Compare declared full position-free facts against exact source bytes.
@@ -256,6 +261,128 @@ fn error_flow_local(raw: &[String]) -> Result<Value, String> {
     }
 }
 
+const HIST_USAGE: &str = "usage: atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--generated PATTERN]...\n       atto-index hist suspects PATH:LINE [--radius N] [--since REF] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist seams PATH[:A-B] [--limit K] [--repo DIR] [--db PATH]";
+
+type HistFlags = std::collections::BTreeMap<String, Vec<String>>;
+
+/// Strict parser for `hist`: one positional at most, known flags only, each
+/// with a value that is not option-like, no duplicates except `--generated`.
+fn hist_flags(raw: &[String], allowed: &[&str]) -> Result<(Vec<String>, HistFlags), String> {
+    let mut pos = Vec::new();
+    let mut flags: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut it = raw.iter().skip(2);
+    while let Some(a) = it.next() {
+        if a.starts_with('-') {
+            if !allowed.contains(&a.as_str()) {
+                return Err(format!("unsupported hist flag {a}\n{HIST_USAGE}"));
+            }
+            let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
+            if v.is_empty() || v.starts_with('-') {
+                return Err(format!("empty or option-like value for {a}"));
+            }
+            let entry = flags.entry(a.clone()).or_default();
+            if !entry.is_empty() && a != "--generated" {
+                return Err(format!("duplicate hist flag {a}"));
+            }
+            entry.push(v.clone());
+        } else {
+            pos.push(a.clone());
+        }
+    }
+    Ok((pos, flags))
+}
+
+fn hist_number<T: std::str::FromStr + PartialOrd>(
+    flags: &std::collections::BTreeMap<String, Vec<String>>,
+    name: &str,
+    default: T,
+    max: T,
+) -> Result<T, String> {
+    match flags.get(name).and_then(|v| v.first()) {
+        None => Ok(default),
+        Some(v) => v
+            .parse::<T>()
+            .ok()
+            .filter(|n| *n <= max)
+            .ok_or_else(|| format!("{name} must be a nonnegative integer within bounds")),
+    }
+}
+
+fn hist_local(raw: &[String]) -> Result<Value, String> {
+    use atto_index::history;
+    let sub = raw.get(1).map(String::as_str).unwrap_or("");
+    let allowed: &[&str] = match sub {
+        "update" => &["--repo", "--db", "--rev", "--max-commits", "--generated"],
+        "suspects" => &["--repo", "--db", "--radius", "--since", "--limit"],
+        "seams" => &["--repo", "--db", "--limit"],
+        _ => return Err(HIST_USAGE.into()),
+    };
+    let (pos, flags) = hist_flags(raw, allowed)?;
+    let one = |k: &str| flags.get(k).and_then(|v| v.first()).cloned();
+    let repo = PathBuf::from(one("--repo").unwrap_or_else(|| ".".into()));
+    let db = one("--db")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| history::default_db(&repo));
+    match sub {
+        "update" => {
+            if !pos.is_empty() {
+                return Err(HIST_USAGE.into());
+            }
+            history::update(&history::UpdateOptions {
+                repo,
+                db,
+                rev: one("--rev").unwrap_or_else(|| "HEAD".into()),
+                max_commits: hist_number(
+                    &flags,
+                    "--max-commits",
+                    history::DEFAULT_MAX_COMMITS,
+                    history::MAX_COMMITS_LIMIT,
+                )?,
+                generated: flags.get("--generated").cloned().unwrap_or_default(),
+            })
+        }
+        "suspects" => {
+            let [loc] = pos.as_slice() else {
+                return Err(HIST_USAGE.into());
+            };
+            history::suspects_in_repo(&history::SuspectsRequest {
+                repo: &repo,
+                db: &db,
+                loc,
+                radius: hist_number(
+                    &flags,
+                    "--radius",
+                    history::DEFAULT_RADIUS,
+                    history::MAX_RADIUS,
+                )?,
+                limit: hist_number(
+                    &flags,
+                    "--limit",
+                    history::DEFAULT_SUSPECTS_LIMIT,
+                    history::MAX_SUSPECTS_LIMIT,
+                )?,
+                since: one("--since").as_deref(),
+            })
+        }
+        _ => {
+            let [spec] = pos.as_slice() else {
+                return Err(HIST_USAGE.into());
+            };
+            history::seams_in_repo(
+                &repo,
+                &db,
+                spec,
+                hist_number(
+                    &flags,
+                    "--limit",
+                    history::DEFAULT_SEAMS_LIMIT,
+                    history::MAX_SEAMS_LIMIT,
+                )?,
+            )
+        }
+    }
+}
+
 /// `columnar export TABLE OUT [--db PATH]` / `columnar scan FILE [COL=VALUE] [--columns a,b]`.
 /// Export reads a read-only store; scan reads only the columnar file.
 fn columnar_local(raw: &[String]) -> Result<Value, String> {
@@ -395,6 +522,9 @@ fn run() -> Result<Value, String> {
     }
     if raw.first().map(String::as_str) == Some("columnar") {
         return columnar_local(&raw);
+    }
+    if raw.first().map(String::as_str) == Some("hist") {
+        return hist_local(&raw);
     }
     if raw.first().map(String::as_str) == Some("pr") {
         validate_git_pr(&raw)?;
@@ -619,7 +749,11 @@ fn run() -> Result<Value, String> {
             // Works before the first `update`: with no index every unit reports UNINDEXED.
             let root = PathBuf::from(p(1).unwrap_or_else(|| ".".into()));
             let db = db_for(&root);
-            let store = if db.exists() { Store::open_readonly(&db)? } else { Store::open_memory()? };
+            let store = if db.exists() {
+                Store::open_readonly(&db)?
+            } else {
+                Store::open_memory()?
+            };
             atto_index::vendored::report(&store, &root)
         }
         tool => {

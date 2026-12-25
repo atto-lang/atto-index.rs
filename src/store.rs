@@ -26,7 +26,7 @@ pub(crate) fn create_private_dir_all(path: &std::path::Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn restrict_owner_only(path: &std::path::Path) -> Result<()> {
+pub(crate) fn restrict_owner_only(path: &std::path::Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
         Ok(()) => Ok(()),
