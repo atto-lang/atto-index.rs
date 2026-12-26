@@ -121,6 +121,7 @@ Static and runtime databases are physically separate; the proofs database and co
 - [docs/PR_SNAPSHOT_V1.md](docs/PR_SNAPSHOT_V1.md): local Git snapshot reference and identity limits
 - [docs/PR_BINDING_V1.md](docs/PR_BINDING_V1.md): binding static and runtime evidence to an exact Git candidate
 - [docs/DECLARATION_PARITY.md](docs/DECLARATION_PARITY.md): scoped declaration parity (LLVM pilot)
+- [docs/CHANGE_HISTORY_RFC.md](docs/CHANGE_HISTORY_RFC.md): proposal extending SEMANTIC_HISTORY_V1 with diff seams, merge-resolution records and statistical/embedding associations (H0 in draft #212; the rest not implemented)
 
 ## Implementation status
 
