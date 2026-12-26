@@ -164,6 +164,22 @@ ATTOC=/path/to/attoc atto-index pr --base main --head feature [--repo DIR] [--ru
 atto-index pr --pr 42 [--remote origin]     # uses the local gh and git logins only
 ```
 
+## Change history (H0, experimental)
+
+Milestone H0 of the change-history RFC ([draft #201](https://github.com/atto-lang/atto-index.rs/pull/201)) answers "which commits could have introduced a defect near this line?" from git alone. No compiler facts are used yet.
+
+```sh
+atto-index hist update [--repo DIR] [--rev REF] [--max-commits N] [--generated PATTERN]...
+atto-index hist suspects src/pay.atto:142 [--radius N] [--since REF] [--limit K]
+atto-index hist seams src/pay.atto[:A-B] [--limit K]
+```
+
+- `hist update` walks first-parent history into an append-only `.atto/index/history.sqlite` (separate from `static.sqlite`, rebuildable from git). Each commit's `-U0` hunks against its first parent are recorded with their seams: the unchanged line above, the one below, or the `deletion_point` a pure deletion collapsed onto, which `git blame` cannot see. Whitespace-only hunks and `linguist-generated` or `--generated` paths are flagged and ranked down.
+- Seams are carried forward to the indexed HEAD as anchors. Lines below an edit shift, lines inside a rewritten region become `lost` with `lost_at_sha`, and renames are followed but marked `MAY`.
+- `hist suspects` ranks commits by **proximity only**: seams within `--radius` lines, plus hunks whose region still encloses the line. Each result lists its `reasons` with `basis` (`derived`), `certainty` and the score terms. The ranking weights are placeholders that have not been evaluated, and a suspect is a lead for bisecting, not a verdict. The same-entity and upstream channels need compiler facts (H1). Merge-resolution records are H2.
+- MCP tools `atto_index_hist_suspects` and `atto_index_hist_seams` are listed only with the same trust opt-in as `atto_index_pr` (`serve --mcp --root DIR --allow-pr`).
+- Git runs through the bounded runner with validated refs and no shell. Hooks, fsmonitor, external diff and textconv are disabled.
+
 ## Local web console (preview)
 
 ```sh
