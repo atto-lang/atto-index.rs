@@ -15,6 +15,7 @@ pub mod dependencies;
 pub mod dependency_store;
 pub mod escape_reference;
 pub mod facts;
+pub mod history;
 pub mod incremental_reachability;
 pub mod ingest;
 pub mod jev;
@@ -28,8 +29,8 @@ pub mod proof_reference;
 pub mod query;
 pub mod store;
 pub mod update;
-pub mod vendored;
 pub mod vector;
+pub mod vendored;
 pub mod web_queries;
 
 pub type Result<T> = std::result::Result<T, String>;

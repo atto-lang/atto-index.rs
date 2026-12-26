@@ -59,7 +59,7 @@ pub fn valid_ref(r: &str) -> bool {
 
 // Trusted isolated object store only: local Git configuration, custom merge
 // drivers, alternates and grafts are not a sandbox boundary.
-fn git_command(repo: &Path) -> Command {
+pub(crate) fn git_command(repo: &Path) -> Command {
     let mut cmd = Command::new("git");
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
@@ -667,7 +667,7 @@ fn calls_added(v: &Value) -> Vec<(String, String)> {
     out
 }
 
-fn valid_oid(value: &str) -> bool {
+pub(crate) fn valid_oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64)
         && value
             .bytes()
