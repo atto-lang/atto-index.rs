@@ -1,6 +1,6 @@
 # Change history, diff boundaries and conflict resolutions (RFC)
 
-**Status: proposal. Nothing in this document is implemented.** [ACCEPTANCE.md](ACCEPTANCE.md) places "semantic history" and "embeddings" beyond 1.0; this RFC describes what they would be, so that 1.0 work does not close doors on them. All tooling proposed here is Rust, under the organization's Rust-first rule.
+**Status: proposal. Milestone H0 is implemented in draft PR #212 (not merged); nothing else in this document is implemented.** [ACCEPTANCE.md](ACCEPTANCE.md) places "semantic history" and "embeddings" beyond 1.0; this RFC describes what they would be, so that 1.0 work does not close doors on them. All tooling proposed here is Rust, under the organization's Rust-first rule.
 
 **Relationship to other work.** This RFC extends [SEMANTIC_HISTORY_V1.md](SEMANTIC_HISTORY_V1.md) (merged in #194), which proposes `atto index hist <path-or-qname>`: walk first-parent history and report the revisions where a function's behavioural fingerprint changed, with a delta class. That note's `hist` is the function-level query here (`hist fn`); this RFC adds line seams, a persistent store, conflict-resolution records and a statistical layer around it, and uses its command name and delta classes. The embedding parts reuse the vector contract and `jev` rank fusion already on main (#206–#208, [VECTORS_JEV.md](VECTORS_JEV.md)) rather than defining a second one, and pick up learned embeddings when the provider work in draft #54 lands.
 
@@ -87,7 +87,9 @@ CREATE TABLE anchors (
   path           TEXT,
   line           INTEGER,         -- NULL when lost
   state          TEXT NOT NULL,   -- 'tracked' | 'shifted_by_rename' | 'lost'
-  lost_at_sha    TEXT
+  lost_at_sha    TEXT,
+  certainty      TEXT NOT NULL    -- EXACT; MAY after a rename or when one HEAD-to-HEAD
+                                  -- diff spanned several commits that changed the file
 );
 
 -- Which semantic entities a hunk touched, from facts at that commit.
@@ -183,7 +185,7 @@ All are typed CLI commands and MCP tools; none expose SQL. Git-reading commands 
 
 `suspects` resolves `LOC` to its function and site, then gathers candidates through three channels:
 
-- **Proximity:** a seam anchored within `N` lines of `LOC`.
+- **Proximity:** a seam anchored within `N` lines of `LOC`, or a commit whose changed region still encloses `LOC` (`inside`), so the commit that wrote a line far from any seam is still listed.
 - **Same entity:** a hunk that touched the function or site at `LOC`, with the aspect.
 - **Upstream:** a hunk that touched anything in the backward `slice` of `LOC`, or a callee on a path to it. This is the channel blame cannot provide.
 
@@ -297,7 +299,7 @@ The statistical layer earns a default-on place only by beating the structural ra
 
 | Milestone | Scope | Depends on |
 | --- | --- | --- |
-| H0 | `history.sqlite`, hunks, seams, carried anchors, `suspects` by proximity, `seams` | git only |
+| H0 | `history.sqlite`, hunks, seams, carried anchors, `suspects` by proximity, `seams` (implemented in draft #212) | git only |
 | H1 | Entity mapping from the `pr` blob cache, `hist fn`, same-entity and upstream (`slice`) channels | compiler facts |
 | H2 | Merge reconstruction, resolution outcomes, evil-merge edits, semantic-conflict follow-up, `record-resolution`, patch-id identity | H0 |
 | H3 | Fix labels, SZZ, co-change, the evaluation harness and baseline numbers | H1 |
