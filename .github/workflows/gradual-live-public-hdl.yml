@@ -1,0 +1,46 @@
+name: Gradual HDL checked arithmetic RTL and netlist (public pinned source)
+on:
+  pull_request:
+    paths:
+      - 'tools/gradual-scalar-hdl-parity.mjs'
+      - '.github/workflows/gradual-live-public-hdl.yml'
+permissions:
+  contents: read
+jobs:
+  public-hdl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      HDL_HEAD: 'ec72a3c32a545532b9f370ed612fb9aab676e44b'
+      HDL_TREE: '129a6e6f8a01eb6794d9b3cb6889ab3527279877'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Fetch pinned public HDL tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          root="$RUNNER_TEMP/atto-hdl"
+          git init -q "$root"
+          git -C "$root" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.hdl.git "$HDL_HEAD"
+          git -C "$root" checkout --detach FETCH_HEAD
+          test "$(git -C "$root" rev-parse HEAD)" = "$HDL_HEAD"
+          test "$(git -C "$root" rev-parse 'HEAD^{tree}')" = "$HDL_TREE"
+          test -z "$(git -C "$root" status --porcelain)"
+          printf 'PUBLIC_COMPILER_PIN atto-source.hdl %s %s\n' "$HDL_HEAD" "$HDL_TREE"
+      - name: Simulate generated RTL and synthesized netlists
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y iverilog yosys
+          node tools/gradual-scalar-hdl-parity.mjs "$RUNNER_TEMP/atto-hdl" | tee "$RUNNER_TEMP/hdl-parity.log"
+          grep -Fx 'LIVE_HDL_EXECUTED designs=4 rtl_vectors=324 netlist_vectors=324 mutant_rejections=4 division=UNSUPPORTED' "$RUNNER_TEMP/hdl-parity.log"
