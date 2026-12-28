@@ -67,10 +67,13 @@ pub fn analyze(
         return Err("escape graph exceeds reference limits".into());
     }
     // Validate every endpoint before allocating the adjacency inventory.
-    if edges.iter().any(|&(owner,referent)| owner>=nodes.len() || referent>=nodes.len()) {
+    if edges
+        .iter()
+        .any(|&(owner, referent)| owner >= nodes.len() || referent >= nodes.len())
+    {
         return Err("escape edge has unknown allocation".into());
     }
-    if roots.iter().any(|&(node,_)| node>=nodes.len()) {
+    if roots.iter().any(|&(node, _)| node >= nodes.len()) {
         return Err("escape root has unknown allocation".into());
     }
     let mut successors = vec![Vec::new(); nodes.len()];
@@ -191,7 +194,13 @@ mod tests {
     fn malformed_inputs_fail_closed() {
         assert!(analyze(&KINDS, &[(0, 3)], &[], Coverage::CompleteGraph).is_err());
         assert!(analyze(&KINDS, &[(3, 0)], &[], Coverage::CompleteGraph).is_err());
-        assert!(analyze(&KINDS, &[], &[(3, Boundary::Return)], Coverage::CompleteGraph).is_err());
+        assert!(analyze(
+            &KINDS,
+            &[],
+            &[(3, Boundary::Return)],
+            Coverage::CompleteGraph
+        )
+        .is_err());
         assert!(analyze(
             &vec![AllocationKind::Class; MAX_NODES + 1],
             &[],
@@ -199,7 +208,13 @@ mod tests {
             Coverage::CompleteGraph
         )
         .is_err());
-        assert!(analyze(&KINDS, &vec![(0, 0); MAX_EDGES + 1], &[], Coverage::CompleteGraph).is_err());
+        assert!(analyze(
+            &KINDS,
+            &vec![(0, 0); MAX_EDGES + 1],
+            &[],
+            Coverage::CompleteGraph
+        )
+        .is_err());
     }
 
     #[test]
@@ -261,7 +276,8 @@ mod tests {
                 .collect();
             // Independent reachability by enumerating paths of length 0..2.
             let reaches = |i: usize, j: usize| {
-                i == j || edges.contains(&(i, j))
+                i == j
+                    || edges.contains(&(i, j))
                     || (0..3).any(|k| edges.contains(&(i, k)) && edges.contains(&(k, j)))
             };
             for a in 0..8u8 {
@@ -305,36 +321,61 @@ mod tests {
 
     #[test]
     fn maximal_inventory_preserves_all_boundaries_and_isolated_nodes() {
-        let kinds=[AllocationKind::Class,AllocationKind::Struct,AllocationKind::Closure,AllocationKind::CaptureCell];
-        let nodes:Vec<_>=(0..MAX_NODES).map(|i|kinds[i%4]).collect();
+        let kinds = [
+            AllocationKind::Class,
+            AllocationKind::Struct,
+            AllocationKind::Closure,
+            AllocationKind::CaptureCell,
+        ];
+        let nodes: Vec<_> = (0..MAX_NODES).map(|i| kinds[i % 4]).collect();
         // All but the final allocation are retained transitively; that final
         // allocation must remain local under complete (but not partial) facts.
-        let mut edges:Vec<_>=(0..MAX_NODES-2).rev().map(|i|(i,i+1)).collect();
-        edges.push((MAX_NODES-2,0));
-        edges.resize(MAX_EDGES,(0,0));
-        let boundaries=[Boundary::Return,Boundary::LongerLivedStore,Boundary::Suspension,Boundary::ActorOrTask,Boundary::ForeignOrOpaque,Boundary::Unknown,Boundary::Deferred];
-        let mut roots:Vec<_>=boundaries.iter().copied().map(|b|(0,b)).collect();
-        roots.resize(MAX_EDGES,(0,Boundary::Return));
-        for coverage in [Coverage::CompleteGraph,Coverage::PartialGraph] {
-            let exposures=analyze(&nodes,&edges,&roots,coverage).unwrap();
-            assert_eq!(exposures.len(),MAX_NODES);
-            for (i,e) in exposures.iter().enumerate() {
-                assert_eq!(e.kind,nodes[i]);
-                if i+1<MAX_NODES {
-                    assert_eq!(e.mask,127);
+        let mut edges: Vec<_> = (0..MAX_NODES - 2).rev().map(|i| (i, i + 1)).collect();
+        edges.push((MAX_NODES - 2, 0));
+        edges.resize(MAX_EDGES, (0, 0));
+        let boundaries = [
+            Boundary::Return,
+            Boundary::LongerLivedStore,
+            Boundary::Suspension,
+            Boundary::ActorOrTask,
+            Boundary::ForeignOrOpaque,
+            Boundary::Unknown,
+            Boundary::Deferred,
+        ];
+        let mut roots: Vec<_> = boundaries.iter().copied().map(|b| (0, b)).collect();
+        roots.resize(MAX_EDGES, (0, Boundary::Return));
+        for coverage in [Coverage::CompleteGraph, Coverage::PartialGraph] {
+            let exposures = analyze(&nodes, &edges, &roots, coverage).unwrap();
+            assert_eq!(exposures.len(), MAX_NODES);
+            for (i, e) in exposures.iter().enumerate() {
+                assert_eq!(e.kind, nodes[i]);
+                if i + 1 < MAX_NODES {
+                    assert_eq!(e.mask, 127);
                     assert!(!e.local_candidate());
                 } else {
-                    assert_eq!(e.mask,if coverage==Coverage::PartialGraph{32}else{0});
-                    assert_eq!(e.local_candidate(),coverage==Coverage::CompleteGraph);
+                    assert_eq!(
+                        e.mask,
+                        if coverage == Coverage::PartialGraph {
+                            32
+                        } else {
+                            0
+                        }
+                    );
+                    assert_eq!(e.local_candidate(), coverage == Coverage::CompleteGraph);
                 }
             }
         }
-        edges[MAX_EDGES-1]=(0,MAX_NODES);
-        assert_eq!(analyze(&nodes,&edges,&roots,Coverage::CompleteGraph).unwrap_err(),"escape edge has unknown allocation");
-        edges[MAX_EDGES-1]=(0,0);
-        roots[MAX_EDGES-1]=(MAX_NODES,Boundary::Return);
-        assert_eq!(analyze(&nodes,&edges,&roots,Coverage::CompleteGraph).unwrap_err(),"escape root has unknown allocation");
+        edges[MAX_EDGES - 1] = (0, MAX_NODES);
+        assert_eq!(
+            analyze(&nodes, &edges, &roots, Coverage::CompleteGraph).unwrap_err(),
+            "escape edge has unknown allocation"
+        );
+        edges[MAX_EDGES - 1] = (0, 0);
+        roots[MAX_EDGES - 1] = (MAX_NODES, Boundary::Return);
+        assert_eq!(
+            analyze(&nodes, &edges, &roots, Coverage::CompleteGraph).unwrap_err(),
+            "escape root has unknown allocation"
+        );
         println!("ESCAPE_MAXIMUM_INVENTORY_PASS nodes=65536 edges=262144 roots=262144 boundaries=7 complete_partial=2 malformed=2");
     }
-
 }

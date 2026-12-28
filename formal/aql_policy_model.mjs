@@ -1,28 +1,30 @@
 // Bounded reference model, not an execution or proof of the Rust parser.
 // Run from repository root: node formal/aql_policy_model.mjs
 import { readFileSync } from "node:fs";
+const dispatch=/\(Service::(Coverage|Index), ("(?:\w+)"(?:\s*\|\s*"\w+")*)\)\s*=>\s*\{?\s*&\[(.*?)\]/gs;
 function check(source) {
   const expected = {
     Coverage: {list_coverage_maps:{after:"Cursor?",limit:"Limit?"},coverage_summary:{map_id:"Digest!"},find_uncovered_sites:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"},find_tests_covering:{map_id:"Digest!",semantic_id:"Text!",after:"Cursor?",limit:"Limit?"}},
     Index:{atto_index_resolve:{target:"Text!",limit:"Limit?"},atto_index_references:{target:"Text!",limit:"Limit?"},atto_index_callers:{target:"Text!",depth:"Depth?",limit:"Limit?"},atto_index_callees:{target:"Text!",depth:"Depth?",limit:"Limit?"},atto_index_paths:{to:"Text!",from:"Text?",max_paths:"Limit?",max_depth:"Depth?"},atto_index_related:{target:"Text!",direction:"Text?",max_depth:"Depth?",limit:"Limit?"},atto_index_slice:{at:"Text!",direction:"Text?",max_depth:"Depth?",limit:"Limit?"},atto_index_observed_slice:{at:"Text!",direction:"Text?",max_depth:"Depth?",limit:"Limit?"},atto_index_effects:{target:"Text!",depth:"Depth?"},atto_index_explain_non_execution:{at:"Text!"},atto_index_coverage_maps:{after:"Cursor?",limit:"Limit?"},atto_index_coverage_gaps:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"},atto_index_coverage_links:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"}}
   };
   const extracted={Coverage:{},Index:{}};
-  for(const m of source.matchAll(/\(Service::(Coverage|Index), (.*?)\) => &\[(.*?)\],/g)){
+  for(const m of source.matchAll(dispatch)){
     const fields=Object.create(null);
     // Consume the entire field list and reject duplicate declarations.
     const tuple=/\("([A-Za-z_][A-Za-z0-9_]*)", (Text|Cursor|Digest|Limit|Depth|Ordinal), (true|false)\)/y;
+    const list=m[3].replace(/\s+/g," ").trim().replace(/,\s*$/,"");
     let pos=0;
-    while(pos<m[3].length){
+    while(pos<list.length){
       tuple.lastIndex=pos;
-      const x=tuple.exec(m[3]);
+      const x=tuple.exec(list);
       if(!x)throw Error("unparsed source field at offset "+pos);
       if(Object.hasOwn(fields,x[1]))throw Error("duplicate source field: "+x[1]);
       fields[x[1]]=x[2]+(x[3]==="true"?"!":"?");
       pos=tuple.lastIndex;
-      if(pos===m[3].length)break;
-      if(m[3].slice(pos,pos+2)!==", ")throw Error("unparsed source field separator");
+      if(pos===list.length)break;
+      if(list.slice(pos,pos+2)!==", ")throw Error("unparsed source field separator");
       pos+=2;
-      if(pos===m[3].length)throw Error("trailing source field separator");
+      if(pos===list.length)throw Error("trailing source field separator");
     }
     for(const name of [...m[2].matchAll(/"(\w+)"/g)].map(x=>x[1])){
       if(Object.hasOwn(extracted[m[1]],name))throw Error("duplicate source dispatch entry: "+name);
@@ -60,7 +62,7 @@ function check(source) {
 const source=readFileSync("src/aql.rs","utf8");
 const baseline=check(source);
 let schemaMutations=0;
-for(const row of source.matchAll(/\(Service::(Coverage|Index), (.*?)\) => &\[(.*?)\],/g)){
+for(const row of source.matchAll(dispatch)){
   for(const field of row[3].matchAll(/\("([A-Za-z_][A-Za-z0-9_]*)", (\w+), (true|false)\)/g)){
     for(const mutation of [
       row[0].replace(field[0],field[0]+", "+field[0]),

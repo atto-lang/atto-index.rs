@@ -44,7 +44,7 @@ jobs:
             printf 'PUBLIC_COMPILER_PIN %s %s %s\n' "$repo" "$sha" "$tree"
           }
           fetch_public atto-source.llvm "$LLVM_HEAD" "$LLVM_TREE" "$RUNNER_TEMP/atto-llvm"
-          fetch_public atto-source.wasm "$WASM_HEAD" "$WASM_TREE" "$RUNNER_TEMP/atto-wasm"
+          fetch_public atto-runtime.wasm "$WASM_HEAD" "$WASM_TREE" "$RUNNER_TEMP/atto-wasm"
       - name: Build LLVM and execute real Wasm bridge guests
         run: |
           set -euo pipefail
