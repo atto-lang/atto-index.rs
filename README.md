@@ -121,6 +121,7 @@ Static and runtime databases are physically separate; the proofs database and co
 - [docs/PR_SNAPSHOT_V1.md](docs/PR_SNAPSHOT_V1.md): local Git snapshot reference and identity limits
 - [docs/PR_BINDING_V1.md](docs/PR_BINDING_V1.md): binding static and runtime evidence to an exact Git candidate
 - [docs/DECLARATION_PARITY.md](docs/DECLARATION_PARITY.md): scoped declaration parity (LLVM pilot)
+- [docs/CHANGE_HISTORY_RFC.md](docs/CHANGE_HISTORY_RFC.md): proposal extending SEMANTIC_HISTORY_V1 with diff seams, merge-resolution records and statistical/embedding associations (H0 in draft #212; the rest not implemented)
 
 ## Implementation status
 
@@ -164,6 +165,22 @@ ATTOC=/path/to/attoc atto-index pr --base main --head feature [--repo DIR] [--ru
 atto-index pr --pr 42 [--remote origin]     # uses the local gh and git logins only
 ```
 
+## Change history (H0, experimental)
+
+Milestone H0 of the change-history RFC ([draft #201](https://github.com/atto-lang/atto-index.rs/pull/201)) answers "which commits could have introduced a defect near this line?" from git alone. No compiler facts are used yet.
+
+```sh
+atto-index hist update [--repo DIR] [--rev REF] [--max-commits N] [--generated PATTERN]...
+atto-index hist suspects src/pay.atto:142 [--radius N] [--since REF] [--limit K]
+atto-index hist seams src/pay.atto[:A-B] [--limit K]
+```
+
+- `hist update` walks first-parent history into an append-only `.atto/index/history.sqlite` (separate from `static.sqlite`, rebuildable from git). Each commit's `-U0` hunks against its first parent are recorded with their seams: the unchanged line above, the one below, or the `deletion_point` a pure deletion collapsed onto, which `git blame` cannot see. Whitespace-only hunks and `linguist-generated` or `--generated` paths are flagged and ranked down.
+- Seams are carried forward to the indexed HEAD as anchors. Lines below an edit shift, lines inside a rewritten region become `lost` with `lost_at_sha`, and renames are followed but marked `MAY`.
+- `hist suspects` ranks commits by **proximity only**: seams within `--radius` lines, plus hunks whose region still encloses the line. Each result lists its `reasons` with `basis` (`derived`), `certainty` and the score terms. The ranking weights are placeholders that have not been evaluated, and a suspect is a lead for bisecting, not a verdict. The same-entity and upstream channels need compiler facts (H1). Merge-resolution records are H2.
+- MCP tools `atto_index_hist_suspects` and `atto_index_hist_seams` are listed only with the same trust opt-in as `atto_index_pr` (`serve --mcp --root DIR --allow-pr`).
+- Git runs through the bounded runner with validated refs and no shell. Hooks, fsmonitor, external diff and textconv are disabled.
+
 ## Local web console (preview)
 
 ```sh
@@ -188,6 +205,10 @@ Remaining priorities:
 The host index is designed to add no guest GC, runtime linkage or JIT dependency and preserve full AOT compilation. This is a release acceptance requirement, not a claim of verified parity on every target. Keep static, observed, possible, proven and unknown evidence distinct.
 
 Typed AQL operations install a temporary SQLite progress hook (2,000 callbacks at 1,000 VM instructions, or a two-second elapsed-time check) and clear it on success/error/unwind. Read-only database busy timeout is 250 ms. These are cooperative SQLite limits, not a hard process-wide deadline or memory ceiling; direct non-AQL MCP tools, graph materialization and OS scheduling remain outside this guarantee.
+
+## CLI source layout
+
+The canonical CLI source is `cli/src/main.rs` with a standalone `cli/Cargo.toml`. The root manifest deliberately retains the same binary target pointing to that source for existing checkout builds, integration tests and launcher consumers. Build the separate CLI with `cargo build --manifest-path cli/Cargo.toml --locked`; it depends on the root library. There is no duplicate CLI implementation. The separate CLI lock must be maintained alongside root dependency changes. Registry packaging is not qualified by this layout change.
 
 ## CLI contract
 
