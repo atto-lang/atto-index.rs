@@ -84,6 +84,18 @@ impl Target {
 
 const ENTRY_QNAMES: &[&str] = &["main"];
 
+/// Escape SQLite LIKE wildcards so indexed names are matched literally.
+fn like_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 impl<'a> Index<'a> {
     pub fn new(conn: &'a Connection) -> Self {
         Index { conn }
@@ -139,7 +151,9 @@ impl<'a> Index<'a> {
             &[&suffix],
         )?;
         if rows.len() > 1 {
-            return Err(format!("ambiguous source path '{p}'; use the full indexed unit path"));
+            return Err(format!(
+                "ambiguous source path '{p}'; use the full indexed unit path"
+            ));
         }
         Ok(rows.first().map(|r| sv(r, "path").to_string()))
     }
@@ -168,12 +182,23 @@ impl<'a> Index<'a> {
         }
         if let Some((path, rest)) = input.rsplit_once(".atto:") {
             let mut parts = rest.split(':');
-            let line = parts.next().and_then(|s| s.parse::<i64>().ok())
-                .filter(|n| *n > 0).ok_or("invalid source line")?;
-            let col = parts.next().map(|s| {
-                s.parse::<i64>().ok().filter(|n| *n > 0).ok_or("invalid source column")
-            }).transpose()?;
-            if parts.next().is_some() { return Err("invalid source location".into()); }
+            let line = parts
+                .next()
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|n| *n > 0)
+                .ok_or("invalid source line")?;
+            let col = parts
+                .next()
+                .map(|s| {
+                    s.parse::<i64>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or("invalid source column")
+                })
+                .transpose()?;
+            if parts.next().is_some() {
+                return Err("invalid source location".into());
+            }
             let p = format!("{path}.atto");
             if let Some(unit) = self.unit_for_path(&p)? {
                 return Ok(vec![Target::Location { unit, line, col }]);
@@ -182,8 +207,8 @@ impl<'a> Index<'a> {
         }
         if let Some((f, b)) = input.split_once('#') {
             let fq = f.split('/').next().unwrap_or(f);
-            let rows = self.all("SELECT b.key FROM bindings b JOIN functions f ON f.key=b.fn WHERE (f.qname=?1 OR f.key LIKE ?2) AND b.name=?3 ORDER BY b.line",
-                &[&fq, &format!("%::{f}"), &b])?;
+            let rows = self.all("SELECT b.key FROM bindings b JOIN functions f ON f.key=b.fn WHERE (f.qname=?1 OR f.key LIKE ?2 ESCAPE '\\') AND b.name=?3 ORDER BY b.line",
+                &[&fq, &format!("%::{}", like_escape(f)), &b])?;
             return Ok(rows
                 .iter()
                 .map(|r| Target::Binding(sv(r, "key").into()))
@@ -210,23 +235,23 @@ impl<'a> Index<'a> {
         )? {
             out.push(Target::Binding(sv(&r, "key").into()));
         }
-        let fpat = format!("%::field:{input}");
+        let fpat = format!("%::field:{}", like_escape(input));
         for r in self.all(
-            "SELECT DISTINCT field FROM field_refs WHERE field LIKE ?1 ORDER BY field",
+            "SELECT DISTINCT field FROM field_refs WHERE field LIKE ?1 ESCAPE '\\' ORDER BY field",
             &[&fpat],
         )? {
             out.push(Target::Field(sv(&r, "field").into()));
         }
         if out.is_empty() {
-            let pat = format!("%{input}%");
+            let pat = format!("%{}%", like_escape(input));
             for r in self.all(
-                "SELECT key FROM functions WHERE qname LIKE ?1 ORDER BY length(qname) LIMIT 10",
+                "SELECT key FROM functions WHERE qname LIKE ?1 ESCAPE '\\' ORDER BY length(qname) LIMIT 10",
                 &[&pat],
             )? {
                 out.push(Target::Function(sv(&r, "key").into()));
             }
             for r in self.all(
-                "SELECT key FROM bindings WHERE name LIKE ?1 ORDER BY length(name) LIMIT 10",
+                "SELECT key FROM bindings WHERE name LIKE ?1 ESCAPE '\\' ORDER BY length(name) LIMIT 10",
                 &[&pat],
             )? {
                 out.push(Target::Binding(sv(&r, "key").into()));
@@ -888,8 +913,11 @@ impl<'a> Index<'a> {
             }
             if !backward {
                 // Control dependence: statements under guards that read `n`.
-                let pat = format!("%\"{}\"%", n.replace('"', ""));
-                for gr in self.all("SELECT g.key FROM guards g WHERE g.reads LIKE ?1", &[&pat])? {
+                let pat = format!("%\"{}\"%", like_escape(&n.replace('"', "")));
+                for gr in self.all(
+                    "SELECT g.key FROM guards g WHERE g.reads LIKE ?1 ESCAPE '\\'",
+                    &[&pat],
+                )? {
                     let gk = sv(&gr, "key").to_string();
                     for s in self.all("SELECT s.line, u.path unit FROM sites s JOIN units u ON u.id=s.unit_id WHERE s.guard=?1", &[&gk])? {
                         lines.insert((sv(&s, "unit").to_string(), iv(&s, "line")));
@@ -1042,11 +1070,11 @@ impl<'a> Index<'a> {
                         "payload_from": serde_json::from_str::<Value>(sv(&c, "args")).unwrap_or(Value::Null)}));
                 }
             }
-            let spat = format!("%::actor:{actor}");
-            let spawners: Vec<Value> = self.all("SELECT c.fn, c.line, u.path unit FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee LIKE ?1 AND c.call_kind='spawn'", &[&spat])?
+            let spat = format!("%::actor:{}", like_escape(&actor));
+            let spawners: Vec<Value> = self.all("SELECT c.fn, c.line, u.path unit FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee LIKE ?1 ESCAPE '\\' AND c.call_kind='spawn'", &[&spat])?
                 .iter().map(|c| json!({"from": self.fn_label(sv(c, "fn")).unwrap_or_default(), "at": format!("{}:{}", sv(c, "unit"), iv(c, "line"))})).collect();
-            let fpat = format!("%::field:{actor}.%");
-            let fields = self.all("SELECT field, access, count(*) n FROM field_refs WHERE field LIKE ?1 GROUP BY field, access ORDER BY field", &[&fpat])?;
+            let fpat = format!("%::field:{}.%", like_escape(&actor));
+            let fields = self.all("SELECT field, access, count(*) n FROM field_refs WHERE field LIKE ?1 ESCAPE '\\' GROUP BY field, access ORDER BY field", &[&fpat])?;
             let mut outgoing = Vec::new();
             for k in &keys {
                 for c in self.all("SELECT callee, call_kind, line FROM calls WHERE fn=?1 AND call_kind IN ('send','spawn')", &[k])? {
@@ -1243,4 +1271,29 @@ fn halve_longest(v: &mut Value) -> bool {
     }
     let n = max_len(v);
     n > 1 && truncate_first(v, n)
+}
+
+#[cfg(test)]
+mod like_escape_tests {
+    use super::*;
+
+    #[test]
+    fn like_patterns_treat_wildcards_literally() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let matches = |text: &str, needle: &str| -> bool {
+            let pat = format!("%{}%", like_escape(needle));
+            conn.query_row(
+                "SELECT ?1 LIKE ?2 ESCAPE '\\'",
+                rusqlite::params![text, pat],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(like_escape("a_b%c\\d"), "a\\_b\\%c\\\\d");
+        assert!(matches("owner_field", "owner_field"));
+        assert!(!matches("ownerXfield", "owner_field"));
+        assert!(!matches("1000", "0%"));
+        assert!(matches("100%", "0%"));
+        assert!(matches("a\\b", "a\\b"));
+    }
 }

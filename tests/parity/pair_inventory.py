@@ -3,7 +3,7 @@ import itertools
 import hashlib
 
 def pair_inventory(producers, declarations, receipts):
-    if len(producers) not in (3, 4, 5) or len(set(producers)) != len(producers):
+    if len(producers) not in (3, 4, 5, 6, 7) or len(set(producers)) != len(producers):
         raise ValueError("invalid producer inventory")
     if set(declarations) != set(producers):
         raise ValueError("incomplete declaration inventory")
@@ -47,6 +47,32 @@ def selftest():
                         [('rs','unknown',b'report')]+pairs[1:], [('rs','java',b'')]+pairs[1:]):
                 with self.assertRaises(ValueError):
                     pair_inventory(producers,declarations,bad)
+        def test_five_producer_subsets(self):
+            producers = ("rs", "java", "llvm", "js", "net")
+            declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()} for p in producers}
+            pairs = [(a,b,b'report') for a,b in itertools.combinations(producers,2)]
+            self.assertEqual(len(pairs),10)
+            full = pair_inventory(producers,declarations,pairs)
+            for mask in range(1<<10):
+                subset = [p for i,p in enumerate(pairs) if mask & (1<<i)]
+                if mask == 1023:
+                    self.assertEqual(pair_inventory(producers,declarations,subset),full)
+                else:
+                    with self.assertRaises(ValueError):
+                        pair_inventory(producers,declarations,subset)
+            for shift in range(10):
+                for sequence in (pairs[shift:]+pairs[:shift], list(reversed(pairs[shift:]+pairs[:shift]))):
+                    self.assertEqual(pair_inventory(producers,declarations,sequence),full)
+            for i in range(10):
+                bad = pairs.copy()
+                a,b,report = bad[i]
+                bad[i] = (b,a,report)
+                with self.assertRaises(ValueError):
+                    pair_inventory(producers,declarations,bad)
+                with self.assertRaises(ValueError):
+                    pair_inventory(producers,declarations,pairs+[pairs[i]])
+            with self.assertRaises(ValueError):
+                pair_inventory(producers,{k:v for k,v in declarations.items() if k!='net'},pairs)
         def test_five_producer_inventory(self):
             producers = ("rs", "java", "llvm", "js", "net")
             declarations = {p: {"fact_sha256": hashlib.sha256(p.encode()).hexdigest()} for p in producers}

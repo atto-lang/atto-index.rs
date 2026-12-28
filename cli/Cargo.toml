@@ -1,0 +1,17 @@
+[package]
+name = "atto-index-cli"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+publish = false
+
+# Standalone workspace preserves root checkout build/test compatibility.
+[workspace]
+
+[[bin]]
+name = "atto-index"
+path = "src/main.rs"
+
+[dependencies]
+atto-index = { path = ".." }
+serde_json = "1"

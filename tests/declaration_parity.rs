@@ -44,13 +44,23 @@ fn source_and_distinct_producers_are_required() {
 #[test]
 fn missing_duplicate_or_changed_parameters_are_detected() {
     let llvm = partial();
-    let param = llvm.lines().find(|l| l.contains("normalize/1#raw@0")).unwrap();
-    let missing = llvm.lines().filter(|l| *l != param).collect::<Vec<_>>().join("\n");
+    let param = llvm
+        .lines()
+        .find(|l| l.contains("normalize/1#raw@0"))
+        .unwrap();
+    let missing = llvm
+        .lines()
+        .filter(|l| *l != param)
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(compare_declarations(SOURCE, RUST, &missing).is_err());
     let duplicate = format!("{llvm}\n{param}");
     assert!(compare_declarations(SOURCE, RUST, &duplicate).is_err());
     let changed = llvm.replacen("\"type\":\"int\"", "\"type\":\"bool\"", 1);
     let result = compare_declarations(SOURCE, RUST, &changed).unwrap();
     assert_eq!(result["equal"], false);
-    assert_eq!(result["differing_functions"], serde_json::json!(["normalize/1"]));
+    assert_eq!(
+        result["differing_functions"],
+        serde_json::json!(["normalize/1"])
+    );
 }
