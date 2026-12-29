@@ -184,8 +184,8 @@ fn duplicate_input_cannot_bypass_site_budget() {
     *sites = Value::Array(vec![sites[0].clone(); 4097]);
     let generation = s.generation().unwrap();
     assert!(replace_unit(&mut s, &u, Some("x\nb"), 3, 0)
-        .unwrap_err()
-        .contains("diagnostic input budget"));
+        .err()
+        .is_some_and(|e| e.contains("diagnostic input budget")));
     assert_eq!(s.generation().unwrap(), generation);
     assert_eq!(
         query(&s, json!({"code":"E_KEEP"}))["items"]
