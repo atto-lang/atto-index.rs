@@ -40,7 +40,8 @@ diagnostics in the existing compiler fact stream. Example member value
 ```
 
 Emit a member with empty sites for callers that have no direct diagnostic.
-Use compiler-resolved identities. These are producer claims with no registry
+Use compiler-resolved identities. Closed-unit producers without a resolver omit
+both package and namespace. A single missing field is invalid. These are producer claims with no registry
 attestation. Positions are positive and within the declared function lines.
 Omitted column means unknown. The index admits up to 4,096 sites per function
 and 100,000 member and site inputs per unit, counting duplicate sites.
@@ -48,7 +49,10 @@ An over-budget update rolls back the transaction. Relations are defines, emits, 
 propagates, handles, translates and tests. Optional fingerprint entries
 interface, implementation, ownership, effects and lookup are lowercase
 SHA-256 digests. The index computes the source and site-set digests.
-A changed unit replaces its members transactionally, including deletions.
+Accepted-to-accepted refreshes with diagnostic members keep the unit ID and
+apply set differences to potential sites. Unchanged edges receive no writes.
+Membership receipts and other unit projections refresh at file granularity.
+Rejections, full loss of the extension and removals use cascading deletion.
 The historical candidate API is separate and cannot supply current results.
 
 Transitive queries traverse exact ordinary call edges within each unit.

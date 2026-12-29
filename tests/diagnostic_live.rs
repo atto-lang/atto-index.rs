@@ -195,3 +195,56 @@ fn duplicate_input_cannot_bypass_site_budget() {
         1
     );
 }
+
+#[test]
+fn changed_function_keeps_unrelated_edges_and_removes_disappearing_members() {
+    let mut s = Store::open_memory().unwrap();
+    let make = |src: &str, code: &str| {
+        let mut u = fixture("a.atto", src, "org.a", code);
+        u.records[2]["diagnostic_index_v1"]["sites"] =
+            json!([{"line":2,"col":1,"code":"E_FIXED","relation":"emits"}]);
+        u
+    };
+    replace_unit(&mut s, &make("a\nb", "E_OLD"), Some("a\nb"), 3, 0).unwrap();
+    s.conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER stable_delete BEFORE DELETE ON diagnostic_sites
+        WHEN OLD.code IN ('E_FIXED','E_B') BEGIN SELECT RAISE(ABORT,'unnecessary delete'); END;
+        CREATE TEMP TRIGGER stable_insert BEFORE INSERT ON diagnostic_sites
+        WHEN NEW.code IN ('E_FIXED','E_B') BEGIN SELECT RAISE(ABORT,'unnecessary insert'); END;
+        CREATE TEMP TRIGGER stable_update BEFORE UPDATE ON diagnostic_sites
+        BEGIN SELECT RAISE(ABORT,'unnecessary update'); END;",
+        )
+        .unwrap();
+    replace_unit(&mut s, &make("x\nb", "E_NEW"), Some("x\nb"), 3, 0).unwrap();
+    assert_eq!(query(&s, json!({"code":"E_OLD"}))["items"], json!([]));
+    assert_eq!(query(&s, json!({"code":"E_NEW"}))["items"][0]["line"], 1);
+    assert_eq!(
+        query(&s, json!({"code":"E_FIXED"}))["items"][0]["namespace"],
+        "other"
+    );
+    s.conn
+        .execute_batch(
+            "DROP TRIGGER stable_delete; DROP TRIGGER stable_insert; DROP TRIGGER stable_update;",
+        )
+        .unwrap();
+    let mut u = make("y\nb", "E_NEXT");
+    u.records[2]
+        .as_object_mut()
+        .unwrap()
+        .remove("diagnostic_index_v1");
+    let d = u.records[0]["diagnostic_index_v1"].as_object_mut().unwrap();
+    d.remove("package");
+    assert!(replace_unit(&mut s, &u, Some("y\nb"), 3, 0).is_err());
+    assert_eq!(query(&s, json!({"code":"E_FIXED"}))["items"][0]["line"], 2);
+    u.records[0]["diagnostic_index_v1"]
+        .as_object_mut()
+        .unwrap()
+        .remove("namespace");
+    replace_unit(&mut s, &u, Some("y\nb"), 3, 0).unwrap();
+    assert_eq!(query(&s, json!({"code":"E_FIXED"}))["items"], json!([]));
+    assert_eq!(
+        query(&s, json!({"code":"E_NEXT"}))["items"][0]["package"],
+        ""
+    );
+}

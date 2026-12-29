@@ -64,6 +64,14 @@ pub(crate) fn ingest(
     let mut lines = None;
     const MAX_ROWS: usize = 100_000;
     let mut input_rows = 0;
+    let mut previous = db
+        .prepare("SELECT decl FROM diagnostic_members WHERE unit_id=?1")
+        .map_err(err)?
+        .query_map([uid], |row| row.get::<_, String>(0))
+        .map_err(err)?
+        .collect::<rusqlite::Result<BTreeSet<_>>>()
+        .map_err(err)?;
+    let mut seen = BTreeSet::new();
     for f in &u.records {
         let Some(d) = f.get("diagnostic_index_v1") else {
             continue;
@@ -73,8 +81,14 @@ pub(crate) fn ingest(
         }
         closed(d, &["package", "namespace", "fingerprints", "sites"])?;
         let decl = crate::ingest::qualify(&u.path, field(f, "id")?);
-        let pkg = field(d, "package")?;
-        let ns = field(d, "namespace")?;
+        if !seen.insert(decl.clone()) {
+            return Err("duplicate diagnostic member".into());
+        }
+        let (pkg, ns) = match (d.get("package"), d.get("namespace")) {
+            (None, None) => ("", ""),
+            (Some(_), Some(_)) => (field(d, "package")?, field(d, "namespace")?),
+            _ => return Err("incomplete diagnostic scope".into()),
+        };
         let sites = d["sites"].as_array().ok_or("expected diagnostic sites")?;
         // Charge duplicates before deduplication and borrow the producer array.
         input_rows += 1 + sites.len();
@@ -127,16 +141,51 @@ pub(crate) fn ingest(
             {
                 return Err("invalid diagnostic relation or function span".into());
             }
-            unique.insert((line, col, field(site, "code")?, rel));
+            unique.insert((line, col, field(site, "code")?.to_owned(), rel.to_owned()));
         }
         hashes["source"] = json!(u.sha256);
         hashes["diagnostics"] = json!(hex_sha256(&serde_json::to_vec(&unique).map_err(err)?));
         count += db
             .execute(
-                "INSERT INTO diagnostic_members VALUES(?1,?2,?3,?4,?5,?6)",
+                "INSERT INTO diagnostic_members VALUES(?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(unit_id,decl) DO UPDATE SET package=excluded.package,
+                 namespace=excluded.namespace,fingerprints=excluded.fingerprints,receipt=excluded.receipt",
                 params![uid, decl, pkg, ns, hashes.to_string(), receipt],
             )
             .map_err(err)?;
+        // Compare actual rows. A matching digest alone cannot repair a missing edge.
+        if previous.remove(&decl) {
+            let mut read = db
+                .prepare_cached(
+                    "SELECT line,col,code,relation FROM diagnostic_sites
+                WHERE unit_id=?1 AND decl=?2",
+                )
+                .map_err(err)?;
+            let mut old = read.query(params![uid, decl]).map_err(err)?;
+            let mut remove = db
+                .prepare_cached(
+                    "DELETE FROM diagnostic_sites WHERE unit_id=?1 AND decl=?2
+                AND line=?3 AND col=?4 AND code=?5 AND relation=?6",
+                )
+                .map_err(err)?;
+            let mut stale = Vec::new();
+            while let Some(row) = old.next().map_err(err)? {
+                let line: i64 = row.get(0).map_err(err)?;
+                let col: i64 = row.get(1).map_err(err)?;
+                let code: String = row.get(2).map_err(err)?;
+                let rel: String = row.get(3).map_err(err)?;
+                let edge = (line, col, code, rel);
+                if !unique.remove(&edge) {
+                    stale.push(edge);
+                }
+            }
+            drop(old);
+            for (line, col, code, rel) in stale {
+                remove
+                    .execute(params![uid, decl, line, col, code, rel])
+                    .map_err(err)?;
+            }
+        }
         let mut stmt = db
             .prepare_cached("INSERT INTO diagnostic_sites VALUES(?1,?2,?3,?4,?5,?6)")
             .map_err(err)?;
@@ -145,6 +194,13 @@ pub(crate) fn ingest(
                 .execute(params![uid, decl, line, col, code, rel])
                 .map_err(err)?;
         }
+    }
+    for decl in previous {
+        db.execute(
+            "DELETE FROM diagnostic_members WHERE unit_id=?1 AND decl=?2",
+            params![uid, decl],
+        )
+        .map_err(err)?;
     }
     // Native v1 rejection evidence can occur on a function and on the unit
     // header. Prefer the declaration for identical observations. A zero line
