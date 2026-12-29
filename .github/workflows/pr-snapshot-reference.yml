@@ -10,3 +10,10 @@ jobs:
       - run: git --version && python3 --version
       - run: python3 -m unittest discover -s tools -p test_pr_snapshot.py -v
       - run: PYTHONPATH=tools python3 -m unittest test_pr_bind.BindingTests test_pr_resolution test_git_admission -v
+      - run: node proofs/pr-four-revision-impact-model.mjs
+      - run: python3 -B formal/pr_input_budget_model.py
+      - run: PYTHONPATH=tools python3 -B -m unittest test_pr_priority_request -v
+      - run: PYTHONPATH=tools python3 -B -O -m unittest test_pr_priority_request -v
+      - run: python3 -B formal/pr_watchdog_model.py
+      - run: python3 -B formal/candidate_publication_model.py
+      - run: python3 -B -O formal/candidate_publication_model.py

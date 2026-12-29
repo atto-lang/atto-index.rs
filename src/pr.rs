@@ -28,6 +28,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use crate::compiler_watchdog::{supervise, COMPILER_DEADLINE};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
@@ -141,6 +142,28 @@ fn compiler_digest(path: &Path) -> Result<String> {
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Result<Self> {
+        let path = std::env::temp_dir().join(format!(
+            "atto-index-pr-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(err)?
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).map_err(err)?;
+        Ok(Self(path))
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn cache_key(blob: &str, path: &str, identity: &Unit, binary: &str) -> String {
     hex(json!([
         "closed-pr-facts-v2",
@@ -225,7 +248,7 @@ fn atto_blobs(repo: &Path, commit: &str) -> Result<BTreeMap<String, String>> {
             {
                 return Err(format!("{path:?}: unsupported source tree entry"));
             }
-            if !valid_oid(parts[2]) || m.insert(path.to_string(), parts[2].to_string()).is_some() {
+            if m.len() >= UNIT_LIMIT || !valid_oid(parts[2]) || m.insert(path.to_string(), parts[2].to_string()).is_some() {
                 return Err("invalid or duplicate Git blob identity".into());
             }
         }
@@ -233,9 +256,58 @@ fn atto_blobs(repo: &Path, commit: &str) -> Result<BTreeMap<String, String>> {
     Ok(m)
 }
 
+const PR_PROBE_SOURCE: &str = "fnc main(): int {\n  return 0;\n}\n";
+
+fn pr_compiler_probe(compiler: &Path, scratch: &Path) -> Result<Unit> {
+    let probe = scratch.join("probe.atto");
+    let out = scratch.join("probe.jsonl");
+    std::fs::write(&probe, PR_PROBE_SOURCE).map_err(err)?;
+    let mut cmd = Command::new(compiler);
+    cmd.current_dir(scratch).arg("--check").arg("probe.atto")
+        .arg("--index").arg(&out).arg("--index-unit").arg("probe.atto");
+    let (status, _) = supervise(&mut cmd, COMPILER_DEADLINE)?;
+    if status.code() != Some(0) {
+        return Err("PR compiler identity probe rejected".into());
+    }
+    let unit = crate::facts::parse(&read_pr_facts(&out)?)?;
+    if unit.outcome != "accepted" || unit.diagnostic.is_some()
+        || unit.path != "probe.atto" || unit.sha256 != hex(PR_PROBE_SOURCE.as_bytes())
+        || unit.compiler.trim().is_empty() || unit.compiler_version.trim().is_empty()
+        || !unit.records.iter().any(|r| r["kind"] == "function" && r["qname"] == "main") {
+        return Err("PR compiler identity probe source or declaration mismatch".into());
+    }
+    Ok(unit)
+}
+
+const SOURCE_LIMIT: usize = 16 * 1024 * 1024;
+const FACTS_LIMIT: usize = 64 * 1024 * 1024;
+const SIDE_BYTES_LIMIT: usize = 256 * 1024 * 1024;
+const UNIT_LIMIT: usize = 10_000;
+
+fn checked_budget(used: usize, next: usize, limit: usize) -> Result<usize> {
+    used.checked_add(next).filter(|n| *n <= limit)
+        .ok_or_else(|| "PR input byte budget exceeded".into())
+}
+
+fn read_pr_facts(path: &Path) -> Result<String> {
+    use std::io::Read;
+    if !std::fs::symlink_metadata(path).map_err(err)?.file_type().is_file() {
+        return Err("expected regular non-symlink facts file".into());
+    }
+    let file = std::fs::File::open(path).map_err(err)?;
+    if !file.metadata().map_err(err)?.is_file() {
+        return Err("expected regular facts file".into());
+    }
+    let mut data = Vec::new();
+    file.take((FACTS_LIMIT + 1) as u64).read_to_end(&mut data).map_err(err)?;
+    checked_budget(0, data.len(), FACTS_LIMIT)?;
+    String::from_utf8(data).map_err(err)
+}
+
 struct Facts {
     unit: Unit,
     source: String,
+    fact_bytes: usize,
 }
 
 fn facts_for(
@@ -265,12 +337,15 @@ fn facts_for(
         return Err(format!("cannot read blob {blob} ({path})"));
     }
     let source = o.stdout_string().map_err(|e| format!("{path}: {e}"))?;
+    if source.starts_with("version https://git-lfs.github.com/spec/v1\n") {
+        return Err(format!("source blob is an unresolved LFS pointer ({path})"));
+    }
     let key = cache_key(blob, path, identity, binary);
     let cached = opts.cache.join(format!("{key}.jsonl"));
     if cached.exists() {
         let text = crate::update::read_text_bounded(&cached, crate::update::FACTS_LIMIT)?;
         let unit = validate_facts(&text, &source, path, identity)?;
-        return Ok(Facts { unit, source });
+        return Ok(Facts { unit, source, fact_bytes: text.len() });
     }
 
     let dir = scratch.join(&key);
@@ -336,7 +411,7 @@ fn facts_for(
         let _ = std::fs::remove_file(&tmp);
     }
     published?;
-    Ok(Facts { unit, source })
+    Ok(Facts { unit, source, fact_bytes: text.len() })
 }
 
 /// Git uses exit 1 for conflicts and for some errors. A conflict is only
@@ -463,8 +538,11 @@ fn side(
     scratch: &Path,
 ) -> Result<Side> {
     let mut s = Side::new();
+    let mut bytes = 0usize;
     for (path, blob) in atto_blobs(&opts.repo, commit)? {
         let f = facts_for(opts, compiler, identity, binary, &path, &blob, scratch)?;
+        bytes = checked_budget(bytes, f.source.len(), SIDE_BYTES_LIMIT)?;
+        bytes = checked_budget(bytes, f.fact_bytes, SIDE_BYTES_LIMIT)?;
         s.insert(path, (blob, summarize(&f.unit, &f.source), f));
     }
     Ok(s)
@@ -580,14 +658,18 @@ fn reverse_closure(
     Ok(seen)
 }
 
-fn conservative_impact(ancestor: &Side, base: &Side, head: &Side) -> Result<Value> {
+fn conservative_impact(ancestor: &Side, base: &Side, head: &Side, candidate: Option<&Side>) -> Result<Value> {
     let mut roots = unit_seeds(ancestor, base);
     roots.extend(unit_seeds(ancestor, head));
+    if let Some(m) = candidate {
+        roots.extend(unit_seeds(base, m));
+        roots.extend(unit_seeds(head, m));
+    }
     let mut reverse: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut incomplete_units = BTreeSet::new();
     let mut unresolved_edges = 0usize;
     let mut edge_count = 0usize;
-    for side in [ancestor, base, head] {
+    for side in [ancestor, base, head].into_iter().chain(candidate) {
         for (path, (_, functions, facts)) in side {
             if facts.unit.outcome != "accepted"
                 || functions.is_empty()
@@ -635,7 +717,8 @@ fn conservative_impact(ancestor: &Side, base: &Side, head: &Side) -> Result<Valu
     let affected = reverse_closure(&roots, &reverse, 100_000)?;
     Ok(json!({"seed_functions":roots,"affected_functions":affected,
         "incomplete_units":incomplete_units,"non_exact_call_records":unresolved_edges,
-        "scope":"reverse reachability over declared ancestor/base/head calls; conservative changed-unit seeds",
+        "scope":if candidate.is_some() {"reverse reachability over declared ancestor/base/head/candidate calls; changed-unit seeds from both parents and ancestor"} else {"reverse reachability over declared ancestor/base/head calls; conservative changed-unit seeds"},
+        "candidate_included":candidate.is_some(),
         "test_selection":"unknown_full_suite_required","complete":false,"merge_eligible":false}))
 }
 
@@ -683,7 +766,148 @@ fn unique_merge_base(output: &str, size: usize) -> Result<String> {
     Ok(value.to_owned())
 }
 
+// Candidate submission uses raw commit headers, not revision expressions or
+// ancestry reachability. A matching parent list is not a semantic proof.
+fn resolution_tree_from_headers(raw: &str, base: &str, head: &str) -> Result<String> {
+    let (header, _) = raw.split_once("\n\n").ok_or("invalid resolution commit header")?;
+    let trees: Vec<_> = header.lines().filter_map(|l| l.strip_prefix("tree ")).collect();
+    let parents: Vec<_> = header.lines().filter_map(|l| l.strip_prefix("parent ")).collect();
+    if base == head || parents.as_slice() != [base, head] || trees.len() != 1
+        || !valid_oid(trees[0]) || trees[0].len() != base.len() {
+        return Err("resolution must have exactly the ordered base and head parents and a valid tree".into());
+    }
+    Ok(trees[0].to_owned())
+}
+
+fn choose_candidate(repo: &Path, base: &str, head: &str, merge_code: i32,
+                    merge_output: &str, resolution: Option<&str>) -> Result<Option<String>> {
+    merge_paths(merge_code, merge_output)?;
+    let automatic = merge_output.split('\0').next().ok_or("missing merge tree")?;
+    if automatic.len() != base.len() || git_ok(repo, &["cat-file", "-t", automatic])?.trim() != "tree" {
+        return Err("invalid Git merge tree".into());
+    }
+    let Some(commit) = resolution else {
+        return Ok(if merge_code == 0 { Some(automatic.to_owned()) } else { None });
+    };
+    if !valid_oid(commit) || commit.len() != base.len()
+        || git_ok(repo, &["cat-file", "-t", commit])?.trim() != "commit" {
+        return Err("full resolution commit OID required".into());
+    }
+    let tree = resolution_tree_from_headers(&git_ok(repo, &["cat-file", "commit", commit])?, base, head)?;
+    if git_ok(repo, &["cat-file", "-t", &tree])?.trim() != "tree" {
+        return Err("missing resolution tree".into());
+    }
+    if merge_code == 0 && tree != automatic {
+        return Err("clean merge override is outside the resolution profile".into());
+    }
+    Ok(Some(tree))
+}
+
+/// Backward-compatible branch-only preview; does not analyze an integrated tree.
 pub fn analyze(opts: &PrOptions) -> Result<Value> {
+    analyze_inner(opts, false, None, None)
+}
+
+/// Local pinned analysis: no remote fetch. Compiler and Git object store
+/// must be trusted. A conflict without a submitted resolution has no candidate.
+pub fn analyze_pinned(opts: &PrOptions, resolution: Option<&str>) -> Result<Value> {
+    analyze_pinned_to_db(opts, resolution, None)
+}
+
+pub fn analyze_pinned_to_db(opts: &PrOptions, resolution: Option<&str>, destination: Option<&Path>) -> Result<Value> {
+    if !valid_oid(&opts.base) || !valid_oid(&opts.head) || opts.base.len() != opts.head.len()
+        || resolution.is_some_and(|r| !valid_oid(r) || r.len() != opts.base.len()) {
+        return Err("full same-format Git commit OIDs required".into());
+    }
+    analyze_inner(opts, true, resolution, destination)
+}
+
+// Stage a self-contained DB on the destination filesystem. Only a complete
+// analysis can publish it, and hard_link never replaces an existing entry.
+// Operator owns the destination directory; concurrent hostile filesystem
+// mutation is outside this profile. No claim of power-loss durability.
+struct CandidateDb {
+    dir: PathBuf,
+    destination: PathBuf,
+}
+impl CandidateDb {
+    fn new(destination: &Path) -> Result<Self> {
+        let name = destination.file_name().ok_or("candidate DB must name a file")?;
+        let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let parent = parent.canonicalize().map_err(err)?;
+        let destination = parent.join(name);
+        if destination.to_str().is_none() { return Err("candidate database path must be UTF-8".into()); }
+        Self::check_destination(&destination)?;
+        let dir = parent.join(format!(".atto-pr-db-{}-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)] {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir).map_err(err)?;
+        Ok(Self { dir, destination })
+    }
+    fn check_destination(path: &Path) -> Result<()> {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(suffix);
+            match std::fs::symlink_metadata(PathBuf::from(name)) {
+                Ok(_) => return Err("candidate DB destination or sidecar already exists".into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(err(e)),
+            }
+        }
+        Ok(())
+    }
+    fn path(&self) -> PathBuf { self.dir.join("candidate.sqlite") }
+    fn build(&self, side: &Side) -> Result<Value> {
+        if side.is_empty() || side.values().any(|(_,_,f)| f.unit.outcome != "accepted") {
+            return Err("cannot publish empty or rejected candidate index".into());
+        }
+        let path = self.path();
+        let mut store = crate::store::Store::open(&path)?;
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(err)?;
+        }
+        for (_,_,f) in side.values() {
+            crate::ingest::replace_unit(&mut store, &f.unit, Some(&f.source), 0, 0)?;
+        }
+        let receipt = crate::coverage::pr_snapshot(&store)?;
+        // A hard-linked SQLite file must not depend on an unlinked WAL.
+        let mode: String = store.conn.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0)).map_err(err)?;
+        if !mode.eq_ignore_ascii_case("delete") { return Err("cannot seal candidate SQLite journal".into()); }
+        let integrity: String = store.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(err)?;
+        if integrity != "ok" { return Err("candidate SQLite integrity check failed".into()); }
+        store.conn.close().map_err(|(_,e)|err(e))?;
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut name=path.as_os_str().to_os_string(); name.push(suffix);
+            match std::fs::symlink_metadata(PathBuf::from(name)) {
+                Ok(_) => return Err("unsealed candidate SQLite sidecar".into()),
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(err(e)),
+            }
+        }
+        let sealed=crate::store::Store::open_readonly(&path)?;
+        if crate::coverage::pr_snapshot(&sealed)? != receipt {
+            return Err("sealed candidate snapshot changed".into());
+        }
+        drop(sealed);
+        std::fs::File::open(&path).map_err(err)?.sync_all().map_err(err)?;
+        Ok(receipt)
+    }
+    fn publish(&self) -> Result<()> {
+        Self::check_destination(&self.destination)?;
+        std::fs::hard_link(self.path(), &self.destination).map_err(err)
+    }
+}
+impl Drop for CandidateDb {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); }
+}
+
+fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&str>, destination: Option<&Path>) -> Result<Value> {
     if git_ok(&opts.repo, &["rev-parse", "--is-shallow-repository"])?.trim() != "false" {
         return Err("shallow Git history is insufficient for PR analysis".into());
     }
@@ -719,22 +943,57 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
         &git_ok(&opts.repo, &["merge-base", "--all", &base, &head])?,
         base.len(),
     )?;
+    if include_candidate && (base != opts.base || head != opts.head) {
+        return Err("pinned inputs must identify commits directly".into());
+    }
+    let (code, mt) = git(&opts.repo, &["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", &base, &head])?;
+    let conflicted = merge_paths(code, &mt)?;
+    let candidate_tree = if include_candidate {
+        choose_candidate(&opts.repo, &base, &head, code, &mt, resolution)?
+    } else { None };
+    if destination.is_some() && candidate_tree.is_none() {
+        return Err("cannot publish unresolved candidate index".into());
+    }
+    let staged = destination.map(CandidateDb::new).transpose()?;
     let scratch = ScratchDir::new("atto-index-pr")?;
     let scratch = scratch.path();
     let compiler = resolve_compiler(&opts.attoc)?;
     let binary = compiler_digest(&compiler)?;
-    let identity = crate::update::attoc_version(&compiler, scratch, None)?;
+    let identity = pr_compiler_probe(&compiler, scratch)?;
     let impact_depth = opts.impact_depth.clamp(1, 64);
     (|| -> Result<Value> {
         let s_mb = side(opts, &compiler, &identity, &binary, &mb, scratch)?;
         let s_base = side(opts, &compiler, &identity, &binary, &base, scratch)?;
         let s_head = side(opts, &compiler, &identity, &binary, &head, scratch)?;
+        let s_candidate = candidate_tree.as_deref().map(|tree|
+            side(opts, &compiler, &identity, &binary, tree, scratch)).transpose()?;
         if compiler_digest(&compiler)? != binary {
             return Err("compiler changed during PR analysis; retry".into());
         }
         let head_changes = diff(&s_mb, &s_head);
         let base_changes = diff(&s_mb, &s_base);
-        let conservative = conservative_impact(&s_mb, &s_base, &s_head)?;
+        let conservative = conservative_impact(&s_mb, &s_base, &s_head, s_candidate.as_ref())?;
+        let candidate = match (&candidate_tree, &s_candidate) {
+            (Some(tree), Some(m)) => {
+                // Reuse native ingestion and snapshot receipt algorithms; do not
+                // independently reimplement canonical fact/manifest hashing.
+                let receipt = match &staged {
+                    Some(db) => db.build(m)?,
+                    None => candidate_static_receipt(m)?,
+                };
+                json!({
+                "status":"analyzed_declared_facts", "tree":tree, "resolution_commit":resolution,
+                "requires_resolution_review":resolution.is_some(), "static_receipt":receipt,
+                "static_database":staged.as_ref().map(|db|db.destination.to_string_lossy().into_owned()),
+                "base_to_candidate":diff(&s_base,m),
+                "head_to_candidate":diff(&s_head,m), "ancestor_to_candidate":diff(&s_mb,m),
+                "rejected_units":m.iter().filter(|(_,(_,_,f))|f.unit.outcome=="rejected")
+                    .map(|(p,(_,_,f))|json!({"unit":p,"diagnostic":f.unit.diagnostic})).collect::<Vec<_>>(),
+                "merge_eligible":false
+            })},
+            _ => json!({"status":if include_candidate {"unresolved_conflict"} else {"not_requested"},
+                "tree":null,"merge_eligible":false})
+        };
 
         // Impact: transitive callers in the head tree of everything the PR modified.
         let mut store = crate::store::Store::open_memory()?;
@@ -754,19 +1013,7 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
         }
 
         // Textual conflicts (no worktree changes).
-        let (code, mt) = git(
-            &opts.repo,
-            &[
-                "merge-tree",
-                "--write-tree",
-                "--name-only",
-                "--no-messages",
-                "-z",
-                &base,
-                &head,
-            ],
-        )?;
-        let conflicted = merge_paths(code, &mt)?;
+        // Textual conflict inventory was pinned before compiler execution.
         let fns_in = |changes: &Value, file: &str| -> Vec<String> {
             ["added", "removed", "modified"]
                 .iter()
@@ -863,17 +1110,32 @@ pub fn analyze(opts: &PrOptions) -> Result<Value> {
                 rejected.len()
             ));
         }
-        Ok(json!({
+        let report = json!({
             "base": {"ref": opts.base, "commit": base}, "head": {"ref": opts.head, "commit": head}, "merge_base": mb,
             "compiler_version": identity.compiler_version, "compiler_binary_sha256": binary, "summary": summary,
             "head_changes": head_changes, "base_changes": base_changes, "impact": impact,
-            "conservative_impact":conservative,"merge_eligible":false,
+            "conservative_impact":conservative,"candidate":candidate,"merge_eligible":false,
             "function_diff_scope":"declared facts and approximate raw source spans; unchanged hints do not establish semantic equivalence",
             "textual_conflicts": textual, "semantic_conflicts": semantic,
             "rejected_head_units": rejected, "coverage": coverage,
-            "freshness": "facts were compiled from the exact git blobs of these three commits (cache validated against source and compiler identity)",
-        }))
+            "freshness": "facts from pinned Git objects; cache headers validated against source and compiler identity; trusted cache required; no remote freshness or semantic completeness claim",
+        });
+        if let Some(db) = &staged { db.publish()?; }
+        Ok(report)
     })()
+}
+
+// Rejected or empty candidate inventories cannot produce a static snapshot
+// usable by the coverage bridge. Preserve diagnostic analysis without a receipt.
+fn candidate_static_receipt(side: &Side) -> Result<Value> {
+    if side.is_empty() || side.values().any(|(_,_,f)| f.unit.outcome != "accepted") {
+        return Ok(Value::Null);
+    }
+    let mut store = crate::store::Store::open_memory()?;
+    for (_,_,f) in side.values() {
+        crate::ingest::replace_unit(&mut store, &f.unit, None, 0, 0)?;
+    }
+    crate::coverage::pr_snapshot(&store)
 }
 
 fn s_head_fp(s: &Side, key: &str) -> Option<String> {
@@ -920,6 +1182,15 @@ mod cache_tests {
         assert!(unique_merge_base("", 40).is_err());
         assert!(unique_merge_base(&"A".repeat(40), 40).is_err());
         assert!(unique_merge_base(&"a".repeat(64), 40).is_err());
+    }
+
+    #[test]
+    fn checked_input_budget_boundaries() {
+        assert_eq!(checked_budget(2, 3, 5).unwrap(), 5);
+        assert!(checked_budget(2, 4, 5).is_err());
+        assert!(checked_budget(usize::MAX, 1, usize::MAX).is_err());
+        assert!(checked_budget(0, SOURCE_LIMIT+1, SOURCE_LIMIT).is_err());
+        assert!(checked_budget(0, FACTS_LIMIT+1, FACTS_LIMIT).is_err());
     }
 
     #[test]
@@ -1002,5 +1273,92 @@ mod conservative_impact_tests {
             BTreeSet::from(["deleted".into(), "caller".into(), "top".into()])
         );
         assert!(reverse_closure(&roots, &reverse, 2).is_err());
+    }
+}
+
+#[cfg(test)]
+mod resolution_impact_tests {
+    use super::*;
+    #[test]
+    fn ordered_raw_parent_headers_and_tree_identity() {
+        let a="a".repeat(40); let b="b".repeat(40); let t="c".repeat(40);
+        let raw=format!("tree {t}\nparent {a}\nparent {b}\nauthor x\n\nmessage\nparent {t}");
+        assert_eq!(resolution_tree_from_headers(&raw,&a,&b).unwrap(),t);
+        assert!(resolution_tree_from_headers(&raw,&b,&a).is_err());
+        assert!(resolution_tree_from_headers(&raw,&a,&a).is_err());
+        assert!(resolution_tree_from_headers(&format!("tree {t}\nparent {a}\n\n"),&a,&b).is_err());
+        assert!(resolution_tree_from_headers(&format!("tree {t}\nparent {a}\nparent {b}\nparent {t}\n\n"),&a,&b).is_err());
+    }
+
+    #[test]
+    fn candidate_only_callers_are_not_lost() {
+        let root=BTreeSet::from(["changed".to_string()]);
+        let prior=BTreeMap::from([("changed".into(),BTreeSet::from(["old".into()]))]);
+        let mut union=prior.clone();
+        union.entry("changed".into()).or_default().insert("candidate".into());
+        union.entry("candidate".into()).or_default().insert("top".into());
+        assert_eq!(reverse_closure(&root,&prior,10).unwrap().len(),2);
+        assert_eq!(reverse_closure(&root,&union,10).unwrap(),
+            BTreeSet::from(["changed".into(),"old".into(),"candidate".into(),"top".into()]));
+    }
+}
+
+#[cfg(test)]
+mod candidate_receipt_tests {
+    use super::*;
+    #[test]
+    fn candidate_receipt_matches_persisted_native_snapshot() {
+        let unit=crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        let source=include_str!("../tests/fixtures/src/pay.atto").to_owned();
+        let mut side=Side::new();
+        side.insert(unit.path.clone(),("blob".into(),summarize(&unit,&source),
+            Facts{unit:unit.clone(),source:source.clone(),fact_bytes:0}));
+        let mut store=crate::store::Store::open_memory().unwrap();
+        crate::ingest::replace_unit(&mut store,&unit,Some(&source),0,0).unwrap();
+        assert_eq!(candidate_static_receipt(&side).unwrap(),crate::coverage::pr_snapshot(&store).unwrap());
+        assert!(candidate_static_receipt(&Side::new()).unwrap().is_null());
+        side.values_mut().next().unwrap().2.unit.outcome="rejected".into();
+        assert!(candidate_static_receipt(&side).unwrap().is_null());
+    }
+}
+
+#[cfg(test)]
+mod candidate_db_tests {
+    use super::*;
+    #[test]
+    fn staged_db_is_sealed_and_never_clobbers() {
+        let scratch=Scratch::new().unwrap();
+        let dest=scratch.0.join("out.sqlite");
+        let unit=crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        let source=include_str!("../tests/fixtures/src/pay.atto").to_owned();
+        let mut side=Side::new();
+        side.insert(unit.path.clone(),("blob".into(),summarize(&unit,&source),
+            Facts{unit,source,fact_bytes:0}));
+        let db=CandidateDb::new(&dest).unwrap();
+        assert!(!dest.exists());
+        let receipt=db.build(&side).unwrap();
+        assert_eq!(receipt,candidate_static_receipt(&side).unwrap());
+        assert!(!dest.exists());
+        std::fs::write(&dest,b"existing").unwrap();
+        assert!(db.publish().is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(),b"existing");
+        std::fs::remove_file(&dest).unwrap();
+        db.publish().unwrap();
+        drop(db);
+        let read=crate::store::Store::open_readonly(&dest).unwrap();
+        assert_eq!(receipt,crate::coverage::pr_snapshot(&read).unwrap());
+        assert!(CandidateDb::new(&dest).is_err());
+    }
+    #[test]
+    fn stage_drop_and_stale_sidecar_leave_no_publication() {
+        let scratch=Scratch::new().unwrap();
+        let dest=scratch.0.join("out.sqlite");
+        let db=CandidateDb::new(&dest).unwrap();
+        let path=db.dir.clone();
+        assert!(db.build(&Side::new()).is_err());
+        drop(db);
+        assert!(!path.exists() && !dest.exists());
+        std::fs::write(scratch.0.join("out.sqlite-wal"),b"stale").unwrap();
+        assert!(CandidateDb::new(&dest).is_err());
     }
 }
