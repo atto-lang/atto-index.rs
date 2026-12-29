@@ -62,31 +62,26 @@ pub(crate) fn ingest(
 ) -> Result<usize> {
     let mut count = 0usize;
     let mut lines = None;
-    let mut inputs = Vec::new();
+    const MAX_ROWS: usize = 100_000;
+    let mut input_rows = 0;
     for f in &u.records {
-        if let Some(d) = f.get("diagnostic_index_v1") {
-            if f["kind"] != "function" {
-                return Err("diagnostic extension requires function".into());
-            }
-            closed(d, &["package", "namespace", "fingerprints", "sites"])?;
-            let key = crate::ingest::qualify(&u.path, field(f, "id")?);
-            inputs.push((
-                key,
-                field(d, "package")?,
-                field(d, "namespace")?,
-                d["fingerprints"].clone(),
-                d["sites"]
-                    .as_array()
-                    .ok_or("expected diagnostic sites")?
-                    .clone(),
-                Some(f),
-            ));
+        let Some(d) = f.get("diagnostic_index_v1") else {
+            continue;
+        };
+        if f["kind"] != "function" {
+            return Err("diagnostic extension requires function".into());
         }
-    }
-    for (decl, pkg, ns, mut hashes, sites, function) in inputs {
-        if u.path.len() > 512 || sites.len() > 4096 || count + sites.len() >= 100000 {
+        closed(d, &["package", "namespace", "fingerprints", "sites"])?;
+        let decl = crate::ingest::qualify(&u.path, field(f, "id")?);
+        let pkg = field(d, "package")?;
+        let ns = field(d, "namespace")?;
+        let sites = d["sites"].as_array().ok_or("expected diagnostic sites")?;
+        // Charge duplicates before deduplication and borrow the producer array.
+        input_rows += 1 + sites.len();
+        if u.path.len() > 512 || sites.len() > 4096 || input_rows > MAX_ROWS {
             return Err("diagnostic input budget".into());
         }
+        let mut hashes = d["fingerprints"].clone();
         if let Some(s) = source {
             if lines.is_none() {
                 if hex_sha256(s.as_bytes()) != u.sha256 {
@@ -109,7 +104,7 @@ pub(crate) fn ingest(
             crate::error_query::digest(h.as_str().ok_or("invalid fingerprint")?)?;
         }
         let mut unique = BTreeSet::new();
-        for site in &sites {
+        for site in sites {
             closed(site, &["line", "col", "code", "relation"])?;
             let line = pos(&site["line"])?;
             let col = site.get("col").map(pos).transpose()?.unwrap_or(0);
@@ -117,22 +112,20 @@ pub(crate) fn ingest(
             if line > u.lines || lines.is_some_and(|n| line > n) {
                 return Err("diagnostic outside unit".into());
             }
-            if let Some(f) = function {
-                if line < pos(&f["line"])?
-                    || line > pos(&f["end_line"])?
-                    || !matches!(
-                        rel,
-                        "defines"
-                            | "emits"
-                            | "may_trigger"
-                            | "propagates"
-                            | "handles"
-                            | "translates"
-                            | "tests"
-                    )
-                {
-                    return Err("invalid diagnostic relation or function span".into());
-                }
+            if line < pos(&f["line"])?
+                || line > pos(&f["end_line"])?
+                || !matches!(
+                    rel,
+                    "defines"
+                        | "emits"
+                        | "may_trigger"
+                        | "propagates"
+                        | "handles"
+                        | "translates"
+                        | "tests"
+                )
+            {
+                return Err("invalid diagnostic relation or function span".into());
             }
             unique.insert((line, col, field(site, "code")?, rel));
         }
@@ -173,7 +166,7 @@ pub(crate) fn ingest(
                 continue;
             }
             observed.insert((line, col, code));
-            if u.path.len() > 512 || count >= 100000 {
+            if u.path.len() > 512 || count >= MAX_ROWS {
                 return Err("diagnostic observation budget".into());
             }
             if let Some(s) = source {
@@ -199,6 +192,9 @@ pub(crate) fn ingest(
                     params![uid, key, hashes.to_string(), receipt],
                 )
                 .map_err(err)?;
+            if count >= MAX_ROWS {
+                return Err("diagnostic observation budget".into());
+            }
             count += db
                 .execute(
                     "INSERT INTO diagnostic_observations VALUES(?1,?2,?3,?4,?5)",

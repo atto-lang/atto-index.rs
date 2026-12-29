@@ -174,3 +174,24 @@ fn native_rejections_keep_exact_owner_and_unknown_positions() {
         json!([])
     );
 }
+
+#[test]
+fn duplicate_input_cannot_bypass_site_budget() {
+    let mut s = Store::open_memory().unwrap();
+    put(&mut s, "a.atto", "a\nb", "org.a", "E_KEEP");
+    let mut u = fixture("a.atto", "x\nb", "org.a", "E_NEW");
+    let sites = &mut u.records[0]["diagnostic_index_v1"]["sites"];
+    *sites = Value::Array(vec![sites[0].clone(); 4097]);
+    let generation = s.generation().unwrap();
+    assert!(replace_unit(&mut s, &u, Some("x\nb"), 3, 0)
+        .unwrap_err()
+        .contains("diagnostic input budget"));
+    assert_eq!(s.generation().unwrap(), generation);
+    assert_eq!(
+        query(&s, json!({"code":"E_KEEP"}))["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

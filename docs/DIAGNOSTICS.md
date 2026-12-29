@@ -42,7 +42,9 @@ diagnostics in the existing compiler fact stream. Example member value
 Emit a member with empty sites for callers that have no direct diagnostic.
 Use compiler-resolved identities. These are producer claims with no registry
 attestation. Positions are positive and within the declared function lines.
-Omitted column means unknown. Relations are defines, emits, may_trigger,
+Omitted column means unknown. The index admits up to 4,096 sites per function
+and 100,000 member and site inputs per unit, counting duplicate sites.
+An over-budget update rolls back the transaction. Relations are defines, emits, may_trigger,
 propagates, handles, translates and tests. Optional fingerprint entries
 interface, implementation, ownership, effects and lookup are lowercase
 SHA-256 digests. The index computes the source and site-set digests.
