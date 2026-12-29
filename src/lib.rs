@@ -74,6 +74,16 @@ pub mod error_obligation_sidecar;
 /// Structural nominal matching only; no compiler proof or discharge authority.
 pub mod nominal_snapshot_reference;
 
+
+/// Bounded structural claim/discharge reference; no proof authority.
+pub mod nominal_claim_ledger;
+
+/// Restricted structural path replay; never a compiler proof.
+pub mod nominal_path_replay;
+
+/// Bounded host-only occurrence reference; not production lifetime evidence.
+pub mod nominal_occurrence_ledger;
+
 /// Structural claim ledger; does not certify actual handler or recovery correspondence.
 pub mod nominal_claim_reference;
 
@@ -95,4 +105,5 @@ pub mod diagnostic_scope;
 
 /// Candidate persistent diagnostic edge index.
 pub mod diagnostic_edges;
+
 
