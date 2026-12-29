@@ -22,6 +22,133 @@ pub struct Index<'a> {
 
 type Row = Map<String, Value>;
 
+const MAX_MATERIALIZED_ROWS: usize = 16_384;
+const MAX_MATERIALIZED_COLUMNS: usize = 256;
+const MAX_CELL_BYTES: usize = 1024 * 1024;
+const MAX_MATERIALIZED_CHARGE: usize = 8 * 1024 * 1024;
+
+fn charge(used: usize, cost: usize, cap: usize) -> Result<usize> {
+    let remaining = cap.checked_sub(used).ok_or("index materialization budget exhausted")?;
+    if cost > remaining {
+        return Err("index materialization budget exhausted".into());
+    }
+    used.checked_add(cost).ok_or_else(|| "index materialization budget exhausted".into())
+}
+
+// A synchronous typed request may execute many statements. Charge copied
+// rows cumulatively across those statements. This scope is thread-local,
+// never shared between concurrent requests, and cannot be nested.
+const MAX_REQUEST_MATERIALIZATION_CHARGE: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+enum MaterializationScope {
+    Inactive,
+    Active(usize),
+    Exhausted,
+}
+
+thread_local! {
+    static MATERIALIZATION_SCOPE: std::cell::Cell<MaterializationScope> =
+        const { std::cell::Cell::new(MaterializationScope::Inactive) };
+}
+
+struct ResetMaterialization;
+impl Drop for ResetMaterialization {
+    fn drop(&mut self) {
+        MATERIALIZATION_SCOPE.with(|scope| scope.set(MaterializationScope::Inactive));
+    }
+}
+
+fn scoped_charge(cost: usize) -> Result<()> {
+    MATERIALIZATION_SCOPE.with(|scope| match scope.get() {
+        MaterializationScope::Inactive => Ok(()),
+        MaterializationScope::Exhausted => Err("index request materialization budget exhausted".into()),
+        MaterializationScope::Active(remaining) => match remaining.checked_sub(cost) {
+            Some(next) => {
+                scope.set(MaterializationScope::Active(next));
+                Ok(())
+            }
+            None => {
+                scope.set(MaterializationScope::Exhausted);
+                Err("index request materialization budget exhausted".into())
+            }
+        },
+    })
+}
+
+fn materialization_scope<T>(cap: usize, query: impl FnOnce() -> Result<T>) -> Result<T> {
+    MATERIALIZATION_SCOPE.with(|scope| {
+        if !matches!(scope.get(), MaterializationScope::Inactive) {
+            return Err("nested index materialization budget scope".into());
+        }
+        scope.set(MaterializationScope::Active(cap));
+        Ok::<(), String>(())
+    })?;
+    let _reset = ResetMaterialization;
+    let result = query();
+    if MATERIALIZATION_SCOPE.with(|scope| matches!(scope.get(), MaterializationScope::Exhausted)) {
+        return Err("index request materialization budget exhausted".into());
+    }
+    result
+}
+
+pub(crate) fn with_materialization_budget<T>(query: impl FnOnce() -> Result<T>) -> Result<T> {
+    materialization_scope(MAX_REQUEST_MATERIALIZATION_CHARGE, query)
+}
+
+fn preflight_row(
+    row: &rusqlite::Row<'_>,
+    names: &[String],
+    used: &mut usize,
+) -> Result<()> {
+    let mut next = charge(*used, 64, MAX_MATERIALIZED_CHARGE)?;
+    // Preflight every cell before allocating any owned values for this row.
+    for (i, name) in names.iter().enumerate() {
+        let v = row.get_ref(i).map_err(err)?;
+        let payload = match v {
+            ValueRef::Text(bytes) => {
+                if bytes.len() > MAX_CELL_BYTES {
+                    return Err("index cell budget exhausted".into());
+                }
+                // Lossy UTF-8 conversion can expand an invalid byte to U+FFFD.
+                bytes.len().checked_mul(3).ok_or("index cell budget exhausted")?
+            }
+            _ => 32,
+        };
+        next = charge(next, 64, MAX_MATERIALIZED_CHARGE)?;
+        next = charge(next, name.len(), MAX_MATERIALIZED_CHARGE)?;
+        next = charge(next, payload, MAX_MATERIALIZED_CHARGE)?;
+    }
+    scoped_charge(next - *used)?;
+    *used = next;
+    Ok(())
+}
+
+// Shared typed SQL collection for coverage queries. Preserve the original
+// rusqlite type checks and decoding while admitting each row before copying.
+pub(crate) fn collect_bounded<T, P: rusqlite::Params>(
+    stmt: &mut rusqlite::Statement<'_>,
+    params: P,
+    mut decode: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    if stmt.column_count() > MAX_MATERIALIZED_COLUMNS {
+        return Err("index column budget exhausted".into());
+    }
+    let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let mut rows = stmt.query(params).map_err(err)?;
+    let mut out = Vec::new();
+    let mut used = 0;
+    while let Some(row) = rows.next().map_err(err)? {
+        if out.len() >= MAX_MATERIALIZED_ROWS {
+            return Err("index row budget exhausted".into());
+        }
+        preflight_row(row, &names, &mut used)?;
+        out.push(decode(row).map_err(err)?);
+    }
+    Ok(out)
+}
+
+
 fn to_json(v: ValueRef<'_>) -> Value {
     match v {
         ValueRef::Null => Value::Null,

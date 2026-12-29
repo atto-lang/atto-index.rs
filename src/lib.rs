@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 //! AttoIndex: an incremental, compiler-native semantic index for AttoLang.
 //!
 //! Compilers emit `atto-index-facts-v1` JSONL for one unit (source file) at
@@ -9,11 +10,18 @@
 //! See `docs/FACTS_V1.md` (wire format), `docs/STORE.md` (schema and
 //! incrementality) and `docs/QUERIES.md` (CLI / MCP tool surface).
 
+pub mod agent_profile;
+pub mod agent_diagnostics;
+pub mod agent_edit_plan;
+pub mod agent_scalar_rewrite;
+pub mod agent_evidence;
 pub mod columnar;
 pub mod coverage;
 pub mod dependencies;
 pub mod dependency_store;
 pub mod escape_reference;
+pub mod escape_manifest;
+pub mod escape_store;
 pub mod facts;
 pub mod history;
 pub mod incremental_reachability;
@@ -43,6 +51,7 @@ pub(crate) fn err<E: std::fmt::Display>(e: E) -> String {
 
 pub mod aql;
 mod query_budget;
+pub(crate) mod strict_json;
 
 mod compiler_watchdog;
 
@@ -68,8 +77,22 @@ pub mod nominal_snapshot_reference;
 /// Structural claim ledger; does not certify actual handler or recovery correspondence.
 pub mod nominal_claim_reference;
 
+
+pub mod vector_snapshot;
+pub mod vector_entities;
+pub mod vector_retrieval;
+pub mod vector_git;
+pub mod vector_facts;
+
 /// Host-only hybrid retrieval and decision ranking; no proof authority.
 pub mod hybrid_rank;
 
 /// Host decision-provider boundary; no built-in network transport.
 pub mod decision_provider;
+
+/// Host-side semantic scope invalidation planner.
+pub mod diagnostic_scope;
+
+/// Candidate persistent diagnostic edge index.
+pub mod diagnostic_edges;
+

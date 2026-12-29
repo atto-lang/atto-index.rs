@@ -2,6 +2,8 @@
 
 #[path = "../../src/local_web.rs"]
 mod local_web;
+#[path = "../../src/vector_cli.rs"]
+mod vector_cli;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -12,7 +14,29 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
-  atto-index error-flow query DB REQUEST.json\n  atto-index error-flow publish-path DB REQUEST.json PATH.tsv\n  atto-index error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv\n      Operator-local partial error inventory; no proof authority.\n  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
+  atto-index agent-profile       Print the strict v1 catalog (not compliance).
+  atto-index agent-validate ENTRIES_JSON   Validate extracted [agent] pairs.
+  atto-index agent-diagnostics REQUEST_JSON   Inspect declared compiler diagnostics.
+  atto-index agent-return-clauses REQUEST_JSON|-   Inspect declared return-clause facts (bounded stdin with -).
+  atto-index agent-edit-preview REQUEST_JSON   Preview a byte-bound repair.
+  atto-index agent-edit-recheck REQUEST_JSON   Correlate declared compiler recheck.
+  atto-index agent-edit-observation REQUEST_JSON   Correlate externally observed execution.
+  atto-index agent-scalar-rewrite REQUEST_JSON   Correlate declared accepted scalar rewrite comparison.
+  atto-index agent-scalar-runtime REQUEST_JSON   Correlate declared runtime witnesses.
+  atto-index agent-scalar-call-footprint REQUEST_JSON   Correlate resolved scalar call footprint.
+  atto-index agent-evidence STATIC_DB REQUEST_JSON [RUNTIME_DB]   Correlate declared evidence.
+  atto-index error-flow query DB REQUEST.json\n  atto-index error-flow publish-path DB REQUEST.json PATH.tsv\n  atto-index error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv\n      Operator-local partial error inventory; no proof authority.\n  atto-index vector changes REPO_DIR PARENT CHILD PATH...
+  atto-index vector declaration-changes REPO_DIR PARENT CHILD PATH BEFORE_FACTS AFTER_FACTS
+  atto-index vector history PARENT embed DB REPO_ID REPO_DIR CHILD DIM PATH...
+  Prefix read queries with vector history PARENT to query that profile.
+  atto-index vector embed DB REPO_ID REPO_DIR COMMIT DIM PATH...
+  atto-index vector facts embed DB REPO_ID REPO_DIR COMMIT DIM PATH FACTS.jsonl [PATH FACTS.jsonl ...]
+  Prefix search, related, graph, edges and receipts with vector facts to query this profile.
+  atto-index vector search DB REPO_ID COMMIT DIM QUERY K
+  atto-index vector related DB REPO_ID COMMIT DIM KIND KEY K
+  atto-index vector graph DB REPO_ID COMMIT DIM KIND KEY DEPTH LIMIT
+  atto-index vector edges DB REPO_ID COMMIT DIM K
+  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--generated PATTERN]...
   atto-index hist suspects PATH:LINE [--radius N] [--since REF] [--limit K] [--repo DIR] [--db PATH]
@@ -35,10 +59,18 @@ USAGE
       Run one query and print JSON. Tools and their positional args:
         resolve TARGET | describe TARGET | refs TARGET | callers TARGET [DEPTH]
         callees TARGET [DEPTH] | paths TO [--from F] [--avoid F]... [--max N]
+        escape OWNER ALLOCATION_ID BOUNDARY
         conditions FILE:LINE | related TARGET [up|down|both] | origin TARGET
         descendants TARGET | slice FILE:LINE [backward|forward] | effects TARGET
         actors [NAME] | impact TARGET | context TARGET [TASK] [MAX_TOKENS]
         similar QUERY [LIMIT] | vector-search QUERY [LIMIT]
+        differential-slice MAP_ID LEFT_RUN RIGHT_RUN SITE_ID
+        investigate-failure-auto MAP_ID RUN_ID
+        coverage-slice MAP_ID RUN_ID SITE_ID | investigate-failure MAP_ID RUN_ID SITE_ID
+        contract-inventory REQUEST_JSON
+        contract-evidence MAP_ID SITE_ID TEST_ID CONTRACT_ID
+        compare-runs MAP_ID LEFT_RUN RIGHT_RUN [AFTER]
+        fault-localization MAP_ID | site-test-evidence MAP_ID SITE_ID [AFTER]
         status [ROOT] | query SQL | aql QUERY
         vendored [ROOT]   (shared-stdlib copies pinned by vendor/atto-stdlib/lock.json)
   Default DB: ROOT/.atto/index/static.sqlite (ROOT = . for queries).
@@ -262,6 +294,85 @@ fn error_flow_local(raw: &[String]) -> Result<Value, String> {
     }
 }
 
+// The stdio server's execution-capable options are operator policy.
+// Validate the original tokens before the permissive general CLI parser.
+fn validate_mcp_serve(raw: &[String]) -> Result<(), String> {
+    use std::collections::HashSet;
+    let mut seen = HashSet::new();
+    let mut aliases = HashSet::new();
+    let mut args = raw.iter().skip(1);
+    while let Some(flag) = args.next() {
+        if flag != "--attach" && !seen.insert(flag.as_str()) {
+            return Err(format!("duplicate MCP serve flag: {flag}"));
+        }
+        match flag.as_str() {
+            "--mcp" | "--auto-refresh" | "--allow-pr" => {}
+            "--db" | "--root" | "--attoc" | "--attach" => {
+                let value = args.next().ok_or("missing MCP serve flag value")?;
+                if value.is_empty() || value.starts_with('-') {
+                    return Err("empty or option-like MCP serve flag value".into());
+                }
+                if flag == "--attach" {
+                    let (alias, path) = value.split_once('=').ok_or("invalid MCP attachment")?;
+                    if alias.is_empty() || path.is_empty() || !aliases.insert(alias) {
+                        return Err("empty or duplicate MCP attachment".into());
+                    }
+                }
+            }
+            _ => return Err(format!("unsupported MCP serve flag: {flag}")),
+        }
+    }
+    if !seen.contains("--mcp") {
+        return Err("missing --mcp".into());
+    }
+    if (seen.contains("--auto-refresh") || seen.contains("--allow-pr"))
+        && !seen.contains("--root")
+    {
+        return Err("MCP execution options require an explicit --root".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod mcp_startup_policy_tests {
+    use super::validate_mcp_serve;
+
+    fn check(args: &[&str]) -> bool {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        validate_mcp_serve(&args).is_ok()
+    }
+
+    #[test]
+    fn accepts_explicit_operator_configuration() {
+        assert!(check(&["serve", "--mcp"]));
+        assert!(check(&[
+            "serve", "--mcp", "--root", ".", "--auto-refresh", "--allow-pr",
+            "--attoc", "/opt/atto/attoc", "--db", "index.sqlite",
+            "--attach", "runtime=runtime.sqlite", "--attach", "proofs=proofs.sqlite",
+        ]));
+    }
+
+    #[test]
+    fn rejects_ambiguous_operator_configuration() {
+        for args in [
+            vec!["serve", "--mcp", "--root"],
+            vec!["serve", "--mcp", "--db", ""],
+            vec!["serve", "--mcp", "--db", "--root", "."],
+            vec!["serve", "--mcp", "--auto-refresh"],
+            vec!["serve", "--mcp", "--allow-pr"],
+            vec!["serve", "--mcp", "--unknown"],
+            vec!["serve", "--mcp", "--root", ".", "--root", "other"],
+            vec!["serve", "--mcp", "--attach", "runtime"],
+            vec!["serve", "--mcp", "--attach", "runtime="],
+            vec!["serve", "--mcp", "--attach", "runtime=a", "--attach", "runtime=b"],
+            vec!["serve", "--mcp", "extra"],
+            vec!["serve", "--mcp", "--port", "7402"],
+        ] {
+            assert!(!check(&args), "{args:?}");
+        }
+    }
+}
+
 const HIST_USAGE: &str = "usage: atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--generated PATTERN]...\n       atto-index hist suspects PATH:LINE [--radius N] [--since REF] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist seams PATH[:A-B] [--limit K] [--repo DIR] [--db PATH]";
 
 type HistFlags = std::collections::BTreeMap<String, Vec<String>>;
@@ -450,8 +561,85 @@ fn columnar_local(raw: &[String]) -> Result<Value, String> {
 
 fn run() -> Result<Value, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some("vector") { return vector_cli::run(&raw[1..]); }
+    if raw.first().map(String::as_str)==Some("error-flow"){return error_flow_local(&raw);}
+    if raw.first().map(String::as_str) == Some("serve")
+        && raw.iter().any(|arg| arg == "--mcp")
+    {
+        validate_mcp_serve(&raw)?;
+    }
     if raw.first().map(String::as_str) == Some("error-flow") {
         return error_flow_local(&raw);
+    }
+    if raw.first().map(String::as_str) == Some("agent-profile") {
+        if raw.len() != 1 {
+            return Err("usage: atto-index agent-profile".into());
+        }
+        return atto_index::agent_profile::catalog();
+    }
+    if raw.first().map(String::as_str) == Some("agent-validate") {
+        if raw.len() != 2 {
+            return Err("usage: atto-index agent-validate ENTRIES_JSON".into());
+        }
+        return atto_index::agent_profile::validate_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-scalar-call-footprint") {
+        if raw.len()!=2{return Err("usage: atto-index agent-scalar-call-footprint REQUEST_JSON".into());}
+        return atto_index::agent_scalar_rewrite::correlate_footprint_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-scalar-runtime") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-scalar-runtime REQUEST_JSON".into()); }
+        return atto_index::agent_scalar_rewrite::correlate_runtime_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-scalar-rewrite") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-scalar-rewrite REQUEST_JSON".into()); }
+        return atto_index::agent_scalar_rewrite::correlate_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-edit-observation") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-edit-observation REQUEST_JSON".into()); }
+        return atto_index::agent_edit_plan::correlate_observation_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-edit-recheck") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-edit-recheck REQUEST_JSON".into()); }
+        return atto_index::agent_edit_plan::recheck_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-edit-preview") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-edit-preview REQUEST_JSON".into()); }
+        return atto_index::agent_edit_plan::preview_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-return-clauses") {
+        if raw.len() != 2 { return Err("usage: atto-index agent-return-clauses REQUEST_JSON|-".into()); }
+        if raw[1] == "-" {
+            // Avoid OS argv length limits and exposing source in process arguments.
+            // Do not open a path or refresh the index. Bound bytes before UTF-8/JSON.
+            use std::io::Read as _;
+            const LIMIT: usize = 512 * 1024;
+            let mut bytes = Vec::new();
+            std::io::stdin().lock().take((LIMIT + 1) as u64)
+                .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            if bytes.len() > LIMIT {
+                return Err("return-clause request exceeds 512 KiB".into());
+            }
+            let request = String::from_utf8(bytes).map_err(|_| "invalid UTF-8 return-clause request")?;
+            return atto_index::agent_profile::inspect_return_clauses_json(&request);
+        }
+        return atto_index::agent_profile::inspect_return_clauses_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-diagnostics") {
+        if raw.len() != 2 {
+            return Err("usage: atto-index agent-diagnostics REQUEST_JSON".into());
+        }
+        return atto_index::agent_diagnostics::inspect_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("agent-evidence") {
+        if !matches!(raw.len(), 3 | 4) || raw.iter().skip(1).any(|v| v.is_empty() || v.starts_with('-')) {
+            return Err("usage: atto-index agent-evidence STATIC_DB REQUEST_JSON [RUNTIME_DB]".into());
+        }
+        let store = Store::open_readonly(std::path::Path::new(&raw[1]))?;
+        if let Some(runtime) = raw.get(3) {
+            store.attach_readonly("runtime", std::path::Path::new(runtime))?;
+        }
+        return atto_index::agent_evidence::assess_json(&store, &raw[2]);
     }
     // Strict local PR evidence commands: no arbitrary flags, Git fetch or execution.
     if local_pr_mode(&raw) {
@@ -820,6 +1008,28 @@ fn run() -> Result<Value, String> {
                     json!({"target": need(1, "TARGET")?, "task": p(2).unwrap_or_else(|| "general".into()),
                     "max_tokens": p(3).and_then(|m| m.parse::<u64>().ok()).unwrap_or(6000)}),
                 ),
+                "escape" => (
+                    "atto_index_escape_explain",
+                    json!({"owner":need(1,"OWNER")?,"allocation_id":need(2,"ALLOCATION_ID")?,"boundary":need(3,"BOUNDARY")?}),
+                ),
+                "differential-slice" => ("atto_index_differential_slice",json!({"map_id":need(1,"MAP_ID")?,"left_run":need(2,"LEFT_RUN")?,"right_run":need(3,"RIGHT_RUN")?,"semantic_id":need(4,"SITE_ID")?})),
+                "investigate-failure-auto" => ("atto_index_investigate_failure_auto",json!({"map_id":need(1,"MAP_ID")?,"run_id":need(2,"RUN_ID")?})),
+                "coverage-slice" | "investigate-failure" => (
+                    if cmd=="coverage-slice" {"atto_index_coverage_slice"} else {"atto_index_investigate_failure"},
+                    json!({"map_id":need(1,"MAP_ID")?,"run_id":need(2,"RUN_ID")?,"semantic_id":need(3,"SITE_ID")?})),
+                "contract-inventory" => {
+                    use std::io::Read;
+                    let mut bytes=Vec::new();
+                    std::fs::File::open(need(1,"REQUEST_JSON")?).map_err(|e|e.to_string())?
+                        .take(262145).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+                    if bytes.len()>262144{return Err("contract inventory input exceeds byte budget".into());}
+                    let request:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
+                    return mcp::call_tool(&store,None,"atto_index_contract_inventory",&request);
+                }
+                "contract-evidence" => ("atto_index_contract_evidence",json!({"map_id":need(1,"MAP_ID")?,"semantic_id":need(2,"SITE_ID")?,"test_id":need(3,"TEST_ID")?,"contract_id":need(4,"CONTRACT_ID")?})),
+                "compare-runs" => ("atto_index_compare_runs",json!({"map_id":need(1,"MAP_ID")?,"left_run":need(2,"LEFT_RUN")?,"right_run":need(3,"RIGHT_RUN")?,"after":p(4).map(|v|v.parse::<i64>()).transpose().map_err(|e|e.to_string())?.unwrap_or(-1)})),
+                "fault-localization" => ("atto_index_fault_localization",json!({"map_id":need(1,"MAP_ID")?})),
+                "site-test-evidence" => ("atto_index_site_test_evidence",json!({"map_id":need(1,"MAP_ID")?,"semantic_id":need(2,"SITE_ID")?,"after":p(3).unwrap_or_default()})),
                 "coverage-manifest" => ("atto_index_coverage_manifest", json!({})),
                 "coverage-maps" => ("atto_index_coverage_maps", json!({})),
                 "coverage-links" => (
