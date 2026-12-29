@@ -49,29 +49,49 @@ fn publish(db: &mut Connection, input: &str) -> Result<Value> {
     } else if id != ID {
         return Err("expected dedicated diagnostic history database".into());
     }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS diagnostic_codes(
+        code TEXT NOT NULL, report_id INTEGER NOT NULL REFERENCES reports(id),
+        PRIMARY KEY(code,report_id)) WITHOUT ROWID;",
+    )
+    .map_err(err)?;
     let mut count = 0;
     let digest = format!("{:x}", Sha256::digest(BANK.as_bytes()));
     for line in input.lines() {
         if count >= 1024 {
             return Err("too many reports".into());
         }
-        let mut report = agent_diagnostics::inspect_json(line)?;
+        if line.len() > 512 * 1024 {
+            return Err("diagnostic request exceeds 512 KiB".into());
+        }
+        let request = crate::strict_json::parse(line).map_err(err)?;
+        let mut report = agent_diagnostics::inspect_report(&request, true)?;
         let backend = report["compiler_identity"]["backend"]
             .as_str()
             .unwrap()
             .to_owned();
-        let code = report["diagnostics"][0]["code"].as_str().map(str::to_owned);
-        if let Some(c) = &code {
-            report["catalog"] = lookup(c, Some(&backend));
+        let mut keys = std::collections::BTreeSet::new();
+        let mut matches = Vec::new();
+        for item in report["diagnostics"].as_array().unwrap() {
+            let code = item["code"].as_str().unwrap();
+            let found = lookup(code, Some(&backend));
+            if found["status"] != "wrong_backend" {
+                keys.insert(
+                    found["definition"]["code"]
+                        .as_str()
+                        .unwrap_or(code)
+                        .to_owned(),
+                );
+            }
+            matches.push(found);
+        }
+        if report["diagnostic_schema"] == "atto-compiler-diagnostics-v3" {
+            report["catalog_entries"] = Value::Array(matches);
+        } else if let Some(found) = matches.pop() {
+            report["catalog"] = found;
         }
         report["bank_sha256"] = json!(digest);
-        let key = report["catalog"]["definition"]["code"]
-            .as_str()
-            .or_else(|| {
-                (report["catalog"]["status"] == "unregistered")
-                    .then_some(code.as_deref())
-                    .flatten()
-            });
+        let key = keys.first();
         tx.execute(
             "INSERT INTO reports(backend,unit,source_sha,code,report) VALUES(?,?,?,?,?)",
             params![
@@ -83,6 +103,14 @@ fn publish(db: &mut Connection, input: &str) -> Result<Value> {
             ],
         )
         .map_err(err)?;
+        let id = tx.last_insert_rowid();
+        for code in keys {
+            tx.execute(
+                "INSERT INTO diagnostic_codes(code,report_id) VALUES(?,?)",
+                params![code, id],
+            )
+            .map_err(err)?;
+        }
         count += 1;
     }
     tx.commit().map_err(err)?;
@@ -96,7 +124,15 @@ fn history(db: &Connection, filter: Option<&str>) -> Result<Value> {
     {
         return Err("wrong database".into());
     }
-    let mut q=db.prepare("SELECT id,report FROM reports WHERE (?1 IS NULL OR code=?1) ORDER BY id DESC LIMIT 101").map_err(err)?;
+    let indexed:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='diagnostic_codes')",[],|r|r.get(0)).map_err(err)?;
+    let sql=match (filter,indexed){
+        (None,_)=>"SELECT id,report FROM reports WHERE ?1 IS NULL ORDER BY id DESC LIMIT 101",
+        (Some(_),false)=>"SELECT id,report FROM reports WHERE code=?1 ORDER BY id DESC LIMIT 101",
+        (Some(_),true)=>"SELECT id,report FROM reports WHERE id IN
+            (SELECT id FROM reports WHERE code=?1 UNION SELECT report_id FROM diagnostic_codes WHERE code=?1)
+            ORDER BY id DESC LIMIT 101"
+    };
+    let mut q = db.prepare(sql).map_err(err)?;
     let mut rows = q.query([filter]).map_err(err)?;
     let mut reports = vec![];
     let mut more = false;
@@ -147,7 +183,7 @@ mod tests {
     fn all_codes_and_aliases() {
         assert_eq!(
             format!("{:x}", Sha256::digest(BANK.as_bytes())),
-            "22099925fa099887233c65d1e1917b3ae391ce61a74d174c79c58599eb5d8ec2"
+            "f69bbe9d92041b843a9acf42897f297b9436b7f56ea25c6ff33e97680836663e"
         );
         for (k, v) in bank()["definitions"].as_object().unwrap() {
             let owner = v["owner"].as_str().unwrap();
@@ -216,5 +252,39 @@ mod tests {
             .unwrap();
         assert!(publish(&mut unrelated, &ok).is_err());
         assert!(history(&unrelated, None).is_err());
+    }
+
+    #[test]
+    fn multiple_codes_one_report() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let mut q: Value = serde_json::from_str(&request(Some("E_GUARD"))).unwrap();
+        q["report"]["schema"] = json!("atto-compiler-diagnostics-v3");
+        let mut warning = q["report"]["diagnostics"][0].clone();
+        warning["code"] = json!("W_REDUNDANT_VAL_MUT");
+        warning["severity"] = json!("warning");
+        let items = q["report"]["diagnostics"].as_array_mut().unwrap();
+        items.push(warning.clone());
+        items.push(warning.clone());
+        assert!(agent_diagnostics::inspect(&q).is_err());
+        publish(&mut db, &q.to_string()).unwrap();
+        for key in ["E_JAVA_GUARD", "W_REDUNDANT_VAL_MUT"] {
+            let h = history(&db, Some(key)).unwrap();
+            assert_eq!(h["history"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                h["history"][0]["inspection"]["catalog_entries"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                3
+            );
+        }
+        q["report"]["outcome"] = json!("accepted");
+        assert!(publish(&mut db, &q.to_string()).is_err());
+        q["report"]["diagnostics"] = json!([warning]);
+        publish(&mut db, &q.to_string()).unwrap();
+        q["report"]["diagnostics"][0]["severity"] = json!("note");
+        assert!(publish(&mut db, &q.to_string()).is_err());
+        q["report"]["diagnostics"] = json!(vec![warning; 129]);
+        assert!(publish(&mut db, &q.to_string()).is_err());
     }
 }

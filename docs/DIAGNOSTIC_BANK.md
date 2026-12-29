@@ -24,9 +24,24 @@ Rebuild src/diagnostics.json using the command in atto-common-source
 diagnostics/README.md and update the snapshot digest test after review.
 The input commits for this snapshot are
 
-- atto-common-source 4b0658efd8de078f771a9cfc2c706cfe2a99b49b
+- atto-common-source eef5b22dbf4da46838ec247a6cee0192fde8a83f
 - atto-source.java 3529f12a1da39540cf844d7b7283d67a8fb7d23f
-- atto-source.rs b0db94e09a2c268bc08add778f77b1082ad137fd
+- atto-source.rs 9019eddb3409b5c5a73b0ae4ebf6522720a4da42
 
 Backend aliases require exact owner keys (java or rs). The bank records
 diagnostic metadata only. It cannot infer compiler support or parity.
+
+## Opt-in multi-diagnostic reports
+
+Only the history importer accepts atto-compiler-diagnostics-v3. Keep the
+v2 fields and provenance rules. Use at most 128 items and pair E_, W_,
+N_, H_ and ICE_ with error, warning, note, hint and internal_error
+respectively. The outcome must be rejected exactly when an error or
+internal error is present. An accepted report may carry warnings.
+Fix arrays must remain empty. The agent-diagnostics command still
+requires v1 or v2.
+
+The catalog_entries array aligns with diagnostics by position. Filtering
+by any canonical code returns the whole report once, retaining duplicates
+in original order. Existing history remains readable before and after the
+first v3 import. Older clients cannot reliably query multi-code history.
