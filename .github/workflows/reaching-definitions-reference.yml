@@ -1,0 +1,27 @@
+name: Reaching definitions reference audit
+on:
+  pull_request:
+    paths:
+      - 'formal/reaching_definitions_model.mjs'
+      - 'formal/reaching_definitions_model.md'
+      - '.github/workflows/reaching-definitions-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Run exact-head bounded reaching definitions model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node --version
+          node formal/reaching_definitions_model.mjs
+          echo HOST_REFERENCE_ONLY_NOT_COMPILER_PARITY

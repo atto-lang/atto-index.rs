@@ -37,7 +37,7 @@ def mcp(db, query):
     return json.loads(result["content"][0]["text"])
 
 def query_cli(db, query):
-    args = ["query",db,query] if SERVICE=="coverage" else ["aql",query,"--db",db]
+    args = ["query",db,query] if SERVICE=="coverage" else ["aql-preview",query,"--db",db]
     return json.loads(run(*args))
 
 def main():

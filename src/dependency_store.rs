@@ -1,0 +1,305 @@
+//! Persistent compiler-declared function manifest, closed-unit v1 profile.
+//! A separate publication bound to an exact fact generation, NOT linked
+//! package support, compiler attestation, or an atomic combined fact refresh.
+use crate::{
+    dependencies::{self, Dependency, Dimension, Entry, Fingerprints, Manifest},
+    err,
+    store::Store,
+    Result,
+};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Snapshot {
+    pub generation: i64,
+    pub config_sha256: String,
+    pub manifest: Manifest,
+}
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Publication {
+    pub generation: i64,
+    pub rewritten: usize,
+    pub removed: usize,
+}
+fn dimension(s: &str) -> Result<Dimension> {
+    match s {
+        "interface" => Ok(Dimension::Interface),
+        "implementation" => Ok(Dimension::Implementation),
+        "analysis" => Ok(Dimension::Analysis),
+        _ => Err("invalid dependency dimension".into()),
+    }
+}
+fn label(d: Dimension) -> &'static str {
+    match d {
+        Dimension::Interface => "interface",
+        Dimension::Implementation => "implementation",
+        Dimension::Analysis => "analysis",
+    }
+}
+fn config(db: &Connection) -> Result<String> {
+    let value: Option<String> = db
+        .query_row(
+            "SELECT value FROM meta WHERE key='refresh_identity_v1'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    Ok(crate::update::hex_sha256(
+        value
+            .ok_or("no compiler refresh identity; run update")?
+            .as_bytes(),
+    ))
+}
+fn load(db: &Connection) -> Result<Option<Snapshot>> {
+    let meta: Option<(i64, String)> = db
+        .query_row(
+            "SELECT fact_generation,config_sha256 FROM dep_snapshot_v1 WHERE singleton=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    let mut manifest = Manifest::new();
+    let mut st=db.prepare("SELECT id,interface_sha256,implementation_sha256,analysis_sha256 FROM dep_declaration_v1").map_err(err)?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Fingerprints {
+                    interface: r.get(1)?,
+                    implementation: r.get(2)?,
+                    analysis: r.get(3)?,
+                },
+            ))
+        })
+        .map_err(err)?;
+    for row in rows {
+        let (id, fingerprints) = row.map_err(err)?;
+        manifest.insert(
+            id,
+            Entry {
+                fingerprints,
+                dependencies: BTreeSet::new(),
+            },
+        );
+    }
+    let mut st = db
+        .prepare("SELECT owner,target,dimension,consumed_sha256 FROM dep_consumed_v1")
+        .map_err(err)?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(err)?;
+    for row in rows {
+        let (owner, target, dim, consumed) = row.map_err(err)?;
+        manifest
+            .get_mut(&owner)
+            .ok_or("orphan dependency owner")?
+            .dependencies
+            .insert(Dependency {
+                target,
+                dimension: dimension(&dim)?,
+                consumed,
+            });
+    }
+    dependencies::validate(&manifest)?;
+    match meta {
+        Some((generation, config_sha256)) => Ok(Some(Snapshot {
+            generation,
+            config_sha256,
+            manifest,
+        })),
+        None if manifest.is_empty() => Ok(None),
+        None => Err("orphan dependency manifest".into()),
+    }
+}
+fn inventory(db: &Connection) -> Result<BTreeMap<String, i64>> {
+    let bad: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM units WHERE outcome!='accepted' OR diagnostic IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if bad != 0 {
+        return Err("dependency snapshot requires accepted units".into());
+    }
+    let bad:i64=db.query_row("SELECT COUNT(*) FROM functions WHERE coverage!='full' OR gaps!='[]' OR rejected IS NOT NULL",[],|r|r.get(0)).map_err(err)?;
+    if bad != 0 {
+        return Err("dependency snapshot requires declared-full functions".into());
+    }
+    let mut st = db
+        .prepare("SELECT f.key,u.generation FROM functions f JOIN units u ON u.id=f.unit_id")
+        .map_err(err)?;
+    let rows = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        .map_err(err)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(err)
+}
+fn check_inventory(m: &Manifest, inv: &BTreeMap<String, i64>) -> Result<()> {
+    if !m.keys().eq(inv.keys()) {
+        return Err("manifest must enumerate exactly all indexed functions".into());
+    }
+    // v1 is closed-unit only. Synthetic lookup identities and linked calls
+    // need their own compiler admission protocol before this restriction lifts.
+    for (id, e) in m {
+        let (unit, _) = id
+            .split_once("::")
+            .ok_or("expected qualified function key")?;
+        crate::facts::validate_unit_path(unit)?;
+        for dep in &e.dependencies {
+            if dep.target.split_once("::").map(|(u, _)| u) != Some(unit) {
+                return Err("linked dependency manifests not admitted by closed-unit v1".into());
+            }
+        }
+    }
+    Ok(())
+}
+// Independent lower bound on the declared manifest: every compiler-recorded
+// exact direct call to an indexed callable consumes at least its interface.
+// This is not a completeness proof for other lookup, body or analysis inputs.
+fn check_known_calls(db: &Connection, manifest: &Manifest) -> Result<()> {
+    let mut stmt = db
+        .prepare(
+            "SELECT DISTINCT c.fn,c.callee FROM calls c JOIN functions f ON f.key=c.callee
+         WHERE c.call_kind='call' AND c.certainty='EXACT'",
+        )
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(err)?;
+    for row in rows {
+        let (owner, target) = row.map_err(err)?;
+        let entry = manifest.get(&owner).ok_or("exact call has unknown owner")?;
+        if !entry
+            .dependencies
+            .iter()
+            .any(|d| d.target == target && d.dimension == Dimension::Interface)
+        {
+            return Err(format!(
+                "missing interface dependency for exact indexed call {owner} -> {target}"
+            ));
+        }
+    }
+    Ok(())
+}
+/// Read a manifest only if it is bound to the current facts/configuration.
+/// None means no published manifest. Stale is an error, never current data.
+pub fn current(store: &Store) -> Result<Option<Snapshot>> {
+    store.read_snapshot(|s| {
+        let Some(snap) = load(&s.conn)? else {
+            return Ok(None);
+        };
+        if snap.generation != s.generation()? || snap.config_sha256 != config(&s.conn)? {
+            return Err("dependency manifest stale; republish after analysis".into());
+        }
+        check_inventory(&snap.manifest, &inventory(&s.conn)?)?;
+        check_known_calls(&s.conn, &snap.manifest)?;
+        Ok(Some(snap))
+    })
+}
+/// Publish a complete compiler-issued manifest for an already committed fact
+/// generation. The caller supplies exact configuration digest and asserted
+/// reanalysis receipts. A new/changed unit requires all its functions to
+/// have receipts even when their fingerprints did not change.
+pub fn publish(
+    store: &mut Store,
+    expected: i64,
+    config_sha256: &str,
+    new: &Manifest,
+    reanalyzed: &BTreeSet<String>,
+) -> Result<Publication> {
+    dependencies::validate(new)?;
+    let tx = store
+        .conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(err)?;
+    let generation: String = tx
+        .query_row("SELECT value FROM meta WHERE key='generation'", [], |r| {
+            r.get(0)
+        })
+        .map_err(err)?;
+    if generation.parse::<i64>().map_err(err)? != expected || config(&tx)? != config_sha256 {
+        return Err("facts/configuration changed; retry".into());
+    }
+    let inv = inventory(&tx)?;
+    check_inventory(new, &inv)?;
+    check_known_calls(&tx, new)?;
+    if reanalyzed.iter().any(|k| !new.contains_key(k)) {
+        return Err("receipt names unknown function".into());
+    }
+    let old = load(&tx)?;
+    if old.as_ref().is_some_and(|x| x.generation > expected) {
+        return Err("manifest generation ahead of facts".into());
+    }
+    let empty = Manifest::new();
+    let prior = old.as_ref().map(|s| &s.manifest).unwrap_or(&empty);
+    let changed = dependencies::verify_dimension_transition(prior, new, reanalyzed)?;
+    let all = old
+        .as_ref()
+        .is_none_or(|s| s.config_sha256 != config_sha256);
+    let floor = old.as_ref().map(|s| s.generation).unwrap_or(-1);
+    for (id, g) in &inv {
+        if (all || *g > floor) && !reanalyzed.contains(id) {
+            return Err(format!("missing reanalysis receipt for {id}"));
+        }
+    }
+    if old
+        .as_ref()
+        .is_some_and(|s| s.generation == expected && s.config_sha256 == config_sha256)
+        && !changed.is_empty()
+    {
+        return Err("divergent manifest for current fact generation".into());
+    }
+    // Remove outgoing dependencies only for changed owners, then removed
+    // declarations. Deferred target FK allows cycles and atomic replacement.
+    for id in &changed {
+        tx.execute("DELETE FROM dep_consumed_v1 WHERE owner=?1", [id])
+            .map_err(err)?;
+    }
+    let mut removed = 0;
+    let mut rewritten = 0;
+    for id in &changed {
+        match new.get(id) {
+            None => {
+                removed += tx
+                    .execute("DELETE FROM dep_declaration_v1 WHERE id=?1", [id])
+                    .map_err(err)?;
+            }
+            Some(e) => {
+                let f = &e.fingerprints;
+                tx.execute("INSERT INTO dep_declaration_v1(id,interface_sha256,implementation_sha256,analysis_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET interface_sha256=excluded.interface_sha256,implementation_sha256=excluded.implementation_sha256,analysis_sha256=excluded.analysis_sha256",
+                    params![id,f.interface,f.implementation,f.analysis]).map_err(err)?;
+                rewritten += 1;
+            }
+        }
+    }
+    for id in &changed {
+        if let Some(e) = new.get(id) {
+            for dep in &e.dependencies {
+                tx.execute("INSERT INTO dep_consumed_v1(owner,target,dimension,consumed_sha256) VALUES(?1,?2,?3,?4)",
+                    params![id,dep.target,label(dep.dimension),dep.consumed]).map_err(err)?;
+            }
+        }
+    }
+    if old
+        .as_ref()
+        .is_none_or(|s| s.generation != expected || s.config_sha256 != config_sha256)
+    {
+        tx.execute("INSERT INTO dep_snapshot_v1(singleton,fact_generation,config_sha256) VALUES(1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET fact_generation=excluded.fact_generation,config_sha256=excluded.config_sha256",params![expected,config_sha256]).map_err(err)?;
+    }
+    tx.commit().map_err(err)?;
+    Ok(Publication {
+        generation: expected,
+        rewritten,
+        removed,
+    })
+}
