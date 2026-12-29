@@ -1,0 +1,32 @@
+name: Error channel SMT projection laws
+on:
+  pull_request:
+    paths:
+      - 'formal/error_channel_projection.smt2'
+      - 'src/error_flow_reference.rs'
+      - 'src/error_query.rs'
+      - '.github/workflows/error-channel-smt.yml'
+permissions:
+  contents: read
+jobs:
+  projection-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Check exact-head bounded channel projection laws
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/error_channel_projection.smt2 > "$RUNNER_TEMP/channel-results"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/channel-results"
+          cat "$RUNNER_TEMP/channel-results"
+          echo ABSTRACT_CHANNEL_LAWS_ONLY_4_PROOFS_2_SAT_CONTROLS
