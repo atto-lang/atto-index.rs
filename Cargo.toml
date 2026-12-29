@@ -12,10 +12,11 @@ path = "src/lib.rs"
 
 [[bin]]
 name = "atto-index"
-path = "src/main.rs"
+path = "cli/src/main.rs"
 
 [dependencies]
 rusqlite = { version = "0.32", features = ["bundled", "hooks"] }
+serde = "1"
 serde_json = "1"
 sha2 = "0.10"
 

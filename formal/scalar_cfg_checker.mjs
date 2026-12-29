@@ -4,8 +4,8 @@ export function verifyScalarCfg(doc) {
  const fail=m=>{throw Error(m)}, need=(p,m)=>{if(!p)fail(m)};
  const arr=(v,max)=>Array.isArray(v)&&v.length<=max;
  const type=t=>t==="int"||t==="bool";
- const name=s=>typeof s==="string"&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(s)&&s.length<=128;
- const id=n=>Number.isSafeInteger(n)&&n>=0&&n<65536;
+ const name=s=>typeof s==="string"&&/^[A-Za-z_][A-Za-z0-9_]*(?![\s\S])/.test(s)&&s.length<=128;
+ const id=n=>Number.isSafeInteger(n)&&!Object.is(n,-0)&&n>=0&&n<65536;
  const fields=(o,required,optional=[])=>{
   need(o&&typeof o==="object"&&!Array.isArray(o),"invalid object");
   need(required.every(k=>Object.hasOwn(o,k))&&Object.keys(o).every(k=>required.includes(k)||optional.includes(k)),"unexpected/missing field");
@@ -14,7 +14,7 @@ export function verifyScalarCfg(doc) {
  need(doc.schema==="atto-index-scalar-cfg-v1"&&doc.scope==="normal-flow-scalar-ssa","schema/scope");
  need(typeof doc.producer==="string"&&doc.producer.length>0&&doc.producer.length<=128,"producer");
  need(typeof doc.unit==="string"&&doc.unit.length>0&&!/[\u0000-\u001f\u007f-\u009f:\\]/u.test(doc.unit)&&Array.from(doc.unit).every(c=>{let n=c.codePointAt(0);return n<0xd800||n>0xdfff})&&doc.unit.split("/").every(p=>p&&p!=="."&&p!==".."),"unit");
- need(typeof doc.source_sha256==="string"&&/^[0-9a-f]{64}$/.test(doc.source_sha256),"digest");
+ need(typeof doc.source_sha256==="string"&&/^[0-9a-f]{64}(?![\s\S])/.test(doc.source_sha256),"digest");
  need(arr(doc.functions,65)&&doc.functions.length>0,"function count");
  const signatures=new Map();
  let blocks=0,definitions=0,uses=0,edges=0;
@@ -82,7 +82,7 @@ export function verifyScalarCfg(doc) {
     const k=o.op,base=["id","type","op"];
     if(k==="ConstantI64"||k==="Argument"){
      fields(o,[...base,"integer"]);
-     need(typeof o.integer==="string"&&/^-?(0|[1-9][0-9]*)$/.test(o.integer)&&o.integer.length<=20,"integer encoding");
+     need(typeof o.integer==="string"&&/^-?(0|[1-9][0-9]*)(?![\s\S])/.test(o.integer)&&o.integer.length<=20,"integer encoding");
      const n=BigInt(o.integer);
      if(k==="ConstantI64")need(o.type==="int"&&n>=-(1n<<63n)&&n<1n<<63n,"i64 range/type");
      else need(n>=0n&&n<BigInt(f.params.length)&&f.params[Number(n)]===o.type&&b.id===f.entry,"argument signature");

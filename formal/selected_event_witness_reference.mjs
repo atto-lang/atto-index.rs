@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+const choices=[];
+for (const event of [false,true]) for(let bits=1;bits<8;bits++) choices.push({event,edges:[0,1,2].filter(i=>bits&(1<<i))});
+for (const end of ['return','propagate','panic','cancel','error','gap']) choices.push({end});
+function label(end,closed){return ({return:'RETURN_AFTER_FAILURE',propagate:closed?'FORBIDDEN_ESCAPE':'PROPAGATED',panic:'PANIC',cancel:'CANCELLED',error:'ERROR_RESPONSE',gap:'GAP'})[end];}
+function bfs(g,selected,closed){const q=[{node:0,h:0,path:[0]}],seen=new Set([0]),out=new Map();for(let i=0;i<q.length;i++){const {node,h,path}=q[i],v=g[node];if(v.end){if(h&2){const k=label(v.end,closed);if(!out.has(k))out.set(k,path);}continue;}const next=h|Number(v.event)|(node===selected?2:0);for(const n of v.edges){const k=n*4+next;if(!seen.has(k)){seen.add(k);q.push({node:n,h:next,path:[...path,n]});}}}return out;}
+function oracle(g,selected,closed){const d=Array.from({length:3},(_,i)=>Array.from({length:3},(_,j)=>i===j?0:g[i].edges?.includes(j)?1:Infinity));for(let k=0;k<3;k++)for(let i=0;i<3;i++)for(let j=0;j<3;j++)d[i][j]=Math.min(d[i][j],d[i][k]+d[k][j]);const out=new Map();for(let j=0;j<3;j++){if(!g[j].end)continue;const n=d[0][selected]+d[selected][j]+1;if(Number.isFinite(n)){const k=label(g[j].end,closed);out.set(k,Math.min(out.get(k)??Infinity,n));}}return out;}
+let graphs=0,queries=0,witnesses=0,omitted=0,unreachable=0;
+for(const a of choices)for(const b of choices)for(const c of choices){const g=[a,b,c];for(const closed of [false,true]){graphs++;for(let s=0;s<3;s++){if(!g[s].event)continue;queries++;const x=bfs(g,s,closed),y=oracle(g,s,closed);assert.equal(x.size,y.size);if(!x.size)unreachable++;for(const [k,p] of x){assert.equal(p.length,y.get(k));assert.equal(p[0],0);assert.ok(p.slice(0,-1).includes(s));assert.equal(label(g[p.at(-1)].end,closed),k);for(let i=1;i<p.length;i++)assert.ok(g[p[i-1]].edges.includes(p[i]));witnesses++;omitted+=Number(p.length>2);}}}}
+console.log(JSON.stringify({graphs,queries,witnesses,omitted,unreachable}));

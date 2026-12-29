@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {summarizeOverflowIr} from '../tools/gradual-wasm-overflow-diagnostic.mjs';
+const helper='define i64 @calculate(i64 %a, i64 %b) {\nentry:\n  %pair = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %a, i64 %b)\n  call void @llvm.trap()\n  unreachable\n}\n';
+const main='define i64 @main() {\nentry:\n  %r = call i64 @calculate(i64 9223372036854775807, i64 1)\n  ret i64 %r\n}\n';
+const r=summarizeOverflowIr(helper+main);
+assert.equal(r.diagnostic_only,true);
+assert.deepEqual(r.functions.map(f=>[f.name,f.intrinsics.sadd,f.traps]),[['calculate',1,1],['main',0,0]]);
+assert.deepEqual(r.functions[1].direct_calls,['calculate']);
+assert.deepEqual(summarizeOverflowIr(main).functions[0].intrinsics,{sadd:0,ssub:0,smul:0});
+assert.throws(()=>summarizeOverflowIr('x'.repeat(2*1024*1024+1)),/budget/);
+console.log('WASM_IR_DIAGNOSTIC_ONLY controls=5');
