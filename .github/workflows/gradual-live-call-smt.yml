@@ -1,0 +1,55 @@
+name: Gradual actual compiler CFG call SMT (public pinned sources)
+on:
+  pull_request:
+    paths:
+      - 'tools/gradual-live-call-smt.mjs'
+      - 'formal/gradual_call_smt.mjs'
+      - 'formal/scalar_cfg_checker.mjs'
+      - '.github/workflows/gradual-live-call-smt.yml'
+permissions:
+  contents: read
+jobs:
+  public-call-smt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      RUST_HEAD: '92e4640ade1cb3efcd9d59124ee7705a30b6ce28'
+      RUST_TREE: '33caec13febff27a6aa78909272751566e71c8fc'
+      JS_HEAD: '4d943d8f5e42325222e0ab8a0cbb68b96b188f9a'
+      JS_TREE: 'e3048d2dec0af9d21bf187698d1c43c4855213d4'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Fetch only pinned public compiler trees without credentials
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          fetch_public() {
+            local repo="$1" sha="$2" tree="$3" path="$4"
+            git init -q "$path"
+            git -C "$path" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 "https://github.com/atto-lang/$repo.git" "$sha"
+            git -C "$path" checkout --detach FETCH_HEAD
+            test "$(git -C "$path" rev-parse HEAD)" = "$sha"
+            test "$(git -C "$path" rev-parse 'HEAD^{tree}')" = "$tree"
+            test -z "$(git -C "$path" status --porcelain)"
+            printf 'PUBLIC_COMPILER_PIN %s %s %s\n' "$repo" "$sha" "$tree"
+          }
+          fetch_public atto-source.rs "$RUST_HEAD" "$RUST_TREE" "$RUNNER_TEMP/atto-rust"
+          fetch_public atto-source.js "$JS_HEAD" "$JS_TREE" "$RUNNER_TEMP/atto-js"
+      - name: Build actual Rust compiler and execute generated call SMT obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y z3
+          cargo build --locked --manifest-path "$RUNNER_TEMP/atto-rust/Cargo.toml" --bin attoc --target-dir "$RUNNER_TEMP/atto-rust-target"
+          node tools/gradual-live-call-smt.mjs "$RUNNER_TEMP/atto-rust-target/debug/attoc" "$RUNNER_TEMP/atto-js/bin/oreslang-jsc.mjs" "$(command -v z3)" | tee "$RUNNER_TEMP/call-smt.log"
+          grep -Fx 'LIVE_CALL_SMT_EXECUTED producers=2 fixtures=4 queries=56 safe=6 overflow_possible=2 unreachable=2 MODEL_ONLY' "$RUNNER_TEMP/call-smt.log"

@@ -27,14 +27,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::process::Command;
 use crate::compiler_watchdog::{supervise, COMPILER_DEADLINE};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::facts::Unit;
+use crate::update::ScratchDir;
 use crate::{err, Result};
 
 pub struct PrOptions {
@@ -59,29 +60,37 @@ pub fn valid_ref(r: &str) -> bool {
 
 // Trusted isolated object store only: local Git configuration, custom merge
 // drivers, alternates and grafts are not a sandbox boundary.
-fn git_command(repo: &Path) -> Command {
+pub(crate) fn git_command(repo: &Path) -> Command {
     let mut cmd = Command::new("git");
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") { cmd.env_remove(key); }
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
     }
     cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
-        .arg("-C").arg(repo);
+        .arg("-C")
+        .arg(repo);
     cmd
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<(i32, String)> {
-    let o = git_command(repo)
-        .args(args)
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
-    Ok((
-        o.status.code().unwrap_or(-1),
-        String::from_utf8(o.stdout).map_err(err)?,
-    ))
+    let mut cmd = git_command(repo);
+    cmd.args(args);
+    let o = crate::process::run_bounded(
+        &mut cmd,
+        crate::process::GIT_TIMEOUT,
+        Some(crate::process::DEFAULT_STDOUT_LIMIT),
+        crate::process::STDERR_LIMIT,
+    )
+    .map_err(|e| format!("git: {e}"))?;
+    Ok((o.code.unwrap_or(-1), o.stdout_string()?))
 }
 
 fn git_ok(repo: &Path, args: &[&str]) -> Result<String> {
@@ -164,7 +173,9 @@ fn cache_key(blob: &str, path: &str, identity: &Unit, binary: &str) -> String {
         identity.compiler_version,
         identity.compiler_git_sha,
         binary
-    ]).to_string().as_bytes())
+    ])
+    .to_string()
+    .as_bytes())
 }
 
 fn validate_facts(text: &str, source: &str, path: &str, identity: &Unit) -> Result<Unit> {
@@ -175,9 +186,38 @@ fn validate_facts(text: &str, source: &str, path: &str, identity: &Unit) -> Resu
         || unit.compiler_version != identity.compiler_version
         || unit.compiler_git_sha != identity.compiler_git_sha
     {
-        return Err(format!("{path}: facts do not match source or compiler identity"));
+        return Err(format!(
+            "{path}: facts do not match source or compiler identity"
+        ));
     }
     Ok(unit)
+}
+
+fn valid_blob_sha(s: &str) -> bool {
+    matches!(s.len(), 40 | 64)
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Source paths are joined below the private scratch directory and passed to
+/// the compiler. Only relative, traversal-free `.atto` paths are admitted.
+fn safe_repo_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.len() > 4096
+        || path.starts_with('-')
+        || path.contains("//")
+        || !path.ends_with(".atto")
+    {
+        return false;
+    }
+    if path
+        .chars()
+        .any(|c| c.is_control() || c == '\\' || c == ':')
+    {
+        return false;
+    }
+    path.split('/')
+        .all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
 /// `.atto` files of a commit: path -> blob sha.
@@ -201,9 +241,12 @@ fn atto_blobs(repo: &Path, commit: &str) -> Result<BTreeMap<String, String>> {
         }
         if path.ends_with(".atto") {
             crate::facts::validate_unit_path(path)?;
-            if path.starts_with('-') { return Err("option-like source path unsupported".into()); }
-            if parts[1] != "blob" || !matches!(parts[0], "100644" | "100755") {
-                return Err(format!("{path}: unsupported source tree entry"));
+            if !safe_repo_path(path)
+                || parts[1] != "blob"
+                || !matches!(parts[0], "100644" | "100755")
+                || !valid_blob_sha(parts[2])
+            {
+                return Err(format!("{path:?}: unsupported source tree entry"));
             }
             if m.len() >= UNIT_LIMIT || !valid_oid(parts[2]) || m.insert(path.to_string(), parts[2].to_string()).is_some() {
                 return Err("invalid or duplicate Git blob identity".into());
@@ -276,26 +319,31 @@ fn facts_for(
     blob: &str,
     scratch: &Path,
 ) -> Result<Facts> {
+    if !safe_repo_path(path) || !valid_blob_sha(blob) {
+        return Err("invalid source tree path or blob id".into());
+    }
     // Read and verify the source even on cache hits. A blob-keyed filename
     // alone is not evidence that its contents belong to this compiler input.
-    let size: usize = git_ok(&opts.repo, &["cat-file", "-s", blob])?
-        .trim().parse().map_err(err)?;
-    checked_budget(0, size, SOURCE_LIMIT)?;
-    let o = git_command(&opts.repo)
-        .args(["cat-file", "blob", blob])
-        .output()
-        .map_err(err)?;
-    if !o.status.success() {
+    let mut cat = git_command(&opts.repo);
+    cat.args(["cat-file", "blob", blob]);
+    let o = crate::process::run_bounded(
+        &mut cat,
+        crate::process::GIT_TIMEOUT,
+        Some(crate::update::SOURCE_LIMIT),
+        crate::process::STDERR_LIMIT,
+    )
+    .map_err(|e| format!("{path}: {e}"))?;
+    if o.code != Some(0) {
         return Err(format!("cannot read blob {blob} ({path})"));
     }
-    if o.stdout.len() != size || o.stdout.starts_with(b"version https://git-lfs.github.com/spec/v1\n") {
-        return Err("source blob size mismatch or unresolved LFS pointer".into());
+    let source = o.stdout_string().map_err(|e| format!("{path}: {e}"))?;
+    if source.starts_with("version https://git-lfs.github.com/spec/v1\n") {
+        return Err(format!("source blob is an unresolved LFS pointer ({path})"));
     }
-    let source = String::from_utf8(o.stdout).map_err(err)?;
     let key = cache_key(blob, path, identity, binary);
     let cached = opts.cache.join(format!("{key}.jsonl"));
     if cached.exists() {
-        let text = read_pr_facts(&cached)?;
+        let text = crate::update::read_text_bounded(&cached, crate::update::FACTS_LIMIT)?;
         let unit = validate_facts(&text, &source, path, identity)?;
         return Ok(Facts { unit, source, fact_bytes: text.len() });
     }
@@ -305,31 +353,38 @@ fn facts_for(
     std::fs::create_dir_all(src.parent().unwrap_or(&dir)).map_err(err)?;
     std::fs::write(&src, source.as_bytes()).map_err(err)?;
     let out = dir.join("facts.jsonl");
-    let mut cmd = Command::new(compiler);
-    cmd.current_dir(&dir)
+    let mut compile = Command::new(compiler);
+    compile
+        .current_dir(&dir)
         .arg("--check")
         .arg(path)
         .arg("--index")
         .arg(&out)
         .arg("--index-unit")
         .arg(path);
-    let (status, diagnostics) = supervise(&mut cmd, COMPILER_DEADLINE)?;
+    let r = crate::process::run_bounded(
+        &mut compile,
+        crate::process::COMPILER_TIMEOUT,
+        None,
+        crate::process::STDERR_LIMIT,
+    )
+    .map_err(|e| format!("attoc: {e}"))?;
     if !out.exists() {
         return Err(format!(
             "{path}: attoc wrote no facts: {}",
-            String::from_utf8_lossy(&diagnostics).trim()
+            r.stderr_lossy()
         ));
     }
-    let text = read_pr_facts(&out)?;
+    let text = crate::update::read_text_bounded(&out, crate::update::FACTS_LIMIT)?;
     let unit = validate_facts(&text, &source, path, identity)?;
     let expected = if unit.outcome == "accepted" { 0 } else { 1 };
-    if status.code() != Some(expected) {
+    if r.code != Some(expected) {
         return Err(format!("{path}: compiler exit does not match fact outcome"));
     }
     if compiler_digest(compiler)? != binary {
         return Err("compiler changed during PR analysis; retry".into());
     }
-    std::fs::create_dir_all(&opts.cache).map_err(err)?;
+    crate::store::create_private_dir_all(&opts.cache)?;
     // Publish the complete validated cache record atomically on the same
     // filesystem; an interrupted write must not become a cache hit.
     let tmp = opts.cache.join(format!(
@@ -339,11 +394,14 @@ fn facts_for(
     ));
     let published = (|| -> Result<()> {
         use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(err)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut f = options.open(&tmp).map_err(err)?;
         f.write_all(text.as_bytes()).map_err(err)?;
         f.sync_all().map_err(err)?;
         drop(f);
@@ -360,7 +418,9 @@ fn facts_for(
 /// admitted when the command emits a tree OID and a nonempty path inventory.
 fn merge_paths(code: i32, output: &str) -> Result<Vec<String>> {
     if !matches!(code, 0 | 1) || !output.ends_with('\0') {
-        return Err(format!("git merge-tree failed (exit {code}); conflict status unknown"));
+        return Err(format!(
+            "git merge-tree failed (exit {code}); conflict status unknown"
+        ));
     }
     let mut fields = output.split_terminator('\0');
     let oid = fields.next().unwrap_or_default();
@@ -561,7 +621,9 @@ fn unit_seeds(old: &Side, new: &Side) -> BTreeSet<String> {
     for path in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
         let a = old.get(path);
         let b = new.get(path);
-        if a.map(|x| &x.0) == b.map(|x| &x.0) { continue; }
+        if a.map(|x| &x.0) == b.map(|x| &x.0) {
+            continue;
+        }
         for (_, functions, _) in a.into_iter().chain(b) {
             for key in functions.keys() {
                 roots.insert(format!("{path}::{key}"));
@@ -571,16 +633,23 @@ fn unit_seeds(old: &Side, new: &Side) -> BTreeSet<String> {
     roots
 }
 
-fn reverse_closure(roots: &BTreeSet<String>,
-    reverse: &BTreeMap<String, BTreeSet<String>>, limit: usize) -> Result<BTreeSet<String>> {
-    if roots.len() > limit { return Err("PR impact root budget exceeded".into()); }
+fn reverse_closure(
+    roots: &BTreeSet<String>,
+    reverse: &BTreeMap<String, BTreeSet<String>>,
+    limit: usize,
+) -> Result<BTreeSet<String>> {
+    if roots.len() > limit {
+        return Err("PR impact root budget exceeded".into());
+    }
     let mut seen = roots.clone();
     let mut pending: std::collections::VecDeque<_> = roots.iter().cloned().collect();
     while let Some(target) = pending.pop_front() {
         if let Some(callers) = reverse.get(&target) {
             for caller in callers {
                 if seen.insert(caller.clone()) {
-                    if seen.len() > limit { return Err("PR impact node budget exceeded".into()); }
+                    if seen.len() > limit {
+                        return Err("PR impact node budget exceeded".into());
+                    }
                     pending.push_back(caller.clone());
                 }
             }
@@ -602,26 +671,45 @@ fn conservative_impact(ancestor: &Side, base: &Side, head: &Side, candidate: Opt
     let mut edge_count = 0usize;
     for side in [ancestor, base, head].into_iter().chain(candidate) {
         for (path, (_, functions, facts)) in side {
-            if facts.unit.outcome != "accepted" || functions.is_empty() ||
-                functions.values().any(|f| f.coverage != "full") {
+            if facts.unit.outcome != "accepted"
+                || functions.is_empty()
+                || functions.values().any(|f| f.coverage != "full")
+            {
                 incomplete_units.insert(path.clone());
             }
             for record in &facts.unit.records {
-                if record["kind"] != "call" { continue; }
+                if record["kind"] != "call" {
+                    continue;
+                }
                 if record["certainty"] != "EXACT" {
                     unresolved_edges += 1;
                     incomplete_units.insert(path.clone());
                 }
                 let caller = record["fn"].as_str().ok_or("missing call owner")?;
                 let callee = record["callee"].as_str().ok_or("missing callee")?;
-                if callee.starts_with("builtin:") { continue; }
-                let target = if callee.contains("::") { callee.to_owned() }
-                    else { format!("{path}::{callee}") };
-                if !functions.contains_key(caller) { return Err("undeclared call owner".into()); }
-                if !functions.contains_key(callee) { incomplete_units.insert(path.clone()); }
-                if reverse.entry(target).or_default().insert(format!("{path}::{caller}")) {
+                if callee.starts_with("builtin:") {
+                    continue;
+                }
+                let target = if callee.contains("::") {
+                    callee.to_owned()
+                } else {
+                    format!("{path}::{callee}")
+                };
+                if !functions.contains_key(caller) {
+                    return Err("undeclared call owner".into());
+                }
+                if !functions.contains_key(callee) {
+                    incomplete_units.insert(path.clone());
+                }
+                if reverse
+                    .entry(target)
+                    .or_default()
+                    .insert(format!("{path}::{caller}"))
+                {
                     edge_count += 1;
-                    if edge_count > 200_000 { return Err("PR impact edge budget exceeded".into()); }
+                    if edge_count > 200_000 {
+                        return Err("PR impact edge budget exceeded".into());
+                    }
                 }
             }
         }
@@ -662,9 +750,11 @@ fn calls_added(v: &Value) -> Vec<(String, String)> {
     out
 }
 
-fn valid_oid(value: &str) -> bool {
+pub(crate) fn valid_oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64)
-        && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn unique_merge_base(output: &str, size: usize) -> Result<String> {
@@ -850,7 +940,9 @@ fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&
         return Err("invalid resolved commit identity".into());
     }
     let mb = unique_merge_base(
-        &git_ok(&opts.repo, &["merge-base", "--all", &base, &head])?, base.len())?;
+        &git_ok(&opts.repo, &["merge-base", "--all", &base, &head])?,
+        base.len(),
+    )?;
     if include_candidate && (base != opts.base || head != opts.head) {
         return Err("pinned inputs must identify commits directly".into());
     }
@@ -863,16 +955,18 @@ fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&
         return Err("cannot publish unresolved candidate index".into());
     }
     let staged = destination.map(CandidateDb::new).transpose()?;
-    let scratch = Scratch::new()?;
+    let scratch = ScratchDir::new("atto-index-pr")?;
+    let scratch = scratch.path();
     let compiler = resolve_compiler(&opts.attoc)?;
     let binary = compiler_digest(&compiler)?;
-    let identity = pr_compiler_probe(&compiler, &scratch.0)?;
+    let identity = pr_compiler_probe(&compiler, scratch)?;
+    let impact_depth = opts.impact_depth.clamp(1, 64);
     (|| -> Result<Value> {
-        let s_mb = side(opts, &compiler, &identity, &binary, &mb, &scratch.0)?;
-        let s_base = side(opts, &compiler, &identity, &binary, &base, &scratch.0)?;
-        let s_head = side(opts, &compiler, &identity, &binary, &head, &scratch.0)?;
+        let s_mb = side(opts, &compiler, &identity, &binary, &mb, scratch)?;
+        let s_base = side(opts, &compiler, &identity, &binary, &base, scratch)?;
+        let s_head = side(opts, &compiler, &identity, &binary, &head, scratch)?;
         let s_candidate = candidate_tree.as_deref().map(|tree|
-            side(opts, &compiler, &identity, &binary, tree, &scratch.0)).transpose()?;
+            side(opts, &compiler, &identity, &binary, tree, scratch)).transpose()?;
         if compiler_digest(&compiler)? != binary {
             return Err("compiler changed during PR analysis; retry".into());
         }
@@ -908,8 +1002,12 @@ fn analyze_inner(opts: &PrOptions, include_candidate: bool, resolution: Option<&
         }
         let ix = crate::query::Index::new(&store.conn);
         let mut impact = Vec::new();
-        for k in ["added", "modified"].iter().flat_map(|field| keys(&head_changes, field)).collect::<BTreeSet<_>>() {
-            if let Ok(t) = ix.call_tree(&k, true, opts.impact_depth, 100) {
+        for k in ["added", "modified"]
+            .iter()
+            .flat_map(|field| keys(&head_changes, field))
+            .collect::<BTreeSet<_>>()
+        {
+            if let Ok(t) = ix.call_tree(&k, true, impact_depth, 100) {
                 impact.push(json!({"fn": k, "callers": t["edges"], "truncated":t["truncated"], "partial_coverage":t["partial_coverage"]}));
             }
         }
@@ -1096,12 +1194,45 @@ mod cache_tests {
     }
 
     #[test]
+    fn source_tree_paths_and_blob_ids_are_strictly_validated() {
+        let oid = "a".repeat(40);
+        assert!(valid_blob_sha(&oid));
+        assert!(valid_blob_sha(&"b".repeat(64)));
+        assert!(!valid_blob_sha(&oid.to_uppercase()));
+        assert!(!valid_blob_sha("--help"));
+        assert!(!valid_blob_sha(&"a".repeat(39)));
+        assert!(safe_repo_path("src/pay.atto"));
+        assert!(safe_repo_path("a/b-c_d/e.atto"));
+        for bad in [
+            "",
+            "../x.atto",
+            "a/../../x.atto",
+            "a/./b.atto",
+            "/abs.atto",
+            "C:/x.atto",
+            "a\\b.atto",
+            "-x.atto",
+            "src/pay.atto.txt",
+            "src//pay.atto",
+            "src/pay\n.atto",
+        ] {
+            assert!(!safe_repo_path(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn cache_identity_includes_binary_and_source_path() {
         let identity = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
         let a = cache_key("blob", "src/pay.atto", &identity, "binary-a");
         assert_ne!(a, cache_key("blob", "src/pay.atto", &identity, "binary-b"));
-        assert_ne!(a, cache_key("blob", "src/other.atto", &identity, "binary-a"));
-        assert_ne!(a, cache_key("other-blob", "src/pay.atto", &identity, "binary-a"));
+        assert_ne!(
+            a,
+            cache_key("blob", "src/other.atto", &identity, "binary-a")
+        );
+        assert_ne!(
+            a,
+            cache_key("other-blob", "src/pay.atto", &identity, "binary-a")
+        );
     }
 
     #[test]
@@ -1117,27 +1248,31 @@ mod cache_tests {
     }
 }
 
-
 #[cfg(test)]
 mod conservative_impact_tests {
     use super::*;
     #[test]
     fn raw_literal_whitespace_changes_fingerprint() {
-        let unit=crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
-        let a=summarize(&unit,"fnc f() { return \"a b\"; }");
-        let b=summarize(&unit,"fnc f() { return \"a  b\"; }");
-        assert!(a.iter().any(|(k,v)|b.get(k).is_some_and(|w|v.fingerprint!=w.fingerprint)));
+        let unit = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        let a = summarize(&unit, "fnc f() { return \"a b\"; }");
+        let b = summarize(&unit, "fnc f() { return \"a  b\"; }");
+        assert!(a
+            .iter()
+            .any(|(k, v)| b.get(k).is_some_and(|w| v.fingerprint != w.fingerprint)));
     }
     #[test]
     fn removed_edges_and_cycles_remain_relevant() {
-        let roots=BTreeSet::from(["deleted".to_string()]);
-        let reverse=BTreeMap::from([
-            ("deleted".into(),BTreeSet::from(["caller".into()])),
-            ("caller".into(),BTreeSet::from(["top".into()])),
-            ("top".into(),BTreeSet::from(["caller".into()]))
+        let roots = BTreeSet::from(["deleted".to_string()]);
+        let reverse = BTreeMap::from([
+            ("deleted".into(), BTreeSet::from(["caller".into()])),
+            ("caller".into(), BTreeSet::from(["top".into()])),
+            ("top".into(), BTreeSet::from(["caller".into()])),
         ]);
-        assert_eq!(reverse_closure(&roots,&reverse,3).unwrap(),BTreeSet::from(["deleted".into(),"caller".into(),"top".into()]));
-        assert!(reverse_closure(&roots,&reverse,2).is_err());
+        assert_eq!(
+            reverse_closure(&roots, &reverse, 3).unwrap(),
+            BTreeSet::from(["deleted".into(), "caller".into(), "top".into()])
+        );
+        assert!(reverse_closure(&roots, &reverse, 2).is_err());
     }
 }
 

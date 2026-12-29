@@ -1,0 +1,111 @@
+name: Gradual Java arithmetic parity (public pinned source)
+on:
+  pull_request:
+    paths:
+      - 'tools/gradual-live-call-smt.mjs'
+      - 'formal/gradual_call_smt.mjs'
+      - '.github/workflows/gradual-live-public-java.yml'
+      - 'formal/gradual_scalar_audit.mjs'
+      - 'formal/scalar_cfg_checker.mjs'
+permissions:
+  contents: read
+jobs:
+  public-java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      JAVA_HEAD: '7a98f8039c8c7a418bc935c7d80f15827d2028f2'
+      JAVA_TREE: 'f4844a9d69d4b54953ce2fa70fd66d21b8d50bd3'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Fetch exact public Java compiler tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          root="$RUNNER_TEMP/atto-java"
+          git init -q "$root"
+          git -C "$root" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.java.git "$JAVA_HEAD"
+          git -C "$root" checkout --detach FETCH_HEAD
+          test "$(git -C "$root" rev-parse HEAD)" = "$JAVA_HEAD"
+          test "$(git -C "$root" rev-parse 'HEAD^{tree}')" = "$JAVA_TREE"
+          test -z "$(git -C "$root" status --porcelain)"
+          printf 'PUBLIC_COMPILER_PIN atto-source.java %s %s\n' "$JAVA_HEAD" "$JAVA_TREE"
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+      - name: Execute actual same-source Java CFG and JVM guest witnesses
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/atto-java"
+          mvn -B -ntp -Dtest=AttoIndexCfgV1Test -DfailIfNoTests=true test | tee "$RUNNER_TEMP/java-cfg.log"
+          test -s target/surefire-reports/dev.oreslang.compiler.AttoIndexCfgV1Test.txt
+          grep -F 'GRADUAL_JAVA_CFG_GUEST_PASS fixtures=4 guest_executions=4' "$RUNNER_TEMP/java-cfg.log"
+          for pin in 7a5e699f38ea0d8b0d29636d203ae9390d818063fc590c8ce3adcb4a702b8570 2a3750957741f172e60a9318691a379850b061d39d92fb5a044350625a662e8f daf102366f2bf8241498ee05ccf819c4cb6cda446996df0871321619fddd55d0 7f1d18d4959efef754424d1884e81a3483a77938a0d5a37b5ea402e49582a0d9; do
+            grep -F "source_sha256=$pin result=" "$RUNNER_TEMP/java-cfg.log"
+          done
+          echo JAVA_JVM_ONLY_NOT_NATIVE_AOT
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Independently verify complete Java compiler CFG output
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -f "$RUNNER_TEMP/atto-java/pom.xml" org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath -Dmdep.outputFile="$RUNNER_TEMP/java-classpath.txt"
+          test -s "$RUNNER_TEMP/java-classpath.txt"
+          node --input-type=module - "$RUNNER_TEMP/atto-java/target/classes:$(cat "$RUNNER_TEMP/java-classpath.txt")" "$(command -v java)" <<'JS'
+          import fs from 'node:fs';
+          import os from 'node:os';
+          import path from 'node:path';
+          import assert from 'node:assert/strict';
+          import {createHash} from 'node:crypto';
+          import {spawnSync} from 'node:child_process';
+          import {auditScalarCfg} from './formal/gradual_scalar_audit.mjs';
+          const hash=b=>createHash('sha256').update(b).digest('hex');
+          const cases=[
+            ['add','a + b','40, 2','CheckedAdd','7a5e699f38ea0d8b0d29636d203ae9390d818063fc590c8ce3adcb4a702b8570'],
+            ['subtract','a - b','44, 2','CheckedSubtract','2a3750957741f172e60a9318691a379850b061d39d92fb5a044350625a662e8f'],
+            ['multiply','a * b','6, 7','CheckedMultiply','daf102366f2bf8241498ee05ccf819c4cb6cda446996df0871321619fddd55d0'],
+            ['intermediate','(a + b) - b','9223372036854775807, 1','CheckedAdd','7f1d18d4959efef754424d1884e81a3483a77938a0d5a37b5ea402e49582a0d9']
+          ];
+          const cp=process.argv[2], java=process.argv[3];
+          const root=fs.mkdtempSync(path.join(os.tmpdir(),'atto-java-cfg-'));
+          try {
+            for(const [name,expr,args,opcode,expectedHash] of cases){
+              const source=Buffer.from('fnc calculate(int a, int b): int { return '+expr+'; }\n'+'pub fnc main(): int { return calculate('+args+'); }\n');
+              assert.equal(hash(source),expectedHash);
+              const unit='src/'+name+'.atto', file=path.join(root,name+'.atto');
+              fs.writeFileSync(file,source,{flag:'wx'});
+              const run=()=>{const p=spawnSync(java,['-cp',cp,'dev.oreslang.launcher.OresMain','--index-cfg-v1',file,unit],{timeout:30000,maxBuffer:1048576});if(p.error)throw p.error;assert.equal(p.status,0,String(p.stderr));assert.equal(p.signal,null);return p.stdout;};
+              const raw=run();assert.ok(raw.length>0&&raw.length<=1048576);assert.ok(raw.equals(run()),'nondeterministic Java CFG');
+              const doc=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+              assert.equal(doc.producer,'atto-source.java');assert.equal(doc.unit,unit);assert.equal(doc.source_sha256,expectedHash);
+              const analysis=auditScalarCfg(doc,'calculate');
+              assert.equal(analysis.coverage,'scalar_arithmetic_model_only');
+              assert.deepEqual(analysis.obligations.map(o=>[o.op,o.result,o.disposition]),(name==='intermediate'?[opcode,'CheckedSubtract']:[opcode]).map(op=>[op,'unknown','no_change_requested']));
+              const fn=doc.functions.find(f=>f.name==='calculate'),defs=new Map(fn.blocks.flatMap(b=>b.ops.map(o=>[o.id,o])));
+              const first=analysis.obligations[0],left=defs.get(first.left),right=defs.get(first.right);
+              assert.equal(left.op,'Argument');assert.equal(left.integer,'0');assert.equal(right.op,'Argument');assert.equal(right.integer,'1');
+              const last=analysis.obligations.at(-1);
+              if(name==='intermediate'){assert.equal(last.left,first.value);assert.equal(last.right,first.right);}
+              const b=fn.blocks.find(b=>b.id===last.block);assert.equal(b.term.op,'return');assert.equal(b.term.value,last.value);
+              assert.ok(fs.readFileSync(file).equals(source),'source changed');
+              console.log(JSON.stringify({fixture:name,producer:doc.producer,source_sha256:expectedHash,raw_cfg_sha256:hash(raw),analysis,check_elision:false}));
+            }
+            console.log('JAVA_INDEPENDENT_CFG_MODEL_EXECUTED fixtures=4');
+          } finally {fs.rmSync(root,{recursive:true,force:true});}
+          JS
+      - name: Execute independent compiler-derived call-site SMT obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y z3
+          node tools/gradual-live-call-smt.mjs --producer atto-source.java "$(command -v z3)" "$(command -v java)" -cp "$RUNNER_TEMP/atto-java/target/classes:$(cat "$RUNNER_TEMP/java-classpath.txt")" dev.oreslang.launcher.OresMain
