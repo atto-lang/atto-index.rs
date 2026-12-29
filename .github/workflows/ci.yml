@@ -33,10 +33,33 @@ jobs:
           node formal/coverage_link_model.mjs
           python3 formal/coverage_site_model.py
           python3 formal/refresh_admission_model.py
+          node formal/refresh_atomicity_reference.mjs
           python3 formal/dependency_transaction.py
+          python3 formal/dependency_migration_model.py
+          python3 -O formal/dependency_migration_model.py
+          python3 formal/dependency_sqlite_transitions.py
+          python3 formal/dependency_frontier_model.py
+          python3 formal/combined_publication_model.py
+          python3 formal/sqlite_capacity_model.py
+          python3 -O formal/sqlite_capacity_model.py
+          python3 formal/sqlite_busy_model.py
+          python3 -O formal/sqlite_busy_model.py
+          python3 formal/dependency_fixed_point_model.py
           python3 formal/dependency_edges.py
           python3 -O formal/dependency_edges.py
+
+          python3 -O formal/combined_publication_model.py
+          python3 -O formal/dependency_fixed_point_model.py
+
+
+          python3 formal/dependency_dimension_frontier.py
+          python3 -O formal/dependency_dimension_frontier.py
+          python3 formal/dependency_multidimension_frontier.py
+          python3 -O formal/dependency_multidimension_frontier.py
+
           python3 formal/web_policy_model.py
+
+
           node tests/web_browser.test.js
           node formal/borrow_forwarding_model.mjs
           node formal/source_bound_model.mjs
@@ -54,6 +77,8 @@ jobs:
           z3 -smt2 formal/scalar_cfg_transitive.smt2 > /tmp/scalar-cfg-transitive-proof
           printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/scalar-cfg-transitive-proof
           node formal/straightline_scalar_cfg_semantics.mjs
+      - name: Real SQLite escape sidecar lifecycle
+        run: python3 tests/escape_sqlite_lifecycle.py
           node formal/ssa_dominance_model.mjs
           node tests/ssa-evidence-v1.test.mjs
           node tests/scalar-cfg-ssa-bridge.test.mjs
@@ -81,6 +106,47 @@ jobs:
           cat "$RUNNER_TEMP/scalar-rewrite.log"
           printf '%s\n' unsat unsat sat sat unsat sat sat sat > "$RUNNER_TEMP/scalar-rewrite-expected.log"
           diff -u "$RUNNER_TEMP/scalar-rewrite-expected.log" "$RUNNER_TEMP/scalar-rewrite.log"
+
+
+      - name: Full-width generation CAS proof
+        run: |
+          sudo apt-get update && sudo apt-get install -y z3
+          z3 -smt2 formal/combined_cas.smt2 > /tmp/combined-cas-results
+          printf '%s\n' unsat unsat unsat unsat sat sat sat sat | diff - /tmp/combined-cas-results
+
+      - name: Vector reference models
+        run: |
+          python3 formal/vector_provenance_model.py
+          python3 -O formal/vector_provenance_model.py
+          python3 formal/vector_rank_model.py
+          python3 -O formal/vector_rank_model.py
+          node formal/vector_graph_model.mjs
+          node formal/vector_fact_admission.mjs
+          python3 formal/vector_lexical_model.py
+          python3 -O formal/vector_lexical_model.py
+
+
+      - name: Grouped HTAP publication reference
+        run: |
+          python3 formal/htap_grouped_publication.py
+          python3 -O formal/htap_grouped_publication.py
+      - name: Verify HTAP page and count invariants
+        run: |
+          set -euo pipefail
+          timeout 30s z3 formal/htap_reference_page.smt2 > "$RUNNER_TEMP/htap-page.log"
+          diff -u formal/htap_reference_page.expected.txt "$RUNNER_TEMP/htap-page.log"
+          timeout 30s z3 formal/htap_count_invariant.smt2 > "$RUNNER_TEMP/htap-count.log"
+          diff -u formal/htap_count_invariant.expected.txt "$RUNNER_TEMP/htap-count.log"
+          timeout 30s z3 formal/htap_grouped_commit.smt2 > "$RUNNER_TEMP/htap-grouped.log"
+          diff -u formal/htap_grouped_commit.expected.txt "$RUNNER_TEMP/htap-grouped.log"
+      - name: Verify snapshot identity and mixed WAL publication
+        run: |
+          set -euo pipefail
+          timeout 30s z3 formal/htap_snapshot_fence.smt2 > "$RUNNER_TEMP/htap-fence.log"
+          diff -u formal/htap_snapshot_fence.expected.txt "$RUNNER_TEMP/htap-fence.log"
+          python3 formal/htap_mixed_workload.py
+          python3 -O formal/htap_mixed_workload.py
+
       - run: cargo test --release --locked
       - run: cargo test --manifest-path cli/Cargo.toml --release --locked
       - name: Real database CLI MCP and HTTP equivalence

@@ -520,6 +520,13 @@ fn cli(args: &[&str]) -> (bool, Value, String) {
     )
 }
 
+fn ask(stdin: &mut std::process::ChildStdin, out: &mut BufReader<std::process::ChildStdout>, m: Value) -> Value {
+    writeln!(stdin, "{m}").unwrap();
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
 #[test]
 fn cli_and_gated_mcp_tools() {
     let mut r = Repo::new("cli");
@@ -583,16 +590,9 @@ fn cli_and_gated_mcp_tools() {
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
         let mut out = BufReader::new(child.stdout.take().unwrap());
-        let mut ask = |m: Value| -> Value {
-            writeln!(stdin, "{m}").unwrap();
-            let mut line = String::new();
-            out.read_line(&mut line).unwrap();
-            serde_json::from_str(&line).unwrap()
-        };
-        ask(
-            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
-        );
-        let tools = ask(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+        ask(&mut stdin, &mut out, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}));
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#).unwrap();
+        let tools = ask(&mut stdin, &mut out, json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
         let names: Vec<&str> = tools["result"]["tools"]
             .as_array()
             .unwrap()
@@ -601,8 +601,7 @@ fn cli_and_gated_mcp_tools() {
             .collect();
         assert_eq!(names.contains(&"atto_index_hist_suspects"), allow);
         assert_eq!(names.contains(&"atto_index_hist_seams"), allow);
-        let call = ask(
-            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+        let call = ask(&mut stdin, &mut out, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
             "name":"atto_index_hist_suspects","arguments":{"loc":"p.atto:3","radius":0}}}),
         );
         let result = &call["result"];
