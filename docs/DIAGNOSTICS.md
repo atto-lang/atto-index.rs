@@ -115,3 +115,8 @@ sites, including candidate callers. It does not traverse actor messages.
 The Rust Wasm producer also records checked integer negation as
 E_INT_OVERFLOW, and string concatenation and checked class construction
 as possible E_HEAP_EXHAUSTED sites. These codes denote candidates only.
+
+Run `cargo test --locked --release --test diagnostic_live scoped_lookup -- --nocapture`
+to sample the in-memory MCP query against 10,000 synthetic exported units.
+The benchmark checks each result and reports median and p95 for 31 lookups.
+Timing excludes setup, compilation, filesystem I/O and transport overhead.

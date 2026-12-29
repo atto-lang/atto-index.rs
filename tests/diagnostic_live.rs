@@ -252,7 +252,8 @@ fn changed_function_keeps_unrelated_edges_and_removes_disappearing_members() {
 #[test]
 fn rust_checked_overflow_stream_round_trips_through_both_queries() {
     // Captured from the parser, checker and exporter in atto-source.rs.
-    let src = "fnc scale(int x): int {\n return (x + 1) * 2;\n}\nfnc main(): int { return scale(2); }";
+    let src =
+        "fnc scale(int x): int {\n return (x + 1) * 2;\n}\nfnc main(): int { return scale(2); }";
     let u = facts::parse(include_str!("fixtures/checked_overflow.jsonl")).unwrap();
     let mut s = Store::open_memory().unwrap();
     replace_unit(&mut s, &u, Some(src), src.len() as i64, 0).unwrap();
@@ -280,7 +281,51 @@ fn actor_filter_uses_the_checked_declaration_owner() {
     replace_unit(&mut s, &u, Some("a\nb"), 3, 0).unwrap();
     let out = query(&s, json!({"actor":"Worker","code":"E_A","transitive":true}));
     assert_eq!(out["items"][0]["actor"], "Worker");
-    assert!(out["items"].as_array().unwrap().iter().all(|r|r["line"]==1));
-    let miss = query(&s, json!({"actor":"Worker","unit":"a.atto","line":2,"transitive":true}));
+    assert!(out["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["line"] == 1));
+    let miss = query(
+        &s,
+        json!({"actor":"Worker","unit":"a.atto","line":2,"transitive":true}),
+    );
     assert_eq!(miss["items"], json!([]));
+}
+
+#[test]
+fn scoped_lookup_of_common_code_across_ten_thousand_exports() {
+    // Query-only benchmark. Build a synthetic committed projection without
+    // measuring compiler startup, source scanning or artifact publication.
+    let s = Store::open_memory().unwrap();
+    s.conn
+        .execute_batch(
+            "
+        BEGIN;
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
+        INSERT INTO units(id,path,sha256,compiler,compiler_version,schema,outcome,lines,generation)
+            SELECT i,i||'.atto','s','bench','1','atto-index-facts-v1','accepted',1,0 FROM n;
+        INSERT INTO unit_fact_receipts SELECT id,'receipt' FROM units;
+        INSERT INTO diagnostic_exports SELECT id,'org.demo@1.0.0','ns'||id FROM units;
+        INSERT INTO diagnostic_members SELECT id,path||'::f','','',
+            '{\"source\":\"s\"}','receipt' FROM units;
+        INSERT INTO diagnostic_sites SELECT id,path||'::f',1,2,'E_X','may_trigger' FROM units;
+        COMMIT;",
+        )
+        .unwrap();
+    let mut samples = vec![];
+    for i in 1..=31 {
+        let n = (i * 313) % 10000 + 1;
+        let request = json!({"code":"E_X","package":"org.demo@1.0.0","namespace":format!("ns{n}")});
+        let start = std::time::Instant::now();
+        let out = query(&s, request);
+        samples.push(start.elapsed());
+        assert_eq!(out["items"].as_array().unwrap().len(), 1);
+        assert_eq!(out["items"][0]["unit"], format!("{n}.atto"));
+    }
+    samples.sort_unstable();
+    eprintln!(
+        "10k scoped diagnostic lookup median {:?}, p95 {:?}",
+        samples[15], samples[29]
+    );
 }

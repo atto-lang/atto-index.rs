@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS diagnostic_exports (
   unit_id INTEGER PRIMARY KEY REFERENCES unit_fact_receipts(unit_id) ON DELETE CASCADE,
   package TEXT NOT NULL, namespace TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS ix_diagnostic_package ON diagnostic_exports(package,namespace);
 CREATE TABLE IF NOT EXISTS diagnostic_members (
   unit_id INTEGER NOT NULL REFERENCES unit_fact_receipts(unit_id) ON DELETE CASCADE,
   decl TEXT NOT NULL, package TEXT NOT NULL, namespace TEXT NOT NULL,
@@ -340,7 +341,19 @@ pub(crate) fn query(store: &Store, a: &Value) -> Result<Value> {
     store.read_snapshot(|s|{
         let generation=s.generation()?;
         if a["generation"].as_i64().is_some_and(|g|g!=generation){return Err("stale generation".into());}
-        let seed=if code.is_some() {"WHERE code=:code"} else if transitive {
+        // Recursion stays inside a unit. Restrict eligible units, never just
+        // the seed declarations: callers can live in a different namespace.
+        let seed=if code.is_some() && a.get("package").is_some() {
+            if a.get("namespace").is_some() {
+                "WHERE code=:code AND unit_id IN (
+                 SELECT unit_id FROM diagnostic_exports WHERE package=:pkg AND namespace=:ns
+                 UNION SELECT unit_id FROM diagnostic_members WHERE package=:pkg AND namespace=:ns)"
+            } else {
+                "WHERE code=:code AND unit_id IN (
+                 SELECT unit_id FROM diagnostic_exports WHERE package=:pkg
+                 UNION SELECT unit_id FROM diagnostic_members WHERE package=:pkg)"
+            }
+        } else if code.is_some() {"WHERE code=:code"} else if transitive {
             "WHERE unit_id=(SELECT id FROM units WHERE path=:path)"
         } else {"WHERE unit_id=(SELECT id FROM units WHERE path=:path) AND line=:line"};
         let step=if transitive {

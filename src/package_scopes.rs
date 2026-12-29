@@ -167,7 +167,9 @@ pub(crate) fn publish(
     let mut n = 0;
     for &path in paths {
         if let Some(scope) = next.get(path) {
-            let uid:i64=db.query_row("SELECT id FROM units WHERE path=?1",[path],|r|r.get(0)).map_err(err)?;
+            let uid: i64 = db
+                .query_row("SELECT id FROM units WHERE path=?1", [path], |r| r.get(0))
+                .map_err(err)?;
             n+=db.execute("INSERT INTO diagnostic_exports(unit_id,package,namespace)
                 VALUES(?1,?2,?3)
                 ON CONFLICT(unit_id) DO UPDATE SET package=excluded.package,namespace=excluded.namespace
