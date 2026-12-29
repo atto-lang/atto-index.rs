@@ -137,3 +137,25 @@ advance the semantic generation. Changed units carry a reason such as
 `new_unit`, `source_changed`, `workspace_or_compiler_changed`,
 `unit_compiler_changed` or `forced`. The compiler identity probe still
 runs once per refresh.
+
+### Declaration and caller changes
+
+On a changed generation, `diagnostic_impact.contract_delta` separates
+observed changes to declaration fingerprints from the conservative scope
+report. It compares available fields except the whole-file source digest,
+including fields newly supplied or withdrawn. A move appears under both
+scopes. The Rust guest pilot supplies a scalar signature fingerprint for
+simple top-level functions, and a separate fingerprint for declared effects,
+suspension, purity, generator mode and inferred escaping throw/raise bits.
+These are projections of the checked contract, not ABI or safety receipts.
+
+`changed_callers` identifies additions, removals, relocations and retargeting
+of recorded exact ordinary calls. `upstream_callers` follows the union of
+the prior and replacement graphs with a visited set. These candidates can
+overestimate propagation. A removed call may still have prior callers.
+Each graph is bounded at 65,536 call records and each result list at 128
+entries. Truncation or missing evidence never permits compiler reuse.
+
+E_STACK_EXHAUSTED is a potential guest trap at a resolved call that the
+Wasm backend guards against recursive depth exhaustion. An ordinary call
+into the cycle is at most a transitive candidate for this code.

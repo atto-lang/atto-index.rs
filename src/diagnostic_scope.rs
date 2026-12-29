@@ -198,12 +198,122 @@ pub(crate) fn members(db: &Connection, paths: &BTreeSet<&str>) -> Result<Members
     Ok(out)
 }
 
+// Capture the edges on both sides of a replacement. Looking at just
+// the new graph loses the callers of deleted and retargeted declarations.
+#[derive(Default)]
+pub(crate) struct Calls {
+    edges: BTreeSet<(String, String, i64, i64)>,
+    truncated: bool,
+}
+
+pub(crate) fn exact_calls(db: &Connection, paths: &BTreeSet<&str>) -> Result<Calls> {
+    let mut calls = Calls::default();
+    let mut budget = 65_536i64;
+    let mut stmt = db
+        .prepare(
+            "SELECT c.fn,c.callee,c.line,c.col
+        FROM calls c INDEXED BY diagnostic_exact_callers
+        WHERE c.unit_id=(SELECT id FROM units WHERE path=?1)
+          AND c.call_kind='call' AND c.certainty='EXACT' AND c.line>0
+        ORDER BY c.callee,c.fn,c.line,c.col LIMIT ?2",
+        )
+        .map_err(err)?;
+    for path in paths {
+        let mut rows = stmt
+            .query(rusqlite::params![path, budget + 1])
+            .map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let caller: String = row.get(0).map_err(err)?;
+            let target: String = row.get(1).map_err(err)?;
+            if budget == 0 || caller.len() > 768 || target.len() > 768 {
+                calls.truncated = true;
+                return Ok(calls);
+            }
+            budget -= 1;
+            calls.edges.insert((
+                caller,
+                target,
+                row.get(2).map_err(err)?,
+                row.get(3).map_err(err)?,
+            ));
+        }
+    }
+    Ok(calls)
+}
+
+// Positive evidence of a changed contract is kept separate from unknown
+// dimensions. Neither this list nor a missing edge licenses compilation reuse.
+fn contract_delta(
+    before: &Members,
+    after: &Members,
+    old: &Calls,
+    new: &Calls,
+    reset: bool,
+) -> Value {
+    let mut roots = BTreeSet::new();
+    let mut details = Vec::new();
+    let keys: BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    let mut count = 0;
+    for key in keys {
+        let (state, fields) = match (before.get(key), after.get(key)) {
+            (Some(_), None) => ("removed", vec![]),
+            (None, Some(_)) => ("added", vec![]),
+            (Some(_), Some(_)) if reset => ("identity_reset", vec![]),
+            (Some(a), Some(b)) => {
+                let changed: Vec<_> = FIELDS
+                    .iter()
+                    .filter(|(_, d)| *d != Dimension::Source && a.get(d) != b.get(d))
+                    .map(|(k, _)| *k)
+                    .collect();
+                if changed.is_empty() {
+                    continue;
+                }
+                ("changed", changed)
+            }
+            _ => continue,
+        };
+        count += 1;
+        roots.insert(key.1.clone());
+        if details.len() < 128 {
+            details.push(json!({"package":key.0.package,"namespace":key.0.namespace,
+                "declaration":key.1,"state":state,"changed_fields":fields}));
+        }
+    }
+    let mut rewired = BTreeSet::new();
+    for (caller, _, _, _) in old.edges.symmetric_difference(&new.edges) {
+        rewired.insert(caller.clone());
+    }
+    roots.extend(rewired.iter().cloned());
+    let mut reverse = BTreeMap::<&String, BTreeSet<&String>>::new();
+    for (caller, target, _, _) in old.edges.union(&new.edges) {
+        reverse.entry(target).or_default().insert(caller);
+    }
+    let mut found = BTreeSet::new();
+    let mut queue: VecDeque<_> = roots.iter().cloned().collect();
+    while let Some(key) = queue.pop_front() {
+        if let Some(callers) = reverse.get(&key) {
+            for &caller in callers {
+                if !roots.contains(caller) && found.insert(caller.clone()) {
+                    queue.push_back(caller.clone());
+                }
+            }
+        }
+    }
+    json!({"declarations":details,"declaration_count":count,
+        "changed_callers":rewired.iter().take(128).collect::<Vec<_>>(),
+        "upstream_callers":found.iter().take(128).collect::<Vec<_>>(),
+        "truncated":old.truncated||new.truncated||count>128||rewired.len()>128||found.len()>128,
+        "complete":false})
+}
+
 /// Impact report only. No absent dependency is used to license compiler reuse.
 pub(crate) fn impact(
     db: &Connection,
     base: i64,
     before: &Members,
     after: &Members,
+    old_calls: &Calls,
+    new_calls: &Calls,
     reset: bool,
     manifest: bool,
 ) -> Result<Value> {
@@ -263,6 +373,7 @@ pub(crate) fn impact(
         .collect();
     Ok(
         json!({"base_generation":base,"scopes":scopes,"scope_count":changed.len(),
+        "contract_delta":contract_delta(before,after,old_calls,new_calls,reset),
         "prior_manifest":manifest && !reset,"candidate_consumers":consumers.iter().take(128).collect::<Vec<_>>(),
         "truncated":truncated||changed.len()>128||consumers.len()>128,"complete":false}),
     )

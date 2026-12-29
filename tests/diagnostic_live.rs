@@ -329,3 +329,34 @@ fn scoped_lookup_of_common_code_across_ten_thousand_exports() {
         samples[15], samples[29]
     );
 }
+
+#[test]
+fn contract_delta_follows_cycle_and_old_edges_without_reporting_file_hash_noise() {
+    use atto_index::ingest::{refresh_report, PreparedUnit};
+    let mut s = Store::open_memory().unwrap();
+    let prepare = |src: &str, code: &str| PreparedUnit {
+        unit: fixture("a.atto", src, "org.a", code),
+        source: src.into(),
+        size: 3,
+        mtime_ns: 0,
+    };
+    let (_, _, g, _) =
+        refresh_report(&mut s, 0, &[prepare("a\nb", "E_ONE")], &[], Some("same")).unwrap();
+    let (_, _, g, report) =
+        refresh_report(&mut s, g, &[prepare("c\nb", "E_TWO")], &[], Some("same")).unwrap();
+    let delta = &report["contract_delta"];
+    assert_eq!(delta["declaration_count"], 1);
+    assert_eq!(
+        delta["declarations"][0]["changed_fields"],
+        json!(["diagnostics"])
+    );
+    assert_eq!(delta["upstream_callers"], json!(["a.atto::b/0"]));
+    assert_eq!(delta["truncated"], false);
+    let mut next = prepare("d\nb", "E_TWO");
+    next.unit.records.remove(3);
+    let (_, _, _, report) = refresh_report(&mut s, g, &[next], &[], Some("same")).unwrap();
+    let delta = &report["contract_delta"];
+    assert_eq!(delta["declaration_count"], 0);
+    assert_eq!(delta["changed_callers"], json!(["a.atto::b/0"]));
+    assert_eq!(delta["upstream_callers"], json!(["a.atto::a/0"]));
+}

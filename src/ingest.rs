@@ -291,6 +291,7 @@ pub(crate) fn refresh_cached(
         if prior.get(path)!=exports.get(path) { paths.insert(path.as_str()); }
     }
     let before=crate::diagnostic_scope::members(&tx,&paths)?;
+    let old_calls=crate::diagnostic_scope::exact_calls(&tx,&paths)?;
     let old:Option<String>=tx.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
     let reset=identity.is_none() || old.as_deref()!=identity;
     let eligible:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM dep_snapshot_v1 WHERE singleton=1 AND fact_generation=?1)",[base],|r|r.get(0)).map_err(err)?;
@@ -309,7 +310,8 @@ pub(crate) fn refresh_cached(
         serde_json::json!({"scope_count":0,"scopes":[],"complete":false})
     } else {
         let after=crate::diagnostic_scope::members(&tx,&paths)?;
-        crate::diagnostic_scope::impact(&tx,base,&before,&after,reset,manifest)?
+        let new_calls=crate::diagnostic_scope::exact_calls(&tx,&paths)?;
+        crate::diagnostic_scope::impact(&tx,base,&before,&after,&old_calls,&new_calls,reset,manifest)?
     };
     report["manifest_cache_writes"]=serde_json::json!(cache_writes);
     report["export_writes"]=serde_json::json!(writes);
