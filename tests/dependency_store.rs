@@ -158,6 +158,12 @@ fn combined_publication_rolls_back_facts_on_manifest_failure(){
     let old=manifest(&s);let receipts=old.keys().cloned().collect();
     publish(&mut s,1,&hex_sha256(b"config"),&before,&old,&receipts).unwrap();
     let old_snapshot=current(&s).unwrap().unwrap();
+    fn bundles(s:&Store)->Vec<(String,String,Vec<u8>)>{
+        let mut stmt=s.conn.prepare("SELECT u.path,b.payload_sha256,b.payload FROM unit_local_fact_bundles b JOIN units u ON u.id=b.unit_id ORDER BY u.path").unwrap();
+        stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    }
+    let prior_bundles=bundles(&s);
+    assert!(!prior_bundles.is_empty());
     apply_refresh_with_identity(&mut staged,1,&[fixture("pay_v2.jsonl","pay_v2.atto")],&[],Some("config")).unwrap();
     let after=capture_fact_digest(&staged).unwrap();
     let next=manifest(&staged);let all=next.keys().cloned().collect();
@@ -182,8 +188,10 @@ fn combined_publication_rolls_back_facts_on_manifest_failure(){
     assert_eq!(s.generation().unwrap(),1);
     assert_eq!(capture_fact_digest(&s).unwrap(),before);
     assert_eq!(current(&s).unwrap().unwrap(),old_snapshot);
+    assert_eq!(bundles(&s),prior_bundles);
     s.conn.execute_batch("DROP TRIGGER fail_publish").unwrap();
     let p=apply_combined(&mut s,&change).unwrap();
+    assert_eq!(bundles(&s),bundles(&staged));
     assert_eq!(p.manifest.generation,2);
     assert_eq!(current(&s).unwrap().unwrap().manifest,next);
     assert_eq!(capture_fact_digest(&s).unwrap(),after);
@@ -335,4 +343,41 @@ fn combined_publication_pins_reader_and_rejects_stale_writer() {
     assert_eq!(capture_fact_digest(&reopened).unwrap(), after);
     assert_eq!(current(&reopened).unwrap().unwrap(), fresh);
 
+}
+
+#[test]
+fn pinned_pr_receipt_requires_exact_static_and_dependency_inventory(){
+    use atto_index::{coverage::pr_snapshot,dependency_store::pr_dependency_receipt};
+    let mut s=Store::open_memory().unwrap();
+    apply_refresh_with_identity(&mut s,0,&[fixture("pay.jsonl","pay.atto")],&[],Some("config")).unwrap();
+    let m=manifest(&s);
+    let all=m.keys().cloned().collect();
+    let facts=capture_fact_digest(&s).unwrap();
+    let cfg=hex_sha256(b"config");
+    let static_report=pr_snapshot(&s).unwrap();
+    let rows:Vec<_>=m.iter().map(|(id,e)|{
+        let f=&e.fingerprints;
+        let edges:Vec<_>=e.dependencies.iter().map(|d|{
+            let label=match d.dimension{Dimension::Interface=>"interface",Dimension::Implementation=>"implementation",Dimension::Analysis=>"analysis"};
+            serde_json::json!([d.target,label,d.consumed])
+        }).collect();
+        serde_json::json!([id,f.interface,f.implementation,f.analysis,edges])
+    }).collect();
+    let dep=hex_sha256(&serde_json::to_vec(&serde_json::json!(["atto-pr-dependency-manifest-v1",rows])).unwrap());
+    let pins=[static_report["snapshot_id"].as_str().unwrap(),static_report["static_manifest_sha256"].as_str().unwrap(),cfg.as_str(),facts.as_str(),dep.as_str()];
+    assert!(pr_dependency_receipt(&s,pins).is_err());
+    publish(&mut s,1,&cfg,&facts,&m,&all).unwrap();
+    let report=pr_dependency_receipt(&s,pins).unwrap();
+    assert_eq!(report["status"],"DECLARED_IDENTITY_MATCH");
+    assert_eq!(report["dependency_complete"],false);
+    assert_eq!(report["can_skip_tests"],false);
+    assert_eq!(report["merge_eligible"],false);
+    let other="f".repeat(64);
+    for i in 0..pins.len(){
+        let mut wrong=pins;
+        wrong[i]=&other;
+        assert!(pr_dependency_receipt(&s,wrong).is_err());
+    }
+    apply_refresh_with_identity(&mut s,1,&[fixture("pay_v2.jsonl","pay_v2.atto")],&[],Some("config")).unwrap();
+    assert!(pr_dependency_receipt(&s,pins).is_err());
 }

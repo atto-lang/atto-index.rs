@@ -38,7 +38,7 @@ USAGE
   atto-index vector related DB REPO_ID COMMIT DIM KIND KEY K
   atto-index vector graph DB REPO_ID COMMIT DIM KIND KEY DEPTH LIMIT
   atto-index vector edges DB REPO_ID COMMIT DIM K
-  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR [--resolution-commit OID] [--candidate-db NEW_FILE]\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force] [--package-scopes]
+  atto-index pr dependency-receipt DB STATIC_ID STATIC_MANIFEST CONFIG FACTS DEP_MANIFEST\n  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR [--resolution-commit OID] [--candidate-db NEW_FILE]\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force] [--package-scopes]
 
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--generated PATTERN]...
@@ -148,7 +148,7 @@ fn local_pr_mode(raw: &[String]) -> bool {
     raw.first().map(String::as_str) == Some("pr")
         && matches!(
             raw.get(1).map(String::as_str),
-            Some("snapshot" | "delta" | "candidate" | "affected-sites")
+            Some("snapshot" | "delta" | "candidate" | "affected-sites" | "dependency-receipt")
         )
 }
 
@@ -706,6 +706,10 @@ fn run() -> Result<Value, String> {
             return Err("invalid positional PR evidence argument".into());
         }
         return match raw.get(1).map(String::as_str) {
+            Some("dependency-receipt") if raw.len()==8 => {
+                let store=Store::open_readonly(std::path::Path::new(&raw[2]))?;
+                atto_index::dependency_store::pr_dependency_receipt(&store,[&raw[3],&raw[4],&raw[5],&raw[6],&raw[7]])
+            }
             Some("affected-sites") if raw.len()==5 => {
                 use std::io::Read;
                 let mut bytes=Vec::new();
@@ -733,7 +737,7 @@ fn run() -> Result<Value, String> {
                 let candidate=Store::open_readonly(std::path::Path::new(&raw[5]))?;
                 atto_index::coverage::pr_candidate(&ancestor,&base,&head,&candidate,[&raw[6],&raw[7],&raw[8],&raw[9]])
             }
-            _=>Err("usage: atto-index pr snapshot DB | pr delta A_DB B_DB H_DB A_ID B_ID H_ID | pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID".into())
+            _=>Err("usage: atto-index pr dependency-receipt DB STATIC_ID STATIC_MANIFEST CONFIG FACTS DEP_MANIFEST | pr snapshot DB | pr delta A_DB B_DB H_DB A_ID B_ID H_ID | pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID".into())
         };
     }
     if raw.first().map(String::as_str) == Some("columnar") {
@@ -1193,7 +1197,7 @@ mod pr_dispatch_tests {
     }
     #[test]
     fn reserved_evidence_commands_never_select_git_lane() {
-        for cmd in ["snapshot", "delta", "candidate"] {
+        for cmd in ["snapshot", "delta", "candidate", "dependency-receipt"] {
             for suffix in [
                 vec![],
                 vec!["--pr", "42"],
