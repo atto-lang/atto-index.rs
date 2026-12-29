@@ -108,3 +108,6 @@ pub mod diagnostic_scope;
 pub mod diagnostic_edges;
 
 
+
+#[cfg(test)]
+mod htap_grouped_tests;
