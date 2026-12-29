@@ -63,6 +63,17 @@ pub fn tools() -> Value {
     json!([
         crate::error_query::tool(),
         crate::diagnostics::tool(),
+        {"name":"atto_index_agent_scalar_call_footprint","description":"Correlate declared resolved scalar calls and recompute syntactic hazard closure; no proof or edit authority","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["source","expected","receipt"],"additionalProperties":false}},
+        {"name":"atto_index_agent_scalar_runtime","description":"Correlate declared scalar guest execution witnesses and separately pinned outcome expectations; no runtime execution or authority","inputSchema":{"type":"object","properties":{"comparison_request":{"type":"object"},"expected":{"type":"object"},"observation":{"type":"object"}},"required":["comparison_request","expected","observation"],"additionalProperties":false}},
+        {"name":"atto_index_agent_scalar_rewrite","description":"Correlate declared accepted scalar rewrite comparison with pinned source and receipt identities; no equivalence or apply authority","inputSchema":{"type":"object","properties":{"before_source":{"type":"string"},"after_source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["before_source","after_source","expected","receipt"],"additionalProperties":false}},
+        {"name":"atto_index_agent_edit_observation","description":"Correlate externally obtained execution observation and independently expected digests; never executes a compiler or authenticates a receipt","inputSchema":{"type":"object","properties":{"recheck_request":{"type":"object"},"expected":{"type":"object"},"observation":{"type":"object"}},"required":["recheck_request","expected","observation"],"additionalProperties":false}},
+        {"name":"atto_index_agent_edit_recheck","description":"Correlate a declared two-compile receipt against a recomputed byte-bound repair; not authenticated execution or apply authority","inputSchema":{"type":"object","properties":{"preview_request":{"type":"object"},"expected_plan_sha256":{"type":"string","minLength":64,"maxLength":64},"receipt":{"type":"object"}},"required":["preview_request","expected_plan_sha256","receipt"],"additionalProperties":false}},
+        {"name":"atto_index_agent_edit_preview","description":"Preview caller-proposed byte-bound repair in memory; never writes source or certifies semantics","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"object"},"edits":{"type":"array","minItems":1,"maxItems":64}},"required":["diagnostic","edits"],"additionalProperties":false}},
+        {"name":"atto_index_agent_return_clauses","description":"Inspect bounded source-bound declared return-clause facts; no compiler execution, authentication, coverage, or edit authority","inputSchema":{"type":"object","properties":{"expected":{"type":"object"},"source":{"type":"string","maxLength":65536},"report":{"type":"object"}},"required":["expected","source","report"],"additionalProperties":false}},
+        {"name":"atto_index_agent_diagnostics","description":"Check original source bytes and declared compiler diagnostics, including rejection; no rule attribution, fixes or compliance certification","inputSchema":{"type":"object","properties":{"expected":{"type":"object"},"source":{"type":"string"},"report":{"type":"object"}},"required":["expected","source","report"],"additionalProperties":false}},
+        {"name":"atto_index_agent_evidence","description":"Correlate pinned agent rule receipts and coverage assertions against an existing declared static snapshot; never certifies compliance","inputSchema":{"type":"object","properties":{"entries":{"type":"array"},"expected":{"type":"object"},"rule_receipts":{"type":"array"},"test_evidence":{"type":["object","null"]}},"required":["entries","expected","rule_receipts","test_evidence"],"additionalProperties":false}},
+        {"name":"atto_index_agent_profile","description":"Read-only strict Atto Agent Profile v1 catalog; no compliance or test claim","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+        {"name":"atto_index_agent_validate","description":"Validate extracted [agent] entries as a duplicate-preserving array of [key, boolean] pairs; no workspace qualification","inputSchema":{"type":"object","properties":{"entries":{"type":"array","minItems":10,"maxItems":10,"items":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[{"type":"string"},{"type":"boolean"}],"items":false}}},"required":["entries"],"additionalProperties":false}},
         {"name":"execute_aql","description":"Execute bounded typed AQL v0; no SQL","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":8192}},"required":["query"],"additionalProperties":false}},
         {"name":"atto_index_resolve","description":format!("Resolve a name or source location to indexed entities (functions, bindings, fields); for a location also returns the enclosing function, its branch conditions and bindings used on that line. {T}"),
          "inputSchema": s(&[("target","string","entity or location"),("limit","integer","max matches (default 20)")], &["target"])},
@@ -98,7 +109,18 @@ pub fn tools() -> Value {
         {"name":"atto_index_coverage_maps","description":"List coverage maps in the operator-attached runtime database and compare declared static manifests.","inputSchema":s(&[("after","string","map ID cursor"),("limit","integer","1..100")],&[])},
         {"name":"atto_index_coverage_gaps","description":"Find unhit or unasserted critical sites for an exact map with matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
         {"name":"atto_index_coverage_links","description":"Inspect declared site identities, including covered sites, against an exact matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
+        {"name":"atto_index_fault_localization","description":"Rank exact-map runtime sites by Ochiai statistical association with failing tests; includes failed diagnostic receipts, never causation or release qualification.","inputSchema":s(&[("map_id","string","exact map ID"),("limit","integer","1..100")],&["map_id"])},
+        {"name":"atto_index_site_test_evidence","description":"Per-run hits, outcomes and eligible assertion evidence for an exact semantic site; null count is not proof of non-execution.","inputSchema":s(&[("map_id","string","exact map ID"),("semantic_id","string","exact semantic site ID"),("after","string","run ID cursor"),("limit","integer","1..100")],&["map_id","semantic_id"])},
+        {"name":"atto_index_differential_slice","description":"Compare two complete same-map run receipts on a shared backward static slice; preserve unknown and unobserved sites. No causal or temporal inference.","inputSchema":s(&[("map_id","string","exact map ID"),("left_run","string","left run ID"),("right_run","string","right run ID"),("semantic_id","string","exact seed site ID"),("depth","integer","1..8"),("limit","integer","1..50")],&["map_id","left_run","right_run","semantic_id"])},
+        {"name":"atto_index_coverage_slice","description":"Backward static slice from exact region/error site; annotate co-located compiler keys with exact-run coverage, retaining unknown dependencies.","inputSchema":s(&[("map_id","string","exact map ID"),("run_id","string","exact complete run ID"),("semantic_id","string","exact seed site ID"),("depth","integer","1..8"),("limit","integer","1..50")],&["map_id","run_id","semantic_id"])},
+        {"name":"atto_index_investigate_failure_auto","description":"Automatically rank observed mapped seeds for an exact failed run and return bounded deduplicated static investigation context; diagnostic association only.","inputSchema":s(&[("map_id","string","exact map ID"),("run_id","string","failed run ID"),("max_seeds","integer","1..5"),("depth","integer","1..8"),("limit","integer","1..50"),("max_bytes","integer","4096..262144 serialized JSON bytes")],&["map_id","run_id"])},
+        {"name":"atto_index_investigate_failure","description":"Seeded failure investigation: failed exact run, observed region/error site, static backward slice, runtime annotations and raw seed assertions; not a causal trace.","inputSchema":s(&[("map_id","string","exact map ID"),("run_id","string","failed run ID"),("semantic_id","string","observed seed site ID"),("depth","integer","1..8"),("limit","integer","1..50")],&["map_id","run_id","semantic_id"])},
+        {"name":"atto_index_contract_inventory","description":"Review pinned test/site/contract obligations; optionally require scoped content-bound receipts. Diagnostic only.","inputSchema":{"type":"object","additionalProperties":false,"required":["map_id","snapshot_id","static_manifest_sha256","obligations"],"properties":{"map_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"snapshot_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"static_manifest_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"obligations":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["semantic_id","test_id","contract_id"],"properties":{"semantic_id":{"type":"string","minLength":1,"maxLength":512},"test_id":{"type":"string","minLength":1,"maxLength":512},"contract_id":{"type":"string","minLength":1,"maxLength":512}}}},"content_binding":{"type":"object","additionalProperties":false,"required":["source_tree","artifact_sha256","inventory_sha256","tests"],"properties":{"source_tree":{"type":"string","pattern":"^([0-9a-f]{40}|[0-9a-f]{64})$"},"artifact_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"inventory_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"tests":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["test_id","test_sha256"],"properties":{"test_id":{"type":"string","pattern":"^[A-Za-z0-9_.:/-]{1,512}$"},"test_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}}}}}}},
+        {"name":"atto_index_contract_evidence","description":"Check a specific declared test/site/contract receipt; distinguishes missing, duplicate, invalid, not observed and observed without the named assertion. Not a proof.","inputSchema":s(&[("map_id","string","exact map ID"),("semantic_id","string","exact site ID"),("test_id","string","expected test ID"),("contract_id","string","expected contract ID")],&["map_id","semantic_id","test_id","contract_id"])},
+        {"name":"atto_index_compare_runs","description":"Compare exact same-map complete loss-free unsaturated run receipts; returns differing site counters, not temporal divergence or causal paths.","inputSchema":s(&[("map_id","string","exact map ID"),("left_run","string","left run ID"),("right_run","string","right run ID"),("after","integer","ordinal cursor"),("limit","integer","1..100")],&["map_id","left_run","right_run"])},
         {"name":"atto_query","description":"Read-only AQL preview","inputSchema":s(&[("query","string","AQL query")],&["query"])},
+        {"name":"atto_index_escape_explain","description":"Explain a current snapshot-bound escape boundary for a stable allocation ID. Returns a retention path, partial-coverage UNKNOWN or no known path; never authorizes placement.",
+         "inputSchema":s(&[("owner","string","qualified indexed function key"),("allocation_id","string","64 lowercase hex stable allocation ID"),("boundary","string","return | longer_lived_store | suspension | actor_task | foreign | unknown | deferred")],&["owner","allocation_id","boundary"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
     ])
@@ -123,6 +145,15 @@ pub fn call_tool(
     a: &Value,
 ) -> Result<Value> {
     // Error flow owns its read transaction and must not nest it.
+    if name == crate::error_query::TOOL {
+        return crate::error_query::query(store, a);
+    }
+    if let Some(result) = crate::agent_profile::discovery_tool(name, a) {
+        return result;
+    }
+    if name == "atto_index_agent_evidence" {
+        return crate::agent_evidence::assess(store, a);
+    }
     if name == "execute_aql" {
         let q=crate::aql::parse(crate::aql::Service::Index,crate::aql::query_text(a)?)?;
         return call_tool(store,root,&q.name,&q.args);
@@ -133,6 +164,7 @@ pub fn call_tool(
         }
         return crate::web_queries::query(store, text(a, "query")?);
     }
+
     // All public typed dispatch lanes share one leaf budget owner. AQL
     // adapters above resolve to a typed leaf before entering either scope.
     crate::query::with_materialization_budget(|| {
@@ -145,12 +177,13 @@ pub fn call_tool(
                 return crate::error_query::query(store, a);
             }
             // Coverage helpers own their complete multi-database read transaction.
-            if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links") {
+            if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links"|"atto_index_escape_explain"|"atto_index_fault_localization"|"atto_index_site_test_evidence"|"atto_index_compare_runs"|"atto_index_contract_inventory"|"atto_index_contract_evidence"|"atto_index_coverage_slice"|"atto_index_investigate_failure"|"atto_index_investigate_failure_auto"|"atto_index_differential_slice") {
                 return call_tool_snapshot(store,root,name,a);
             }
             store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
         })
     })
+
 }
 fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Value)->Result<Value>{
     let ix = Index::new(&store.conn);
@@ -219,6 +252,65 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
             a.get("task").and_then(Value::as_str).unwrap_or("general"),
             num(a, "max_tokens", 6000),
         ),
+        "atto_index_investigate_failure_auto" => {
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            if obj.keys().any(|k|!["map_id","run_id","max_seeds","depth","limit","max_bytes"].contains(&k.as_str())){return Err("unknown automatic investigation argument".into());}
+            let bounded=|key:&str,default:u32,lo:u64,hi:u64|->Result<u32>{
+                match obj.get(key){None=>Ok(default),Some(v)=>v.as_u64().filter(|n|(*n>=lo)&&(*n<=hi)).map(|n|n as u32).ok_or_else(||format!("invalid {key}"))}
+            };
+            crate::coverage::investigate_failure_auto(store,text(a,"map_id")?,text(a,"run_id")?,
+                bounded("max_seeds",3,1,5)?,bounded("depth",4,1,8)?,bounded("limit",30,1,50)?,bounded("max_bytes",48000,4096,262144)?)
+        }
+        "atto_index_differential_slice" => {
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            if obj.keys().any(|k|!["map_id","left_run","right_run","semantic_id","depth","limit"].contains(&k.as_str())){
+                return Err("unknown differential slice argument".into());
+            }
+            let depth=match obj.get("depth"){None=>4,Some(v)=>v.as_u64().filter(|n|(1..=8).contains(n)).ok_or("invalid slice depth")? as u32};
+            let limit=match obj.get("limit"){None=>30,Some(v)=>v.as_u64().filter(|n|(1..=50).contains(n)).ok_or("invalid slice limit")? as u32};
+            crate::coverage::differential_slice(store,text(a,"map_id")?,text(a,"left_run")?,text(a,"right_run")?,text(a,"semantic_id")?,depth,limit)
+        }
+        "atto_index_coverage_slice" | "atto_index_investigate_failure" => {
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            if obj.keys().any(|k|!["map_id","run_id","semantic_id","depth","limit"].contains(&k.as_str())) {
+                return Err("unknown coverage slice argument".into());
+            }
+            let depth=match obj.get("depth"){None=>4,Some(v)=>v.as_u64().filter(|n|(1..=8).contains(n)).ok_or("invalid slice depth")? as u32};
+            let limit=match obj.get("limit"){None=>30,Some(v)=>v.as_u64().filter(|n|(1..=50).contains(n)).ok_or("invalid slice limit")? as u32};
+            crate::coverage::coverage_slice(store,text(a,"map_id")?,text(a,"run_id")?,text(a,"semantic_id")?,
+                depth,limit,name=="atto_index_investigate_failure")
+        }
+        "atto_index_contract_inventory" => crate::coverage::contract_inventory(store,a),
+        "atto_index_contract_evidence" => {
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            if obj.len()!=4||obj.keys().any(|k|!["map_id","semantic_id","test_id","contract_id"].contains(&k.as_str())){
+                return Err("invalid contract evidence arguments".into());
+            }
+            crate::coverage::contract_evidence(store,text(a,"map_id")?,text(a,"semantic_id")?,text(a,"test_id")?,text(a,"contract_id")?)
+        }
+        "atto_index_compare_runs" => {
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            if obj.keys().any(|k| !["map_id","left_run","right_run","after","limit"].contains(&k.as_str())) {
+                return Err("unknown run comparison argument".into());
+            }
+            let after=match obj.get("after"){None=>-1,Some(v)=>v.as_i64().ok_or("invalid ordinal cursor")?};
+            let limit=match obj.get("limit"){None=>30,Some(v)=>v.as_u64().filter(|n|(1..=100).contains(n)).ok_or("invalid limit")? as u32};
+            crate::coverage::compare_runs(store,text(a,"map_id")?,text(a,"left_run")?,text(a,"right_run")?,after,limit)
+        }
+        "atto_index_fault_localization" | "atto_index_site_test_evidence" => {
+            let site=name=="atto_index_site_test_evidence";
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            let allowed=if site { &["map_id","semantic_id","after","limit"][..] } else { &["map_id","limit"][..] };
+            if obj.keys().any(|k| !allowed.contains(&k.as_str())) { return Err("unknown diagnostic argument".into()); }
+            let limit=match obj.get("limit") {
+                None=>30,
+                Some(v)=>v.as_u64().filter(|n|(1..=100).contains(n)).ok_or("invalid diagnostic limit")? as u32,
+            };
+            if site {
+                let after=match obj.get("after"){None=>"",Some(v)=>v.as_str().ok_or("invalid run cursor")?};
+                crate::coverage::site_test_evidence(store,text(a,"map_id")?,text(a,"semantic_id")?,after,limit)
+            } else { crate::coverage::fault_localization(store,text(a,"map_id")?,limit) }
+        }
         "atto_index_coverage_manifest" => crate::coverage::manifest_report(store),
         "atto_index_coverage_maps" => {
             let (after, limit) = coverage_args(a, false)?;
@@ -236,6 +328,47 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
                 after.as_i64().unwrap_or(-1),
                 limit,
             )
+        }
+        "atto_index_escape_explain" => {
+            let obj=a.as_object().ok_or("escape arguments must be an object")?;
+            if obj.len()!=3 || obj.keys().any(|k|!["owner","allocation_id","boundary"].contains(&k.as_str())) {
+                return Err("escape query requires exactly owner, allocation_id and boundary".into());
+            }
+            let owner=text(a,"owner")?;
+            if owner.is_empty() || owner.len()>1024 || owner.chars().any(char::is_control) {
+                return Err("invalid escape owner".into());
+            }
+            let id_text=text(a,"allocation_id")?;
+            if id_text.len()!=64 || !id_text.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)) {
+                return Err("allocation_id must be 64 lowercase hex characters".into());
+            }
+            let mut id=[0u8;32];
+            for (i,byte) in id.iter_mut().enumerate() {
+                *byte=u8::from_str_radix(&id_text[2*i..2*i+2],16).map_err(crate::err)?;
+            }
+            let boundary=match text(a,"boundary")? {
+                "return"=>crate::escape_reference::Boundary::Return,
+                "longer_lived_store"=>crate::escape_reference::Boundary::LongerLivedStore,
+                "suspension"=>crate::escape_reference::Boundary::Suspension,
+                "actor_task"=>crate::escape_reference::Boundary::ActorOrTask,
+                "foreign"=>crate::escape_reference::Boundary::ForeignOrOpaque,
+                "unknown"=>crate::escape_reference::Boundary::Unknown,
+                "deferred"=>crate::escape_reference::Boundary::Deferred,
+                _=>return Err("unknown escape boundary".into()),
+            };
+            let explanation=crate::escape_store::explain(store,owner,id,boundary)?;
+            Ok(match explanation {
+                crate::escape_store::StableExplanation::RetentionPath(path)=>json!({
+                    "status":"MAY_ESCAPE","boundary":text(a,"boundary")?,"path":path.iter().map(|id|id.iter().map(|b|format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>(),
+                    "evidence":"ASSERTED_GRAPH","placement_authorized":false
+                }),
+                crate::escape_store::StableExplanation::PartialCoverage=>json!({
+                    "status":"UNKNOWN","reason":"partial graph coverage","placement_authorized":false
+                }),
+                crate::escape_store::StableExplanation::NoKnownPath{partial}=>json!({
+                    "status":"NO_KNOWN_PATH","partial":partial,"placement_authorized":false
+                }),
+            })
         }
         "atto_index_status" => {
             let mut v = ix.status()?;
@@ -847,6 +980,9 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     .cloned()
                     .unwrap_or(json!({}));
                 let r = (|| -> Result<Value> {
+                    if let Some(result) = crate::agent_profile::discovery_tool(&name, &args) {
+                        return result;
+                    }
                     admit_tool(&catalog, &name, &args)?;
                     if name == "execute_aql" {
                         let query = crate::aql::parse(crate::aql::Service::Index, crate::aql::query_text(&args)?)?;
@@ -858,7 +994,16 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     if name == "atto_index_pr" {
                         return pr_call(&opts, &args);
                     }
-                    if opts.auto_refresh {
+                    if !tools().as_array().is_some_and(|list| {
+                        list.iter().any(|tool| tool["name"].as_str() == Some(name.as_str()))
+                    }) {
+                        return Err("unknown MCP tool".into());
+                    }
+                    if !args.is_object() {
+                        return Err("MCP arguments must be an object".into());
+                    }
+                    // Evidence is pinned to an existing snapshot; never refresh it implicitly.
+                    if opts.auto_refresh && name != "atto_index_agent_evidence" {
                         if let Some(root) = &opts.root {
                             let mut w = Store::open(&opts.db)?;
                             crate::update::update(

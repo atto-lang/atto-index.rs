@@ -195,9 +195,11 @@ pub fn replace_unit(
         .conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
-    let generation = next_generation(&tx, base)?;
-    if same_facts(&tx, unit, source)? {
-        retain_existing_local_bundle(&tx, unit)?;
+
+    validate_generation(&tx, base)?;
+    if same_facts(&tx,unit,source)?{
+        retain_existing_local_bundle(&tx,unit)?;
+
         tx.commit().map_err(err)?;
         return Ok(IngestStats {
             path: unit.path.clone(),
@@ -205,6 +207,7 @@ pub fn replace_unit(
             generation: base,
         });
     }
+    let generation = successor(base)?;
     let rows = insert_unit(&tx, unit, source, size, mtime_ns, generation)?;
     tx.execute("DELETE FROM meta WHERE key='refresh_identity_v1'", [])
         .map_err(err)?;
@@ -221,15 +224,19 @@ pub fn replace_unit(
     })
 }
 
-fn next_generation(tx: &rusqlite::Transaction<'_>, base: i64) -> Result<i64> {
+fn validate_generation(tx: &rusqlite::Transaction<'_>, base: i64) -> Result<()> {
     let g: String = tx
         .query_row("SELECT value FROM meta WHERE key='generation'", [], |r| {
             r.get(0)
         })
         .map_err(err)?;
-    if g.parse::<i64>().map_err(err)? != base {
+    if Store::parse_generation(&g)? != base {
         return Err("index changed during refresh; retry".into());
     }
+    Ok(())
+}
+
+fn successor(base: i64) -> Result<i64> {
     base.checked_add(1)
         .ok_or_else(|| "index generation overflow".into())
 }
@@ -250,13 +257,40 @@ pub fn apply_refresh(
 ) -> Result<(usize, usize, i64)> {
     apply_refresh_with_identity(store, base, units, removed, None)
 }
-pub fn apply_refresh_with_identity(
-    store: &mut Store,
-    base: i64,
-    units: &[PreparedUnit],
-    removed: &[String],
-    identity: Option<&str>,
-) -> Result<(usize, usize, i64)> {
+
+pub fn apply_refresh_with_identity(store:&mut Store,base:i64,units:&[PreparedUnit],removed:&[String],identity:Option<&str>)->Result<(usize,usize,i64)>{
+    let tx=store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let result=apply_refresh_in_tx(&tx,base,units,removed,identity)?;
+    tx.commit().map_err(err)?;
+    Ok(result)
+}
+/// Report changes from the same transaction as publication. Combined refresh
+/// callers retain their existing manifest checks and use the same insert path.
+pub fn refresh_report(
+    store: &mut Store, base: i64, units: &[PreparedUnit], removed: &[String], identity: Option<&str>,
+) -> Result<(usize,usize,i64,Value)> {
+    let tx=rusqlite::Transaction::new_unchecked(&store.conn,rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    validate_generation(&tx,base)?;
+    let paths=units.iter().map(|u|u.unit.path.as_str()).chain(removed.iter().map(String::as_str)).collect();
+    let before=crate::diagnostic_scope::members(&tx,&paths)?;
+    let old:Option<String>=tx.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
+    let reset=identity.is_none() || old.as_deref()!=identity;
+    let eligible:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM dep_snapshot_v1 WHERE singleton=1 AND fact_generation=?1)",[base],|r|r.get(0)).map_err(err)?;
+    let manifest=eligible && !reset && !before.is_empty() &&
+        crate::dependency_store::current_in_snapshot(store)?.is_some();
+    let (rows,deleted,generation)=apply_refresh_in_tx(&tx,base,units,removed,identity)?;
+    let report=if base==generation {
+        serde_json::json!({"scope_count":0,"scopes":[],"complete":false})
+    } else {
+        let after=crate::diagnostic_scope::members(&tx,&paths)?;
+        crate::diagnostic_scope::impact(&tx,base,&before,&after,reset,manifest)?
+    };
+    tx.commit().map_err(err)?;
+    Ok((rows,deleted,generation,report))
+}
+
+pub(crate) fn apply_refresh_in_tx(tx:&rusqlite::Transaction<'_>,base:i64,units:&[PreparedUnit],removed:&[String],identity:Option<&str>)->Result<(usize,usize,i64)>{
+
     let mut seen = std::collections::BTreeSet::new();
     for p in units {
         if !seen.insert(p.unit.path.as_str()) {
@@ -271,24 +305,12 @@ pub fn apply_refresh_with_identity(
             return Err("duplicate refresh deletion".into());
         }
     }
-    let tx = store
-        .conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(err)?;
-    let generation = next_generation(&tx, base)?;
-    let existing: Option<String> = tx
-        .query_row(
-            "SELECT value FROM meta WHERE key='refresh_identity_v1'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(err)?;
-    let identity_changed = identity.is_some() && existing.as_deref() != identity;
-    if seen.is_empty() && !identity_changed {
-        tx.commit().map_err(err)?;
-        return Ok((0, 0, base));
-    }
+
+    validate_generation(tx, base)?;
+    let existing:Option<String>=tx.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
+    let identity_changed=identity.is_some() && existing.as_deref()!=identity;
+    if seen.is_empty() && !identity_changed {return Ok((0,0,base));}
+
     if identity_changed {
         let mut stmt = tx.prepare("SELECT path FROM units").map_err(err)?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
@@ -303,18 +325,20 @@ pub fn apply_refresh_with_identity(
     let mut rows = 0usize;
     let mut changed = identity_changed;
     for p in units {
-        if !identity_changed && same_facts(&tx, &p.unit, Some(&p.source))? {
-            retain_existing_local_bundle(&tx, &p.unit)?;
+
+        if !identity_changed && same_facts(tx,&p.unit,Some(&p.source))?{
+            retain_existing_local_bundle(tx,&p.unit)?;
+
             continue;
         }
         changed = true;
         rows += insert_unit(
-            &tx,
+            tx,
             &p.unit,
             Some(&p.source),
             p.size,
             p.mtime_ns,
-            generation,
+            successor(base)?,
         )?;
     }
     let mut deleted = 0usize;
@@ -328,24 +352,18 @@ pub fn apply_refresh_with_identity(
         deleted += n;
         changed = true;
     }
-    if !changed {
-        tx.commit().map_err(err)?;
-        return Ok((0, 0, base));
-    }
-    if let Some(identity) = identity {
-        if identity_changed {
-            tx.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[identity]).map_err(err)?;
-        }
-    } else {
-        tx.execute("DELETE FROM meta WHERE key='refresh_identity_v1'", [])
-            .map_err(err)?;
-    }
+    if !changed {return Ok((0,0,base));}
+    let generation = successor(base)?;
+    if let Some(identity)=identity {
+        if identity_changed {tx.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[identity]).map_err(err)?;}
+    }else{tx.execute("DELETE FROM meta WHERE key='refresh_identity_v1'",[]).map_err(err)?;}
+
     tx.execute(
         "UPDATE meta SET value=?1 WHERE key='generation'",
         params![generation.to_string()],
     )
     .map_err(err)?;
-    tx.commit().map_err(err)?;
+
     Ok((rows, deleted, generation))
 }
 
@@ -659,5 +677,59 @@ mod local_bundle_tests {
         assert!(apply_refresh(&mut store, base, &[p], &["missing.atto".into()]).is_err());
         assert_eq!(store.generation().unwrap(), base);
         assert_eq!(payload(&store, "a.atto").unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod canonical_refresh_generation_regressions {
+    use super::*;
+
+    #[test]
+    fn refresh_rejects_noncanonical_generation_even_when_numeric_value_matches() {
+        let mut store = Store::open_memory().unwrap();
+        for (raw, expected) in [("01", 1), ("+1", 1), ("-0", 0), ("-1", -1)] {
+            store.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'", [raw]).unwrap();
+            assert!(apply_refresh(&mut store, expected, &[], &[]).is_err(), "{raw}");
+            let persisted: String = store.conn.query_row(
+                "SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)
+            ).unwrap();
+            assert_eq!(persisted, raw);
+        }
+        store.conn.execute("UPDATE meta SET value='1' WHERE key='generation'", []).unwrap();
+        assert_eq!(apply_refresh(&mut store, 1, &[], &[]).unwrap(), (0, 0, 1));
+        assert!(apply_refresh(&mut store, 0, &[], &[]).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod generation_exhaustion_noop_regressions {
+    use super::*;
+
+    #[test]
+    fn maximum_generation_allows_only_unchanged_refreshes() {
+        let mut store = Store::open_memory().unwrap();
+        store.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'", [i64::MAX.to_string()]).unwrap();
+        assert_eq!(apply_refresh(&mut store, i64::MAX, &[], &[]).unwrap(), (0, 0, i64::MAX));
+        assert!(apply_refresh(&mut store, i64::MAX - 1, &[], &[]).is_err());
+        assert!(apply_refresh_with_identity(&mut store, i64::MAX, &[], &[], Some("new")).is_err());
+        let count: i64 = store.conn.query_row("SELECT COUNT(*) FROM meta WHERE key='refresh_identity_v1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(store.generation().unwrap(), i64::MAX);
+    }
+
+    #[test]
+    fn identical_facts_at_maximum_succeed_but_deletion_rolls_back() {
+        let mut store = Store::open_memory().unwrap();
+        let unit = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        replace_unit(&mut store, &unit, None, 0, 0).unwrap();
+        store.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'", [i64::MAX.to_string()]).unwrap();
+        let before = store.unit_inventory().unwrap();
+        let result = replace_unit(&mut store, &unit, None, 0, 0).unwrap();
+        assert_eq!(result.rows, 0);
+        assert_eq!(result.generation, i64::MAX);
+        assert!(apply_refresh(&mut store, i64::MAX, &[], &[unit.path.clone()]).is_err());
+        assert_eq!(store.unit_inventory().unwrap(), before);
+        assert_eq!(store.generation().unwrap(), i64::MAX);
     }
 }

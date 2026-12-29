@@ -42,7 +42,10 @@ pub fn plan(
     }
     let mut selected: BTreeSet<_> = changes.keys().cloned().collect();
     for edge in dependencies {
-        if changes.get(&edge.provider).is_some_and(|d| d.contains(&edge.consumed)) {
+        if changes
+            .get(&edge.provider)
+            .is_some_and(|d| d.contains(&edge.consumed))
+        {
             selected.insert(edge.consumer.clone());
         }
     }
@@ -57,7 +60,10 @@ pub fn conservative_closure(
 ) -> BTreeSet<Scope> {
     let mut reverse = BTreeMap::<&Scope, BTreeSet<&Scope>>::new();
     for edge in dependencies {
-        reverse.entry(&edge.provider).or_default().insert(&edge.consumer);
+        reverse
+            .entry(&edge.provider)
+            .or_default()
+            .insert(&edge.consumer);
     }
     let mut seen = seeds.clone();
     let mut queue: VecDeque<_> = seeds.iter().cloned().collect();
@@ -77,7 +83,10 @@ pub fn conservative_closure(
 mod tests {
     use super::*;
     fn scope(package: &str) -> Scope {
-        Scope { package: package.into(), namespace: "worker".into() }
+        Scope {
+            package: package.into(),
+            namespace: "worker".into(),
+        }
     }
 
     #[test]
@@ -87,8 +96,16 @@ mod tests {
         let c = scope("c");
         let known = BTreeSet::from([a.clone(), b.clone(), c.clone()]);
         let edges = [
-            Dependency { provider: a.clone(), consumed: Dimension::Interface, consumer: b.clone() },
-            Dependency { provider: a.clone(), consumed: Dimension::Diagnostics, consumer: c.clone() },
+            Dependency {
+                provider: a.clone(),
+                consumed: Dimension::Interface,
+                consumer: b.clone(),
+            },
+            Dependency {
+                provider: a.clone(),
+                consumed: Dimension::Diagnostics,
+                consumer: c.clone(),
+            },
         ];
         let changes = BTreeMap::from([(a.clone(), BTreeSet::from([Dimension::Diagnostics]))]);
         assert_eq!(plan(&known, &changes, &edges, true), BTreeSet::from([a, c]));
@@ -102,14 +119,21 @@ pub type Fingerprints = BTreeMap<Dimension, String>;
 /// Compare compiler-supplied fingerprints; absent dimensions are not evidence
 /// of equivalence. A caller must separately establish manifest completeness.
 pub fn changed_dimensions(old: &Fingerprints, new: &Fingerprints) -> BTreeSet<Dimension> {
-    [Dimension::Source, Dimension::Interface, Dimension::Implementation,
-     Dimension::Diagnostics, Dimension::Ownership, Dimension::Effects, Dimension::Lookup]
-        .into_iter()
-        .filter(|d| match (old.get(d), new.get(d)) {
-            (Some(a), Some(b)) => a != b,
-            _ => true,
-        })
-        .collect()
+    [
+        Dimension::Source,
+        Dimension::Interface,
+        Dimension::Implementation,
+        Dimension::Diagnostics,
+        Dimension::Ownership,
+        Dimension::Effects,
+        Dimension::Lookup,
+    ]
+    .into_iter()
+    .filter(|d| match (old.get(d), new.get(d)) {
+        (Some(a), Some(b)) => a != b,
+        _ => true,
+    })
+    .collect()
 }
 
 #[cfg(test)]
@@ -125,4 +149,121 @@ mod fingerprint_tests {
         assert!(changed.contains(&Dimension::Diagnostics));
         assert!(changed.contains(&Dimension::Ownership));
     }
+}
+
+// A scope may span files. Compare by qualified declaration first, then union
+// changed dimensions, retaining both sides of moves and deleted declarations.
+use crate::{err, Result};
+use rusqlite::Connection;
+use serde_json::{json, Value};
+
+type Members = BTreeMap<(Scope, String), Fingerprints>;
+const FIELDS: [(&str, Dimension); 7] = [
+    ("source", Dimension::Source),
+    ("diagnostics", Dimension::Diagnostics),
+    ("interface", Dimension::Interface),
+    ("implementation", Dimension::Implementation),
+    ("ownership", Dimension::Ownership),
+    ("effects", Dimension::Effects),
+    ("lookup", Dimension::Lookup),
+];
+
+pub(crate) fn members(db: &Connection, paths: &BTreeSet<&str>) -> Result<Members> {
+    let mut out = Members::new();
+    let mut st = db
+        .prepare(
+            "SELECT m.package,m.namespace,m.decl,m.fingerprints
+        FROM units u JOIN diagnostic_members m ON u.id=m.unit_id
+        WHERE u.path=?1 AND m.decl<>''",
+        )
+        .map_err(err)?;
+    for path in paths {
+        let mut rows = st.query([*path]).map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            let scope = Scope {
+                package: r.get(0).map_err(err)?,
+                namespace: r.get(1).map_err(err)?,
+            };
+            let v: Value =
+                serde_json::from_str(&r.get::<_, String>(3).map_err(err)?).map_err(err)?;
+            let mut hashes = Fingerprints::new();
+            for (k, d) in FIELDS {
+                if let Some(h) = v[k].as_str() {
+                    hashes.insert(d, crate::error_query::digest(h)?.to_owned());
+                }
+            }
+            out.insert((scope, r.get(2).map_err(err)?), hashes);
+        }
+    }
+    Ok(out)
+}
+
+/// Impact report only. No absent dependency is used to license compiler reuse.
+pub(crate) fn impact(
+    db: &Connection,
+    base: i64,
+    before: &Members,
+    after: &Members,
+    reset: bool,
+    manifest: bool,
+) -> Result<Value> {
+    let mut changed = BTreeMap::<Scope, BTreeSet<Dimension>>::new();
+    let mut roots = BTreeSet::new();
+    for key in before.keys().chain(after.keys()) {
+        let dims = match (before.get(key), after.get(key)) {
+            (Some(a), Some(b)) if !reset => changed_dimensions(a, b),
+            _ => FIELDS.iter().map(|(_, d)| *d).collect(),
+        };
+        if !dims.is_empty() {
+            roots.insert(key.1.clone());
+            changed.entry(key.0.clone()).or_default().extend(dims);
+        }
+    }
+    let mut consumers = BTreeSet::new();
+    let mut truncated = false;
+    if manifest && !reset {
+        // Walk the old manifest before it becomes stale. Deleted targets still
+        // have consumers. A visited set prevents cycles from amplifying work.
+        let mut queue: VecDeque<_> = roots.iter().cloned().collect();
+        let mut reverse=db.prepare("SELECT DISTINCT owner FROM dep_consumed_v1 WHERE target=?1 ORDER BY owner LIMIT 4097").map_err(err)?;
+        let mut budget = 65536usize;
+        'walk: while let Some(target) = queue.pop_front() {
+            if budget == 0 {
+                truncated = true;
+                break;
+            }
+            budget -= 1;
+            let mut rows = reverse.query([target]).map_err(err)?;
+            let mut degree = 0;
+            while let Some(row) = rows.next().map_err(err)? {
+                degree += 1;
+                if degree > 4096 || budget == 0 {
+                    truncated = true;
+                    break 'walk;
+                }
+                budget -= 1;
+                let owner: String = row.get(0).map_err(err)?;
+                if !roots.contains(&owner) && consumers.insert(owner.clone()) {
+                    queue.push_back(owner);
+                }
+            }
+        }
+    }
+    let scopes: Vec<_> = changed
+        .iter()
+        .take(128)
+        .map(|(scope, dims)| {
+            let labels: Vec<_> = FIELDS
+                .iter()
+                .filter(|(_, d)| dims.contains(d))
+                .map(|(k, _)| *k)
+                .collect();
+            json!({"package":scope.package,"namespace":scope.namespace,"changed_or_unknown":labels})
+        })
+        .collect();
+    Ok(
+        json!({"base_generation":base,"scopes":scopes,"scope_count":changed.len(),
+        "prior_manifest":manifest && !reset,"candidate_consumers":consumers.iter().take(128).collect::<Vec<_>>(),
+        "truncated":truncated||changed.len()>128||consumers.len()>128,"complete":false}),
+    )
 }

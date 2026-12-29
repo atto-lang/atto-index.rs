@@ -1,7 +1,8 @@
 CREATE TABLE IF NOT EXISTS dep_snapshot_v1 (
   singleton INTEGER PRIMARY KEY CHECK(singleton=1),
   fact_generation INTEGER NOT NULL CHECK(fact_generation>=0),
-  config_sha256 TEXT NOT NULL
+  config_sha256 TEXT NOT NULL,
+  facts_sha256 TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS dep_declaration_v1 (
   id TEXT PRIMARY KEY NOT NULL,

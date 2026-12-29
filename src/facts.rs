@@ -73,7 +73,9 @@ fn validate_position(v: &Value, key: &str, line: usize, required: bool) -> Resul
     match v.get(key) {
         None if !required => Ok(()),
         Some(value) if value.as_i64().is_some_and(|n| n >= 0) => Ok(()),
-        _ => Err(format!("facts line {line}: invalid nonnegative integer field '{key}'")),
+        _ => Err(format!(
+            "facts line {line}: invalid nonnegative integer field '{key}'"
+        )),
     }
 }
 

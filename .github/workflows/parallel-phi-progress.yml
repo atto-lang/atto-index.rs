@@ -1,0 +1,33 @@
+name: Parallel phi progress SMT
+on:
+  pull_request:
+    paths:
+      - 'formal/parallel_phi_progress.smt2'
+      - 'formal/parallel_phi_progress.expected'
+      - 'formal/parallel_phi_progress.md'
+      - '.github/workflows/parallel-phi-progress.yml'
+permissions:
+  contents: read
+jobs:
+  progress:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Install solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+      - name: Verify exact-head progress and ranking laws
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          z3 --version
+          z3 -smt2 formal/parallel_phi_progress.smt2 | tee "$RUNNER_TEMP/progress-results"
+          diff -u formal/parallel_phi_progress.expected "$RUNNER_TEMP/progress-results"
+          echo PHI_PROGRESS_LOCAL_LAWS proofs=8 counterexamples=2 feasibility=1

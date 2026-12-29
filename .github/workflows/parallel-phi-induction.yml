@@ -1,0 +1,32 @@
+name: Parallel phi inductive local laws
+on:
+  pull_request:
+    paths:
+      - 'formal/parallel_phi_induction.smt2'
+      - 'formal/parallel_phi_induction.expected'
+      - '.github/workflows/parallel-phi-induction.yml'
+permissions:
+  contents: read
+jobs:
+  local-laws:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Install solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+      - name: Check exact-head symbolic local laws
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          z3 --version
+          z3 -smt2 formal/parallel_phi_induction.smt2 | tee "$RUNNER_TEMP/induction-results"
+          diff -u formal/parallel_phi_induction.expected "$RUNNER_TEMP/induction-results"
+          echo PHI_INDUCTION_LOCAL_LAWS proofs=5 counterexamples=3 feasibility=1

@@ -117,3 +117,29 @@ fn admission_and_observed_rejection() {
     assert_eq!(out["items"][0]["relation"], "observed");
     assert!(!out.to_string().contains("private"));
 }
+
+#[test]
+fn refresh_reports_moved_members_and_deletion() {
+    use atto_index::ingest::{refresh_report, PreparedUnit};
+    let mut s = Store::open_memory().unwrap();
+    let unit = |src: &str, pkg: &str| PreparedUnit {
+        unit: fixture("a.atto", src, pkg, "E_A"),
+        source: src.to_string(),
+        size: 3,
+        mtime_ns: 0,
+    };
+    let (_, _, g, a) =
+        refresh_report(&mut s, 0, &[unit("a\nb", "org.a")], &[], Some("one")).unwrap();
+    assert_eq!(a["scope_count"], 2);
+    let (_, _, g2, b) =
+        refresh_report(&mut s, g, &[unit("a\nb", "org.a")], &[], Some("one")).unwrap();
+    assert_eq!(g, g2);
+    assert_eq!(b["scope_count"], 0);
+    let (_, _, g3, c) =
+        refresh_report(&mut s, g, &[unit("x\nb", "org.c")], &[], Some("one")).unwrap();
+    assert_eq!(c["scope_count"], 4);
+    assert!(refresh_report(&mut s, g, &[], &["a.atto".into()], Some("one")).is_err());
+    let (_, _, _, d) = refresh_report(&mut s, g3, &[], &["a.atto".into()], Some("one")).unwrap();
+    assert_eq!(d["scope_count"], 2);
+    assert_eq!(query(&s, json!({"code":"E_A"}))["items"], json!([]));
+}

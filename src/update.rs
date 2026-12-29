@@ -318,7 +318,7 @@ fn update_inner(
     let digest = compiler_digest(&attoc)?;
     let identity = attoc_version(&attoc, scratch, opts.compiler_git_sha.as_deref())?;
     let refresh_identity =
-        json!({"profile":"closed-source-index-v1","compiler_binary_sha256":digest,
+        json!({"profile":"closed-source-index-v1","diagnostic_index":1,"compiler_binary_sha256":digest,
         "compiler":identity.compiler,"compiler_version":identity.compiler_version,
         "declared_git_sha":identity.compiler_git_sha,"workspace":root})
         .to_string();
@@ -465,7 +465,7 @@ fn update_inner(
     if compiler_digest(&attoc)? != digest {
         return Err("compiler changed during refresh; retry".into());
     }
-    let (rows, removed, generation) = crate::ingest::apply_refresh_with_identity(
+    let (rows, removed, generation, diagnostic_impact) = crate::ingest::refresh_report(
         store,
         base,
         &prepared,
@@ -479,6 +479,7 @@ fn update_inner(
         "unchanged": unchanged,
         "reindexed": reindexed.len(),
         "rows_written": rows,
+        "diagnostic_impact": diagnostic_impact,
         "removed": removed,
         "failed": [],
         "units_reindexed": reindexed,
