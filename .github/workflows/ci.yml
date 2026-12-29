@@ -45,6 +45,15 @@ jobs:
           python3 formal/sqlite_busy_model.py
           python3 -O formal/sqlite_busy_model.py
           python3 formal/dependency_fixed_point_model.py
+          python3 -O formal/dependency_frontier_model.py
+          python3 formal/function_retention_model.py
+          python3 -O formal/function_retention_model.py
+          python3 formal/retention_index_plan.py
+          python3 -O formal/retention_index_plan.py
+          python3 formal/retention_key_transfer.py
+          python3 -O formal/retention_key_transfer.py
+          python3 formal/retention_independent_key_domains.py
+          python3 -O formal/retention_independent_key_domains.py
           python3 -B formal/pr_dependency_receipt_model.py
           python3 -B -O formal/pr_dependency_receipt_model.py
           python3 -B formal/proof_receipt_snapshot_model.py

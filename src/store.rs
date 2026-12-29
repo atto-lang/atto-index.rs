@@ -67,6 +67,12 @@ CREATE TABLE IF NOT EXISTS unit_local_fact_bundles (
   payload_sha256 TEXT NOT NULL CHECK(length(payload_sha256)=64 AND payload_sha256 NOT GLOB '*[^0-9a-f]*'),
   payload BLOB NOT NULL CHECK(typeof(payload)='blob' AND length(payload) BETWEEN 1 AND 67108864)
 );
+CREATE TABLE IF NOT EXISTS function_fact_receipts_v1 (
+  unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  fact_sha256 TEXT NOT NULL,
+  PRIMARY KEY(unit_id,key)
+);
 CREATE TABLE IF NOT EXISTS functions (
   unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
   key TEXT NOT NULL PRIMARY KEY,
@@ -324,6 +330,7 @@ impl Store {
 
         let reference = Connection::open_in_memory().map_err(err)?;
         reference.execute_batch(DDL).map_err(err)?;
+        reference.execute_batch(include_str!("../schema/function_retention_indexes_v1.sql")).map_err(err)?;
         reference.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
         reference.execute_batch(include_str!("../schema/error_inventory_v1.sql")).map_err(err)?;
         let expected = catalog(&reference)?;
@@ -366,6 +373,7 @@ impl Store {
             }
         }
         tx.execute_batch(DDL).map_err(err)?;
+        tx.execute_batch(include_str!("../schema/function_retention_indexes_v1.sql")).map_err(err)?;
         Self::migrate_dependency_schema_in_tx(&tx)?;
         tx.execute_batch(include_str!("../schema/error_inventory_v1.sql")).map_err(err)?;
         Self::validate_managed_schema(&tx)?;
