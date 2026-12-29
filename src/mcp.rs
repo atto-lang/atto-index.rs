@@ -62,6 +62,7 @@ pub fn tools() -> Value {
     const T: &str = "Target: a function qname (`process`), `fn#binding` (`process#payable`), a binding name, `Owner.field`, a `file.atto:LINE` location, or a qualified key from an earlier answer.";
     json!([
         crate::error_query::tool(),
+        crate::diagnostics::tool(),
         {"name":"execute_aql","description":"Execute bounded typed AQL v0; no SQL","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":8192}},"required":["query"],"additionalProperties":false}},
         {"name":"atto_index_resolve","description":format!("Resolve a name or source location to indexed entities (functions, bindings, fields); for a location also returns the enclosing function, its branch conditions and bindings used on that line. {T}"),
          "inputSchema": s(&[("target","string","entity or location"),("limit","integer","max matches (default 20)")], &["target"])},
@@ -137,6 +138,9 @@ pub fn call_tool(
     crate::query::with_materialization_budget(|| {
         store.with_query_budget(|| {
             // Error inventory reads own their snapshot, like coverage.
+            if name == crate::diagnostics::TOOL {
+                return crate::diagnostics::query(store, a);
+            }
             if name == crate::error_query::TOOL {
                 return crate::error_query::query(store, a);
             }
@@ -509,6 +513,9 @@ fn admit_tool(catalog: &Value, name: &str, args: &Value) -> Result<()> {
         .as_array()
         .and_then(|entries| entries.iter().find(|entry| entry["name"].as_str() == Some(name)))
         .ok_or("unknown or disabled MCP tool")?;
+    if name == crate::diagnostics::TOOL {
+        return crate::diagnostics::admit(args);
+    }
     // Error-flow uses operation-specific nested site keys. Admit before
     // any opt-in refresh or database access.
     if name == crate::error_query::TOOL {

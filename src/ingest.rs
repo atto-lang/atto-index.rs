@@ -367,13 +367,14 @@ fn insert_unit(
             crate::facts::SCHEMA, unit.outcome, unit.diagnostic.as_ref().map(|d| d.to_string()), unit.lines,
             source, generation]).map_err(err)?;
     let uid = tx.last_insert_rowid();
+    let receipt = fact_receipt(unit)?;
     tx.execute(
         "INSERT INTO unit_fact_receipts(unit_id,fact_sha256) VALUES(?1,?2)",
-        params![uid, fact_receipt(unit)?],
+        params![uid, receipt],
     )
     .map_err(err)?;
     retain_local_bundle(tx, uid, unit)?;
-    let mut rows = 0usize;
+    let mut rows = crate::diagnostics::ingest(tx, uid, unit, source, &receipt)?;
     {
         let mut f_ins = tx.prepare("INSERT INTO functions(unit_id,key,qname,arity,owner,ret,suspends,line,col,end_line,coverage,gaps,rejected) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)").map_err(err)?;
         let mut b_ins = tx.prepare("INSERT INTO bindings(unit_id,key,fn,name,type,mutable,role,param_index,line,col) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)").map_err(err)?;

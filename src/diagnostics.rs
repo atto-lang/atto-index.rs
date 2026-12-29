@@ -1,0 +1,191 @@
+//! Current diagnostics only. Candidate revision tables have no publication authority.
+use crate::{err, facts::Unit, store::Store, update::hex_sha256, Result};
+use rusqlite::{params, Connection};
+use serde_json::{json,Value};
+use std::collections::BTreeSet;
+
+pub const TOOL:&str="atto_index_diagnostics";
+pub(crate) const DDL:&str="
+CREATE TABLE IF NOT EXISTS diagnostic_members (
+  unit_id INTEGER NOT NULL REFERENCES unit_fact_receipts(unit_id) ON DELETE CASCADE,
+  decl TEXT NOT NULL, package TEXT NOT NULL, namespace TEXT NOT NULL,
+  fingerprints TEXT NOT NULL, receipt TEXT NOT NULL,
+  PRIMARY KEY(unit_id,decl)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS diagnostic_scope_lookup ON diagnostic_members(package,namespace,decl);
+CREATE TABLE IF NOT EXISTS diagnostic_sites (
+  unit_id INTEGER NOT NULL, decl TEXT NOT NULL, line INTEGER NOT NULL CHECK(line>0),
+  col INTEGER NOT NULL CHECK(col>=0), code TEXT NOT NULL, relation TEXT NOT NULL,
+  PRIMARY KEY(unit_id,line,col,code,relation,decl),
+  FOREIGN KEY(unit_id,decl) REFERENCES diagnostic_members(unit_id,decl) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS diagnostic_code_lookup ON diagnostic_sites(code,unit_id,line);
+CREATE INDEX IF NOT EXISTS diagnostic_decl_lookup ON diagnostic_sites(unit_id,decl);";
+
+fn field<'a>(v:&'a Value,k:&str)->Result<&'a str>{
+    v[k].as_str().filter(|s|!s.is_empty() && s.trim()==*s && s.len()<=256 && !s.chars().any(char::is_control))
+        .ok_or_else(||format!("invalid diagnostic field {k}"))
+}
+fn closed(v:&Value,keys:&[&str])->Result<()> {
+    if !v.as_object().is_some_and(|m|m.keys().all(|k|keys.contains(&k.as_str()))) {
+        return Err("invalid diagnostic object or unknown field".into());
+    }
+    Ok(())
+}
+fn pos(v:&Value)->Result<i64>{
+    v.as_i64().filter(|n|(1..=i64::from(u32::MAX)).contains(n)).ok_or_else(||"invalid diagnostic position".into())
+}
+
+pub(crate) fn ingest(db:&Connection,uid:i64,u:&Unit,source:Option<&str>,receipt:&str)->Result<usize>{
+    let mut count=0usize;
+    let mut lines=None;
+    let mut inputs=Vec::new();
+    for f in &u.records {
+        if let Some(d)=f.get("diagnostic_index_v1") {
+            if f["kind"]!="function" {return Err("diagnostic extension requires function".into());}
+            closed(d,&["package","namespace","fingerprints","sites"])?;
+            let key=crate::ingest::qualify(&u.path,field(f,"id")?);
+            inputs.push((key,field(d,"package")?,field(d,"namespace")?,d["fingerprints"].clone(),
+                d["sites"].as_array().ok_or("expected diagnostic sites")?.clone(),Some(f)));
+        }
+    }
+    if let Some(d)=&u.diagnostic {
+        if let (Ok(code),Ok(line))=(field(d,"code"),pos(&d["line"])) {
+            if u.outcome=="rejected" && line<=u.lines {
+                inputs.push((String::new(),"","",json!({}),vec![json!({"line":line,"code":code,"relation":"observed"})],None));
+            }
+        }
+    }
+    for (decl,pkg,ns,mut hashes,sites,function) in inputs {
+        if u.path.len()>512 || sites.len()>4096 || count+sites.len()>=100000 {
+            return Err("diagnostic input budget".into());
+        }
+        if let Some(s)=source {
+            if lines.is_none() {
+                if hex_sha256(s.as_bytes())!=u.sha256 {return Err("diagnostic source mismatch".into());}
+                lines=Some(s.lines().count() as i64);
+            }
+        }
+        closed(&hashes,&["interface","implementation","ownership","effects","lookup"])?;
+        for h in hashes.as_object().ok_or("expected fingerprints")?.values() {
+            crate::error_query::digest(h.as_str().ok_or("invalid fingerprint")?)?;
+        }
+        let mut unique=BTreeSet::new();
+        for site in &sites {
+            closed(site,&["line","col","code","relation"])?;
+            let line=pos(&site["line"])?;
+            let col=site.get("col").map(pos).transpose()?.unwrap_or(0);
+            let rel=field(site,"relation")?;
+            if line>u.lines || lines.is_some_and(|n|line>n) {
+                if function.is_none() {continue;}
+                return Err("diagnostic outside unit".into());
+            }
+            if let Some(f)=function {
+                if line<pos(&f["line"])? || line>pos(&f["end_line"])? ||
+                    !matches!(rel,"defines"|"emits"|"may_trigger"|"propagates"|"handles"|"translates"|"tests") {
+                    return Err("invalid diagnostic relation or function span".into());
+                }
+            }
+            unique.insert((line,col,field(site,"code")?,rel));
+        }
+        hashes["source"]=json!(u.sha256);
+        hashes["diagnostics"]=json!(hex_sha256(&serde_json::to_vec(&unique).map_err(err)?));
+        count+=db.execute("INSERT INTO diagnostic_members VALUES(?1,?2,?3,?4,?5,?6)",
+            params![uid,decl,pkg,ns,hashes.to_string(),receipt]).map_err(err)?;
+        let mut stmt=db.prepare_cached("INSERT INTO diagnostic_sites VALUES(?1,?2,?3,?4,?5,?6)").map_err(err)?;
+        for (line,col,code,rel) in unique {
+            count+=stmt.execute(params![uid,decl,line,col,code,rel]).map_err(err)?;
+        }
+    }
+    Ok(count)
+}
+
+pub fn tool()->Value {
+    json!({"name":TOOL,"description":"Partial compiler diagnostics by code or by unit and line. Pin generation for subsequent pages.",
+        "inputSchema":{"type":"object","additionalProperties":false,"properties":{
+            "code":{"type":"string"},"unit":{"type":"string"},"line":{"type":"integer","minimum":1},
+            "package":{"type":"string"},"namespace":{"type":"string"},"transitive":{"type":"boolean"},
+            "generation":{"type":"integer","minimum":0},"offset":{"type":"integer","minimum":0},
+            "limit":{"type":"integer","minimum":1,"maximum":100}},
+            "oneOf":[{"required":["code"]},{"required":["unit","line"]}]}})
+}
+
+pub fn admit(a:&Value)->Result<()> {
+    closed(a,&["unit","line","code","package","namespace","transitive","generation","offset","limit"])?;
+    match (a.get("unit"),a.get("line"),a.get("code")) {
+        (Some(Value::String(p)),Some(l),None) if p.len()<=512=>{
+            crate::facts::validate_unit_path(p)?;
+            pos(l)?;
+        }
+        (None,None,Some(_))=>{field(a,"code")?;}
+        _=>return Err("supply code or unit and line".into()),
+    }
+    for k in ["package","namespace"] {
+        if a.get(k).is_some(){ field(a,k)?; }
+    }
+    for k in ["offset","limit","generation"] {
+        if let Some(v)=a.get(k) {
+            let n=v.as_i64().ok_or("invalid integer")?;
+            if n<0 || (k=="limit" && !(1..=100).contains(&n)) ||
+                (k=="offset" && n>0 && a.get("generation").is_none()) {
+                return Err("invalid or unpinned page".into());
+            }
+        }
+    }
+    if a.get("transitive").is_some_and(|v|!v.is_boolean()){return Err("invalid transitive flag".into());}
+    Ok(())
+}
+
+/// The MCP dispatcher owns the statement budget and this function owns the snapshot.
+pub(crate) fn query(store:&Store,a:&Value)->Result<Value>{
+    admit(a)?;
+    let path=a["unit"].as_str();
+    let code=a["code"].as_str();
+    let offset=a["offset"].as_i64().unwrap_or(0);
+    let limit=a["limit"].as_i64().unwrap_or(50);
+    let transitive=a["transitive"]==true;
+    store.read_snapshot(|s|{
+        let generation=s.generation()?;
+        if a["generation"].as_i64().is_some_and(|g|g!=generation){return Err("stale generation".into());}
+        let seed=if code.is_some() {"WHERE code=:code"} else if transitive {
+            "WHERE unit_id=(SELECT id FROM units WHERE path=:path)"
+        } else {"WHERE unit_id=(SELECT id FROM units WHERE path=:path) AND line=:line"};
+        let step=if transitive {
+            "UNION SELECT c.unit_id,c.fn,c.line,c.col,w.code,'candidate_call'
+             FROM walk w JOIN calls c ON c.unit_id=w.unit_id AND c.callee=w.decl
+             WHERE w.relation IN ('emits','may_trigger','propagates','candidate_call')
+             AND c.call_kind='call' AND c.certainty='EXACT' AND c.line>0"
+        } else {""};
+        let sql=format!("WITH RECURSIVE walk(unit_id,decl,line,col,code,relation) AS (
+            SELECT unit_id,decl,line,col,code,relation FROM diagnostic_sites {seed} {step})
+            SELECT u.path,w.line,w.col,w.code,w.relation,w.decl,m.package,m.namespace,
+                   u.sha256,u.compiler,r.fact_sha256,m.receipt,m.fingerprints
+            FROM walk w JOIN units u ON u.id=w.unit_id
+            JOIN unit_fact_receipts r ON r.unit_id=u.id
+            JOIN diagnostic_members m ON m.unit_id=u.id AND m.decl=w.decl
+            WHERE (:path IS NULL OR (u.path=:path AND w.line=:line))
+            AND (:code IS NULL OR w.code=:code)
+            AND (:pkg IS NULL OR m.package=:pkg) AND (:ns IS NULL OR m.namespace=:ns)
+            ORDER BY u.path,w.line,w.col,w.code,w.relation,w.decl LIMIT :lim OFFSET :off");
+        let mut st=s.conn.prepare(&sql).map_err(err)?;
+        let mut rows=st.query(rusqlite::named_params!{":code":code,":path":path,":line":a["line"].as_i64(),
+            ":pkg":a["package"].as_str(),":ns":a["namespace"].as_str(),":lim":limit+1,":off":offset}).map_err(err)?;
+        let mut items=vec![];
+        let mut next=None;
+        while let Some(r)=rows.next().map_err(err)? {
+            let string=|i:usize|r.get::<_,String>(i).map_err(err);
+            if string(10)?!=string(11)? {return Err("stale diagnostic receipt".into());}
+            if items.len()==limit as usize {next=Some(offset+limit);break;}
+            let hashes:Value=serde_json::from_str(&string(12)?).map_err(err)?;
+            if hashes["source"]!=string(8)? {return Err("stale diagnostic source".into());}
+            items.push(json!({"unit":string(0)?,"line":r.get::<_,i64>(1).map_err(err)?,
+                "col":r.get::<_,i64>(2).map_err(err)?,"code":string(3)?,"relation":string(4)?,
+                "declaration":string(5)?,"package":string(6)?,"namespace":string(7)?,
+                "compiler":string(9)?,"receipt":string(10)?,"fingerprints":hashes}));
+        }
+        let out=json!({"generation":generation,"complete":false,"proof_available":false,
+            "unknown_remainder":true,"items":items,"next_offset":next});
+        if out.to_string().len()>262144 {return Err("reduce diagnostic page size".into());}
+        Ok(out)
+    })
+}

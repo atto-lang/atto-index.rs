@@ -12,6 +12,7 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
+  atto-index diagnostics DB REQUEST.json | errors-at DB UNIT LINE | error DB CODE
   atto-index error-flow query DB REQUEST.json\n  atto-index error-flow publish-path DB REQUEST.json PATH.tsv\n  atto-index error-flow publish DB UNIT PROFILE GENERATION PRIOR_GRAPH_OR_none SITES.tsv CALLS.tsv\n      Operator-local partial error inventory; no proof authority.\n  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--generated PATTERN]...
@@ -529,7 +530,18 @@ fn columnar_local(raw: &[String]) -> Result<Value, String> {
 
 fn run() -> Result<Value, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    if raw.first().map(String::as_str)==Some("error-flow"){return error_flow_local(&raw);}
+    if matches!(raw.first().map(String::as_str), Some("diagnostics"|"errors-at"|"error")) {
+        let request = match raw[0].as_str() {
+            "diagnostics" if raw.len()==3 => serde_json::from_slice(&bounded_file(&raw[2],65536)?)
+                .map_err(|e|e.to_string())?,
+            "errors-at" if raw.len()==4 => json!({"unit":raw[2],"line":raw[3].parse::<u32>().map_err(|_|"invalid line")?}),
+            "error" if raw.len()==3 => json!({"code":raw[2]}),
+            _ => return Err("expected diagnostics DB REQUEST.json | errors-at DB UNIT LINE | error DB CODE".into())
+        };
+        atto_index::diagnostics::admit(&request)?;
+        let store=Store::open_readonly(std::path::Path::new(&raw[1]))?;
+        return mcp::call_tool(&store,None,atto_index::diagnostics::TOOL,&request);
+    }
     if raw.first().map(String::as_str) == Some("serve")
         && raw.iter().any(|arg| arg == "--mcp")
     {

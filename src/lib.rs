@@ -80,3 +80,4 @@ pub mod diagnostic_scope;
 
 /// Candidate persistent diagnostic edge index.
 pub mod diagnostic_edges;
+pub mod diagnostics;

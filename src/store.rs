@@ -267,6 +267,7 @@ impl Store {
 
     fn migrate(&self) -> Result<()> {
         self.conn.execute_batch(DDL).map_err(err)?;
+        self.conn.execute_batch(crate::diagnostics::DDL).map_err(err)?;
         self.conn
             .execute_batch(include_str!("../schema/dependency_manifest_v1.sql"))
             .map_err(err)?;
