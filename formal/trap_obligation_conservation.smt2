@@ -1,0 +1,67 @@
+; Abstract four-slot trap transition, not Rust or compiler refinement.
+(set-logic QF_BV)
+(declare-const before (_ BitVec 12))
+(declare-const slot (_ BitVec 2))
+(declare-const other (_ BitVec 2))
+(declare-const origin (_ BitVec 2)) ; 0 throw, 1 raise, 2 Err
+(define-fun state ((v (_ BitVec 12)) (i (_ BitVec 2))) (_ BitVec 2)
+  ((_ extract 1 0) (bvlshr v (bvshl ((_ zero_extend 10) i) #x001))))
+(define-fun mask ((i (_ BitVec 2))) (_ BitVec 12)
+  (bvshl #x001 (bvadd #x008 ((_ zero_extend 10) i))))
+(define-fun converted ((v (_ BitVec 12)) (i (_ BitVec 2))) Bool
+  (distinct (bvand v (mask i)) #x000))
+(define-fun effective ((v (_ BitVec 12))) (_ BitVec 2)
+  (ite (converted v slot) #b10 origin))
+(define-fun admitted () Bool
+  (and (= (state before slot) #b01) (= (effective before) #b00)))
+(define-fun after () (_ BitVec 12) (bvor before (mask slot)))
+; Pending remains pending (conversion is not discharge).
+(push)
+(assert admitted)
+(assert (distinct (state after slot) #b01))
+(check-sat)
+(pop)
+; Effective channel must be Err.
+(push)
+(assert admitted)
+(assert (distinct (effective after) #b10))
+(check-sat)
+(pop)
+; Other state and provenance must remain unchanged.
+(push)
+(assert admitted)
+(assert (distinct slot other))
+(assert (or (distinct (state before other) (state after other))
+            (distinct (converted before other) (converted after other))))
+(check-sat)
+(pop)
+; Raise and original Err cannot be converted.
+(push)
+(assert admitted)
+(assert (or (= origin #b01) (= origin #b10)))
+(check-sat)
+(pop)
+; Converted throw cannot be converted again.
+(push)
+(assert admitted)
+(assert (converted before slot))
+(check-sat)
+(pop)
+; Nonpending input cannot convert.
+(push)
+(assert admitted)
+(assert (distinct (state before slot) #b01))
+(check-sat)
+(pop)
+; Positive control: pending throw can convert.
+(push)
+(assert admitted)
+(check-sat)
+(pop)
+; Negative control: a converted pending slot exists.
+(push)
+(assert admitted)
+(assert (converted after slot))
+(assert (= (state after slot) #b01))
+(check-sat)
+(pop)
