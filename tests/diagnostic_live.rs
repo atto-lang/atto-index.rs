@@ -1,0 +1,119 @@
+use atto_index::{diagnostics, facts, ingest::replace_unit, mcp, store::Store, update::hex_sha256};
+use serde_json::{json, Value};
+
+fn fixture(path: &str, src: &str, pkg: &str, code: &str) -> facts::Unit {
+    let header = json!({"kind":"unit","schema":facts::SCHEMA,"unit":path,"source_sha256":hex_sha256(src.as_bytes()),
+        "compiler":"fixture","compiler_version":"1","outcome":"accepted","lines":2});
+    let mut rows = vec![header];
+    for (id, ns, line, callee) in [("a/0", "worker", 1, "b/0"), ("b/0", "other", 2, "a/0")] {
+        let mut sites = vec![];
+        if line == 1 {
+            sites.push(json!({"code":code,"line":1,"relation":"may_trigger"}));
+            sites.push(json!({"code":"E_B","line":1,"relation":"handles"}));
+            sites.push(sites[0].clone());
+        }
+        rows.push(json!({"kind":"function","id":id,"qname":ns,"arity":0,"ret":"void","suspends":false,
+            "coverage":"full","line":line,"end_line":line,"diagnostic_index_v1":{
+            "package":pkg,"namespace":ns,"sites":sites,"fingerprints":{"interface":"a".repeat(64)}}}));
+        rows.push(json!({"kind":"call","fn":id,"callee":callee,"call_kind":"call","certainty":"EXACT","line":line}));
+    }
+    facts::parse(
+        &rows
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap()
+}
+fn put(s: &mut Store, path: &str, src: &str, pkg: &str, code: &str) {
+    replace_unit(
+        s,
+        &fixture(path, src, pkg, code),
+        Some(src),
+        src.len() as i64,
+        0,
+    )
+    .unwrap();
+}
+fn query(s: &Store, a: Value) -> Value {
+    mcp::call_tool(s, None, diagnostics::TOOL, &a).unwrap()
+}
+#[test]
+fn incremental_equals_clean_and_rejects_stale_pages() {
+    let mut s = Store::open_memory().unwrap();
+    put(&mut s, "a.atto", "a\nb", "org.a", "E_A");
+    put(&mut s, "b.atto", "a\nb", "org.b", "E_A");
+    let at = json!({"unit":"a.atto","line":1});
+    let reverse = json!({"code":"E_A"});
+    assert_eq!(query(&s, at.clone())["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        query(&s, reverse.clone())["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let first = query(&s, json!({"code":"E_A","limit":1}));
+    assert_eq!(first["next_offset"], 1);
+    let page = json!({"code":"E_A","generation":first["generation"],"offset":1});
+    assert_eq!(query(&s, page.clone())["items"][0]["package"], "org.b");
+    let call = query(&s, json!({"unit":"a.atto","line":2,"transitive":true}));
+    assert_eq!(call["items"].as_array().unwrap().len(), 1);
+    assert_eq!(call["items"][0]["relation"], "candidate_call");
+    assert_eq!(
+        query(
+            &s,
+            json!({"code":"E_A","namespace":"other","package":"org.b","transitive":true})
+        )["items"],
+        query(&s, json!({"unit":"b.atto","line":2,"transitive":true}))["items"]
+    );
+    let before = s.conn.total_changes();
+    put(&mut s, "a.atto", "a\nb", "org.a", "E_A");
+    assert_eq!(s.conn.total_changes(), before);
+    let mut bad = fixture("a.atto", "x\nb", "org.a", "E_C");
+    bad.records[0]["diagnostic_index_v1"]["sites"][0]["line"] = json!(2);
+    assert!(replace_unit(&mut s, &bad, Some("x\nb"), 3, 0).is_err());
+    assert_eq!(
+        query(&s, reverse.clone())["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    put(&mut s, "a.atto", "x\nb", "org.a", "E_C");
+    assert!(mcp::call_tool(&s, None, diagnostics::TOOL, &page).is_err());
+    let mut clean = Store::open_memory().unwrap();
+    put(&mut clean, "a.atto", "x\nb", "org.a", "E_C");
+    put(&mut clean, "b.atto", "a\nb", "org.b", "E_A");
+    for a in [at, reverse.clone(), json!({"code":"E_C","transitive":true})] {
+        assert_eq!(query(&s, a.clone())["items"], query(&clean, a)["items"]);
+    }
+    s.remove_units(&["b.atto".into()]).unwrap();
+    assert_eq!(query(&s, reverse)["items"], json!([]));
+    s.conn
+        .execute("UPDATE unit_fact_receipts SET fact_sha256='bad'", [])
+        .unwrap();
+    assert!(mcp::call_tool(&s, None, diagnostics::TOOL, &json!({"code":"E_C"})).is_err());
+}
+#[test]
+fn admission_and_observed_rejection() {
+    for a in [
+        json!({"code":"E_X","offset":1}),
+        json!({"unit":"../x","line":1}),
+        json!({"unit":"x","line":0}),
+        json!({"code":"X","limit":101}),
+        json!({"code":"X","sql":"bad"}),
+    ] {
+        assert!(diagnostics::admit(&a).is_err());
+    }
+    let mut s = Store::open_memory().unwrap();
+    let mut u = fixture("a.atto", "a\nb", "org.a", "E_A");
+    u.records.clear();
+    u.outcome = "rejected".into();
+    u.diagnostic = Some(json!({"code":"E_X","line":2,"message":"private"}));
+    replace_unit(&mut s, &u, Some("a\nb"), 3, 0).unwrap();
+    let out = query(&s, json!({"code":"E_X"}));
+    assert_eq!(out["items"][0]["relation"], "observed");
+    assert!(!out.to_string().contains("private"));
+}
