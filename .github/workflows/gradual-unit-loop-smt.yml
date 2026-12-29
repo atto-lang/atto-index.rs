@@ -1,0 +1,56 @@
+name: Gradual compiler CFG unit-loop induction SMT
+on:
+  pull_request:
+    paths:
+      - 'formal/gradual_unit_loop_smt.mjs'
+      - 'formal/scalar_cfg_checker.mjs'
+      - 'tests/gradual-unit-loop-smt.test.mjs'
+      - 'tests/gradual-symbolic-loop.test.mjs'
+      - 'formal/gradual_symbolic_loop.smt2'
+      - '.github/workflows/gradual-unit-loop-smt.yml'
+permissions:
+  contents: read
+jobs:
+  unit-loop-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      RUST_HEAD: '92e4640ade1cb3efcd9d59124ee7705a30b6ce28'
+      RUST_TREE: '33caec13febff27a6aa78909272751566e71c8fc'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Verify exact head and execute synthetic loop models
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          node tests/gradual-unit-loop-smt.test.mjs "$(command -v z3)" | tee "$RUNNER_TEMP/path-synthetic.log"
+          grep -Fx 'UNIT_LOOP_SYNTHETIC models=8 queries=72 structural_mutants=6 transcript_mutants=24 MODEL_ONLY' "$RUNNER_TEMP/path-synthetic.log"
+          node tests/gradual-symbolic-loop.test.mjs "$(command -v z3)" | tee "$RUNNER_TEMP/symbolic-loop.log"
+          grep -Fx 'SYMBOLIC_LOOP_MODEL_EXECUTED queries=13 cfg_admission=4 cfg_rejections=7 precondition=unproven MODEL_ONLY' "$RUNNER_TEMP/symbolic-loop.log"
+      - name: Build pinned public Rust compiler and prove unit-loop models
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/atto-rust"
+          git init -q "$root"
+          git -C "$root" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git "$RUST_HEAD"
+          git -C "$root" checkout --detach FETCH_HEAD
+          test "$(git -C "$root" rev-parse HEAD)" = "$RUST_HEAD"
+          test "$(git -C "$root" rev-parse 'HEAD^{tree}')" = "$RUST_TREE"
+          test -z "$(git -C "$root" status --porcelain)"
+          printf 'PUBLIC_COMPILER_PIN atto-source.rs %s %s\n' "$RUST_HEAD" "$RUST_TREE"
+          cargo build --locked --manifest-path "$root/Cargo.toml" --bin attoc --target-dir "$RUNNER_TEMP/atto-rust-target"
+          node tests/gradual-unit-loop-smt.test.mjs "$(command -v z3)" "$RUNNER_TEMP/atto-rust-target/debug/attoc" | tee "$RUNNER_TEMP/path-compiler.log"
+          grep -Fx 'UNIT_LOOP_COMPILER_EXECUTED models=2 queries=18 MODEL_ONLY' "$RUNNER_TEMP/path-compiler.log"
