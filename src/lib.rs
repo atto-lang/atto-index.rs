@@ -36,6 +36,7 @@ pub mod jev;
 pub mod local_aql;
 pub mod process;
 pub mod proof_reference;
+pub mod proof_receipts;
 pub mod query;
 pub mod store;
 pub mod update;
