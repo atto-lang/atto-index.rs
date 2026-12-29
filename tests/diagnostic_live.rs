@@ -143,3 +143,34 @@ fn refresh_reports_moved_members_and_deletion() {
     assert_eq!(d["scope_count"], 2);
     assert_eq!(query(&s, json!({"code":"E_A"}))["items"], json!([]));
 }
+
+#[test]
+fn native_rejections_keep_exact_owner_and_unknown_positions() {
+    let mut s = Store::open_memory().unwrap();
+    let mut u = fixture("bad.atto", "a\nb", "org.a", "E_A");
+    u.outcome = "rejected".into();
+    let d = json!({"code":"E_NATIVE","line":1,"col":2,"message":"private source"});
+    u.records[0]["rejected"] = d.clone();
+    u.records[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("diagnostic_index_v1");
+    u.diagnostic = Some(d);
+    replace_unit(&mut s, &u, Some("a\nb"), 3, 0).unwrap();
+    let matches = query(&s, json!({"code":"E_NATIVE"}));
+    assert_eq!(matches["items"].as_array().unwrap().len(), 1);
+    assert_eq!(matches["items"][0]["declaration"], "bad.atto::a/0");
+    assert_eq!(matches["items"][0]["col"], 2);
+    u.path = "java.atto".into();
+    u.compiler = "atto-source.java".into();
+    u.records.clear();
+    u.diagnostic = Some(json!({"code":"E_JAVA_CHECK","line":0,"col":0}));
+    replace_unit(&mut s, &u, Some("a\nb"), 3, 0).unwrap();
+    let java = query(&s, json!({"code":"E_JAVA_CHECK"}));
+    assert_eq!(java["items"].as_array().unwrap().len(), 1);
+    assert!(java["items"][0]["line"].is_null());
+    assert_eq!(
+        query(&s, json!({"unit":"java.atto","line":1}))["items"],
+        json!([])
+    );
+}

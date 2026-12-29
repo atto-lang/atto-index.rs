@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 
 pub const TOOL: &str = "atto_index_diagnostics";
 pub(crate) const DDL: &str = "
+CREATE INDEX IF NOT EXISTS diagnostic_exact_callers ON calls(unit_id,callee,fn,line,col)
+ WHERE call_kind='call' AND certainty='EXACT' AND line>0;
 CREATE TABLE IF NOT EXISTS diagnostic_members (
   unit_id INTEGER NOT NULL REFERENCES unit_fact_receipts(unit_id) ON DELETE CASCADE,
   decl TEXT NOT NULL, package TEXT NOT NULL, namespace TEXT NOT NULL,
@@ -13,6 +15,13 @@ CREATE TABLE IF NOT EXISTS diagnostic_members (
   PRIMARY KEY(unit_id,decl)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS diagnostic_scope_lookup ON diagnostic_members(package,namespace,decl);
+CREATE TABLE IF NOT EXISTS diagnostic_observations (
+  unit_id INTEGER NOT NULL, decl TEXT NOT NULL, line INTEGER NOT NULL CHECK(line>=0),
+  col INTEGER NOT NULL CHECK(col>=0), code TEXT NOT NULL,
+  PRIMARY KEY(unit_id,line,col,code,decl),
+  FOREIGN KEY(unit_id,decl) REFERENCES diagnostic_members(unit_id,decl) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS observed_code_lookup ON diagnostic_observations(code,unit_id,line);
 CREATE TABLE IF NOT EXISTS diagnostic_sites (
   unit_id INTEGER NOT NULL, decl TEXT NOT NULL, line INTEGER NOT NULL CHECK(line>0),
   col INTEGER NOT NULL CHECK(col>=0), code TEXT NOT NULL, relation TEXT NOT NULL,
@@ -74,20 +83,6 @@ pub(crate) fn ingest(
             ));
         }
     }
-    if let Some(d) = &u.diagnostic {
-        if let (Ok(code), Ok(line)) = (field(d, "code"), pos(&d["line"])) {
-            if u.outcome == "rejected" && line <= u.lines {
-                inputs.push((
-                    String::new(),
-                    "",
-                    "",
-                    json!({}),
-                    vec![json!({"line":line,"code":code,"relation":"observed"})],
-                    None,
-                ));
-            }
-        }
-    }
     for (decl, pkg, ns, mut hashes, sites, function) in inputs {
         if u.path.len() > 512 || sites.len() > 4096 || count + sites.len() >= 100000 {
             return Err("diagnostic input budget".into());
@@ -120,9 +115,6 @@ pub(crate) fn ingest(
             let col = site.get("col").map(pos).transpose()?.unwrap_or(0);
             let rel = field(site, "relation")?;
             if line > u.lines || lines.is_some_and(|n| line > n) {
-                if function.is_none() {
-                    continue;
-                }
                 return Err("diagnostic outside unit".into());
             }
             if let Some(f) = function {
@@ -158,6 +150,60 @@ pub(crate) fn ingest(
         for (line, col, code, rel) in unique {
             count += stmt
                 .execute(params![uid, decl, line, col, code, rel])
+                .map_err(err)?;
+        }
+    }
+    // Native v1 rejection evidence can occur on a function and on the unit
+    // header. Prefer the declaration for identical observations. A zero line
+    // is explicitly unlocated and can only match reverse queries.
+    if u.outcome == "rejected" {
+        let mut observed = BTreeSet::new();
+        let functions = u
+            .records
+            .iter()
+            .filter(|f| f["kind"] == "function" && !f["rejected"].is_null())
+            .map(|f| (Some(f), &f["rejected"]));
+        for (owner, d) in functions.chain(u.diagnostic.iter().map(|d| (None, d))) {
+            let Ok(code) = field(d, "code") else { continue };
+            let Some(line) = d["line"].as_i64().filter(|l| *l >= 0 && *l <= u.lines) else {
+                continue;
+            };
+            let col = pos(&d["col"]).unwrap_or(0);
+            if owner.is_none() && observed.contains(&(line, col, code)) {
+                continue;
+            }
+            observed.insert((line, col, code));
+            if u.path.len() > 512 || count >= 100000 {
+                return Err("diagnostic observation budget".into());
+            }
+            if let Some(s) = source {
+                if lines.is_none() {
+                    if hex_sha256(s.as_bytes()) != u.sha256 {
+                        return Err("diagnostic source mismatch".into());
+                    }
+                    lines = Some(s.lines().count() as i64);
+                }
+                if lines.is_some_and(|n| line > n) {
+                    continue;
+                }
+            }
+            let key = match owner {
+                Some(f) => crate::ingest::qualify(&u.path, field(f, "id")?),
+                None => String::new(),
+            };
+            let hashes = json!({"source":u.sha256});
+            count += db
+                .execute(
+                    "INSERT INTO diagnostic_members VALUES(?1,?2,'','',?3,?4)
+                ON CONFLICT(unit_id,decl) DO NOTHING",
+                    params![uid, key, hashes.to_string(), receipt],
+                )
+                .map_err(err)?;
+            count += db
+                .execute(
+                    "INSERT INTO diagnostic_observations VALUES(?1,?2,?3,?4,?5)",
+                    params![uid, key, line, col, code],
+                )
                 .map_err(err)?;
         }
     }
@@ -237,12 +283,14 @@ pub(crate) fn query(store: &Store, a: &Value) -> Result<Value> {
         } else {"WHERE unit_id=(SELECT id FROM units WHERE path=:path) AND line=:line"};
         let step=if transitive {
             "UNION SELECT c.unit_id,c.fn,c.line,c.col,w.code,'candidate_call'
-             FROM walk w JOIN calls c ON c.unit_id=w.unit_id AND c.callee=w.decl
+             FROM walk w JOIN calls c INDEXED BY diagnostic_exact_callers ON c.unit_id=w.unit_id AND c.callee=w.decl
              WHERE w.relation IN ('emits','may_trigger','propagates','candidate_call')
              AND c.call_kind='call' AND c.certainty='EXACT' AND c.line>0"
         } else {""};
         let sql=format!("WITH RECURSIVE walk(unit_id,decl,line,col,code,relation) AS (
-            SELECT unit_id,decl,line,col,code,relation FROM diagnostic_sites {seed} {step})
+            SELECT unit_id,decl,line,col,code,relation FROM diagnostic_sites {seed}
+            UNION ALL SELECT unit_id,decl,line,col,code,'observed' FROM diagnostic_observations {seed}
+            {step})
             SELECT u.path,w.line,w.col,w.code,w.relation,w.decl,m.package,m.namespace,
                    u.sha256,u.compiler,r.fact_sha256,m.receipt,m.fingerprints
             FROM walk w JOIN units u ON u.id=w.unit_id
@@ -263,7 +311,7 @@ pub(crate) fn query(store: &Store, a: &Value) -> Result<Value> {
             if items.len()==limit as usize {next=Some(offset+limit);break;}
             let hashes:Value=serde_json::from_str(&string(12)?).map_err(err)?;
             if hashes["source"]!=string(8)? {return Err("stale diagnostic source".into());}
-            items.push(json!({"unit":string(0)?,"line":r.get::<_,i64>(1).map_err(err)?,
+            items.push(json!({"unit":string(0)?,"line":Some(r.get::<_,i64>(1).map_err(err)?).filter(|v|*v>0),
                 "col":r.get::<_,i64>(2).map_err(err)?,"code":string(3)?,"relation":string(4)?,
                 "declaration":string(5)?,"package":string(6)?,"namespace":string(7)?,
                 "compiler":string(9)?,"receipt":string(10)?,"fingerprints":hashes}));

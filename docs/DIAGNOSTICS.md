@@ -1,0 +1,66 @@
+# Diagnostic queries
+
+Run `atto-index update ROOT` with a facts-v1 producer. The first refresh with
+the new profile rebuilds the old workspace so that prior rejections can be
+indexed. Directly ingested legacy databases require a fresh rebuild.
+A query reads one committed generation, which may differ from the filesystem.
+
+```sh
+atto-index errors-at .atto/index/static.sqlite src/main.atto 42
+atto-index error .atto/index/static.sqlite E_UNSUPPORTED_BLAH
+atto-index diagnostics .atto/index/static.sqlite request.json
+```
+
+The last command shares its request with MCP `atto_index_diagnostics`.
+
+```json
+{"code":"E_A","package":"org.example.pay","namespace":"worker","transitive":true,"limit":20}
+```
+
+Use either code or unit and positive line. Package and namespace filters
+are exact. Omit both to search across the workspace. Supply the returned
+generation and next_offset as generation and offset to continue. Restart
+on stale generation. Pages default to 50 and allow 1–100 results.
+Queries have a statement budget and 256 KiB output cap.
+
+## Evidence
+
+Rust v1 rejection headers and function rejections supply observed codes.
+A matching header and declaration collapse to the declaration. Java's
+position-free E_JAVA_CHECK header appears with a null line on reverse lookup.
+No message text is copied to responses. Missing positions never match a
+positive line. An absent scope is returned as empty strings.
+
+An optional function member named `diagnostic_index_v1` can provide potential
+diagnostics in the existing compiler fact stream. Example member value
+
+```json
+{"package":"org.example.pay","namespace":"worker","fingerprints":{},
+ "sites":[{"line":42,"col":9,"code":"E_A","relation":"may_trigger"}]}
+```
+
+Emit a member with empty sites for callers that have no direct diagnostic.
+Use compiler-resolved identities. These are producer claims with no registry
+attestation. Positions are positive and within the declared function lines.
+Omitted column means unknown. Relations are defines, emits, may_trigger,
+propagates, handles, translates and tests. Optional fingerprint entries
+interface, implementation, ownership, effects and lookup are lowercase
+SHA-256 digests. The index computes the source and site-set digests.
+A changed unit replaces its members transactionally, including deletions.
+The historical candidate API is separate and cannot supply current results.
+
+Transitive queries traverse exact ordinary call edges within each unit.
+Recursive UNION deduplicates cycles. Only emits, may_trigger and propagates
+seed traversal. A candidate_call can have a handler on the path. Results
+are partial and cannot certify propagation, recovery, parity or error absence.
+
+## Refresh limits
+
+The update report's diagnostic_impact compares qualified declarations in
+replaced and removed files, including old and new scopes of moves. Missing
+dimensions count as unknown. Prior consumers come from a current validated
+dependency manifest and are conservative across dimensions. The report
+limits output to 128 scopes and 128 consumers. It never licenses skipping
+a compilation. Source files remain the replacement boundary. Linked import
+resolution, producer emission of the optional field across backends, and
+editor integration remain separate work.
