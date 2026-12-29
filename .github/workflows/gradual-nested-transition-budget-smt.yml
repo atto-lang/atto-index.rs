@@ -1,0 +1,35 @@
+name: Nested transition budget reference SMT
+on:
+  pull_request:
+    paths:
+      - 'formal/gradual_nested_transition_budget.smt2'
+      - 'formal/gradual_nested_transition_budget.expected.txt'
+      - '.github/workflows/gradual-nested-transition-budget-smt.yml'
+permissions:
+  contents: read
+jobs:
+  nested-budget-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head nested transition budget reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          sha256sum 'formal/gradual_nested_transition_budget.smt2' 'formal/gradual_nested_transition_budget.expected.txt'
+          z3 -smt2 'formal/gradual_nested_transition_budget.smt2' > "$RUNNER_TEMP/nested-loop.actual" 2> "$RUNNER_TEMP/nested-loop.stderr"
+          test ! -s "$RUNNER_TEMP/nested-loop.stderr"
+          diff -u 'formal/gradual_nested_transition_budget.expected.txt' "$RUNNER_TEMP/nested-loop.actual"
+          cat "$RUNNER_TEMP/nested-loop.actual"
+          sha256sum "$RUNNER_TEMP/nested-loop.actual"
+          echo 'NESTED_TRANSITION_BUDGET_PASS queries=12 unsat=6 sat=6 MODEL_ONLY'
