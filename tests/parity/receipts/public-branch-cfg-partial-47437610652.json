@@ -1,0 +1,146 @@
+{
+  "schema": "atto-public-branch-cfg-execution-receipt-v1",
+  "scope": "Partial selected conditional-expression profile, not full CFG parity or private consumer execution.",
+  "carrier": {
+    "repository": "ores-dummy-org-3/atto-ci",
+    "pr": 55,
+    "head": "c8a3999ee5f649620dafbb1bcf6066126051c14b",
+    "workflow_blob": "872ae9c2e0380714f902f8e452bb565b9be4f47d",
+    "run_id": 47437610652,
+    "job_id": 145406683398,
+    "conclusion": "failure"
+  },
+  "producers": [
+    {
+      "producer": "rs",
+      "repository": "atto-lang/atto-source.rs",
+      "commit": "e7d58347296054b514e098d703a741b410ace960",
+      "tree": "c8a34142637814dd26b79fe7de247608899dee0d"
+    },
+    {
+      "producer": "java",
+      "repository": "atto-lang/atto-source.java",
+      "commit": "6eb6170ccca2e5785ea4caa45531f450dd3c0ca8",
+      "tree": "60efa0f18561a72c1c54ab266f09fdba9363c78a"
+    },
+    {
+      "producer": "llvm",
+      "repository": "atto-lang/atto-source.llvm",
+      "commit": "7be7f6d21936e3c489d77c2b417a75f030b0d485",
+      "tree": "125d1d3937f6a2e8f0fb4ab68a77d2fefb28b8bd"
+    },
+    {
+      "producer": "js",
+      "repository": "atto-lang/atto-source.js",
+      "commit": "5c33c3727e0e781a3ac83da80e9d526b11cc766b",
+      "tree": "fa30652c27460a83e0f02c4e8cfac88fc2488aa2"
+    },
+    {
+      "producer": "cranelift",
+      "repository": "atto-lang/atto-source.cranelift",
+      "commit": "6e65533a0df9ba6ae9be558da83196d96ef28ee0",
+      "tree": "9fc235ca24c17082c6bc9652ff7857a03e33c27a"
+    },
+    {
+      "producer": "forge",
+      "repository": "atto-lang/atto-source.forge",
+      "commit": "6840e46919eeb2debb30c934aab2c0cfe726fa4f",
+      "tree": "5d2cdddb6014e7d82672ac1fe667c40dca77ef96"
+    },
+    {
+      "producer": "net",
+      "repository": "atto-lang/atto-source.net",
+      "commit": "a2e27361b8bf7874be2ec4306639a7a1f2a9d22b",
+      "tree": "1705b7a2ffec791c757976ddc3398570a51072bd"
+    }
+  ],
+  "fixture_outputs": [
+    {
+      "fixture": "yes",
+      "producer": "rs",
+      "result": 42,
+      "raw_json_sha256": "53d845a505e30d062d56b03ea700886bed9831734994745af7c16973a296ddc5"
+    },
+    {
+      "fixture": "yes",
+      "producer": "java",
+      "result": 42,
+      "raw_json_sha256": "bf084849668358e87f0fa07eb8d211d1007d797962dc444283f2a13b89a0960d"
+    },
+    {
+      "fixture": "yes",
+      "producer": "js",
+      "result": 42,
+      "raw_json_sha256": "b458b782fc73ebc45f8613832bda3bcde91bf90ea2d286d665019ac48dbe027b"
+    },
+    {
+      "fixture": "yes",
+      "producer": "cranelift",
+      "result": 42,
+      "raw_json_sha256": "8b895391cd67a84a9dc027c8bd5cae0a3142030e3931a6cc15e3ddf39eb2590c"
+    },
+    {
+      "fixture": "yes",
+      "producer": "net",
+      "result": 42,
+      "raw_json_sha256": "5f75d29467b7c3576d63f50919e93e10f78f527e955f52e13531bbf5d19495b3"
+    },
+    {
+      "fixture": "no",
+      "producer": "rs",
+      "result": 7,
+      "raw_json_sha256": "19d7b2e6b6ad5357dd260105eec5ab6d28e265fc9f18ac2f901ffb4d1b3cb9ff"
+    },
+    {
+      "fixture": "no",
+      "producer": "java",
+      "result": 7,
+      "raw_json_sha256": "fd39fc4a7435261c6a1c2125370873fa68587de8c38279c63a249b086f73e0df"
+    },
+    {
+      "fixture": "no",
+      "producer": "js",
+      "result": 7,
+      "raw_json_sha256": "a7a46ff3e170be9945fa22de6e531986c679f357dc07fc487ad061ca7403a550"
+    },
+    {
+      "fixture": "no",
+      "producer": "cranelift",
+      "result": 7,
+      "raw_json_sha256": "43908e6768c8e08c47e32f100d274f6c44e70c34e3f4f37c39f65aff10b3662c"
+    },
+    {
+      "fixture": "no",
+      "producer": "net",
+      "result": 7,
+      "raw_json_sha256": "7c95c5df6423bfdc12374bdfd20d13c8bb8966d594221f42d3366bcc550b29ac"
+    }
+  ],
+  "summary": {
+    "pairs": 20,
+    "required": 42,
+    "controls": 40,
+    "failures": [
+      [
+        "yes",
+        "llvm",
+        "('compiler rejection', 1, b'LLVM index pilot: source rejected or unsupported profile\\n')"
+      ],
+      [
+        "yes",
+        "forge",
+        "('compiler rejection', 1, b'oresforge: unsupported declaration metadata\\n')"
+      ],
+      [
+        "no",
+        "llvm",
+        "('compiler rejection', 1, b'LLVM index pilot: source rejected or unsupported profile\\n')"
+      ],
+      [
+        "no",
+        "forge",
+        "('compiler rejection', 1, b'oresforge: unsupported declaration metadata\\n')"
+      ]
+    ]
+  }
+}

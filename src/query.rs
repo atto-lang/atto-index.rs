@@ -22,6 +22,133 @@ pub struct Index<'a> {
 
 type Row = Map<String, Value>;
 
+const MAX_MATERIALIZED_ROWS: usize = 16_384;
+const MAX_MATERIALIZED_COLUMNS: usize = 256;
+const MAX_CELL_BYTES: usize = 1024 * 1024;
+const MAX_MATERIALIZED_CHARGE: usize = 8 * 1024 * 1024;
+
+fn charge(used: usize, cost: usize, cap: usize) -> Result<usize> {
+    let remaining = cap.checked_sub(used).ok_or("index materialization budget exhausted")?;
+    if cost > remaining {
+        return Err("index materialization budget exhausted".into());
+    }
+    used.checked_add(cost).ok_or_else(|| "index materialization budget exhausted".into())
+}
+
+// A synchronous typed request may execute many statements. Charge copied
+// rows cumulatively across those statements. This scope is thread-local,
+// never shared between concurrent requests, and cannot be nested.
+const MAX_REQUEST_MATERIALIZATION_CHARGE: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+enum MaterializationScope {
+    Inactive,
+    Active(usize),
+    Exhausted,
+}
+
+thread_local! {
+    static MATERIALIZATION_SCOPE: std::cell::Cell<MaterializationScope> =
+        const { std::cell::Cell::new(MaterializationScope::Inactive) };
+}
+
+struct ResetMaterialization;
+impl Drop for ResetMaterialization {
+    fn drop(&mut self) {
+        MATERIALIZATION_SCOPE.with(|scope| scope.set(MaterializationScope::Inactive));
+    }
+}
+
+fn scoped_charge(cost: usize) -> Result<()> {
+    MATERIALIZATION_SCOPE.with(|scope| match scope.get() {
+        MaterializationScope::Inactive => Ok(()),
+        MaterializationScope::Exhausted => Err("index request materialization budget exhausted".into()),
+        MaterializationScope::Active(remaining) => match remaining.checked_sub(cost) {
+            Some(next) => {
+                scope.set(MaterializationScope::Active(next));
+                Ok(())
+            }
+            None => {
+                scope.set(MaterializationScope::Exhausted);
+                Err("index request materialization budget exhausted".into())
+            }
+        },
+    })
+}
+
+fn materialization_scope<T>(cap: usize, query: impl FnOnce() -> Result<T>) -> Result<T> {
+    MATERIALIZATION_SCOPE.with(|scope| {
+        if !matches!(scope.get(), MaterializationScope::Inactive) {
+            return Err("nested index materialization budget scope".into());
+        }
+        scope.set(MaterializationScope::Active(cap));
+        Ok::<(), String>(())
+    })?;
+    let _reset = ResetMaterialization;
+    let result = query();
+    if MATERIALIZATION_SCOPE.with(|scope| matches!(scope.get(), MaterializationScope::Exhausted)) {
+        return Err("index request materialization budget exhausted".into());
+    }
+    result
+}
+
+pub(crate) fn with_materialization_budget<T>(query: impl FnOnce() -> Result<T>) -> Result<T> {
+    materialization_scope(MAX_REQUEST_MATERIALIZATION_CHARGE, query)
+}
+
+fn preflight_row(
+    row: &rusqlite::Row<'_>,
+    names: &[String],
+    used: &mut usize,
+) -> Result<()> {
+    let mut next = charge(*used, 64, MAX_MATERIALIZED_CHARGE)?;
+    // Preflight every cell before allocating any owned values for this row.
+    for (i, name) in names.iter().enumerate() {
+        let v = row.get_ref(i).map_err(err)?;
+        let payload = match v {
+            ValueRef::Text(bytes) => {
+                if bytes.len() > MAX_CELL_BYTES {
+                    return Err("index cell budget exhausted".into());
+                }
+                // Lossy UTF-8 conversion can expand an invalid byte to U+FFFD.
+                bytes.len().checked_mul(3).ok_or("index cell budget exhausted")?
+            }
+            _ => 32,
+        };
+        next = charge(next, 64, MAX_MATERIALIZED_CHARGE)?;
+        next = charge(next, name.len(), MAX_MATERIALIZED_CHARGE)?;
+        next = charge(next, payload, MAX_MATERIALIZED_CHARGE)?;
+    }
+    scoped_charge(next - *used)?;
+    *used = next;
+    Ok(())
+}
+
+// Shared typed SQL collection for coverage queries. Preserve the original
+// rusqlite type checks and decoding while admitting each row before copying.
+pub(crate) fn collect_bounded<T, P: rusqlite::Params>(
+    stmt: &mut rusqlite::Statement<'_>,
+    params: P,
+    mut decode: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    if stmt.column_count() > MAX_MATERIALIZED_COLUMNS {
+        return Err("index column budget exhausted".into());
+    }
+    let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let mut rows = stmt.query(params).map_err(err)?;
+    let mut out = Vec::new();
+    let mut used = 0;
+    while let Some(row) = rows.next().map_err(err)? {
+        if out.len() >= MAX_MATERIALIZED_ROWS {
+            return Err("index row budget exhausted".into());
+        }
+        preflight_row(row, &names, &mut used)?;
+        out.push(decode(row).map_err(err)?);
+    }
+    Ok(out)
+}
+
+
 fn to_json(v: ValueRef<'_>) -> Value {
     match v {
         ValueRef::Null => Value::Null,
@@ -84,6 +211,18 @@ impl Target {
 
 const ENTRY_QNAMES: &[&str] = &["main"];
 
+/// Escape SQLite LIKE wildcards so indexed names are matched literally.
+fn like_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 impl<'a> Index<'a> {
     pub fn new(conn: &'a Connection) -> Self {
         Index { conn }
@@ -139,7 +278,9 @@ impl<'a> Index<'a> {
             &[&suffix],
         )?;
         if rows.len() > 1 {
-            return Err(format!("ambiguous source path '{p}'; use the full indexed unit path"));
+            return Err(format!(
+                "ambiguous source path '{p}'; use the full indexed unit path"
+            ));
         }
         Ok(rows.first().map(|r| sv(r, "path").to_string()))
     }
@@ -168,12 +309,23 @@ impl<'a> Index<'a> {
         }
         if let Some((path, rest)) = input.rsplit_once(".atto:") {
             let mut parts = rest.split(':');
-            let line = parts.next().and_then(|s| s.parse::<i64>().ok())
-                .filter(|n| *n > 0).ok_or("invalid source line")?;
-            let col = parts.next().map(|s| {
-                s.parse::<i64>().ok().filter(|n| *n > 0).ok_or("invalid source column")
-            }).transpose()?;
-            if parts.next().is_some() { return Err("invalid source location".into()); }
+            let line = parts
+                .next()
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|n| *n > 0)
+                .ok_or("invalid source line")?;
+            let col = parts
+                .next()
+                .map(|s| {
+                    s.parse::<i64>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or("invalid source column")
+                })
+                .transpose()?;
+            if parts.next().is_some() {
+                return Err("invalid source location".into());
+            }
             let p = format!("{path}.atto");
             if let Some(unit) = self.unit_for_path(&p)? {
                 return Ok(vec![Target::Location { unit, line, col }]);
@@ -182,8 +334,8 @@ impl<'a> Index<'a> {
         }
         if let Some((f, b)) = input.split_once('#') {
             let fq = f.split('/').next().unwrap_or(f);
-            let rows = self.all("SELECT b.key FROM bindings b JOIN functions f ON f.key=b.fn WHERE (f.qname=?1 OR f.key LIKE ?2) AND b.name=?3 ORDER BY b.line",
-                &[&fq, &format!("%::{f}"), &b])?;
+            let rows = self.all("SELECT b.key FROM bindings b JOIN functions f ON f.key=b.fn WHERE (f.qname=?1 OR f.key LIKE ?2 ESCAPE '\\') AND b.name=?3 ORDER BY b.line",
+                &[&fq, &format!("%::{}", like_escape(f)), &b])?;
             return Ok(rows
                 .iter()
                 .map(|r| Target::Binding(sv(r, "key").into()))
@@ -210,23 +362,23 @@ impl<'a> Index<'a> {
         )? {
             out.push(Target::Binding(sv(&r, "key").into()));
         }
-        let fpat = format!("%::field:{input}");
+        let fpat = format!("%::field:{}", like_escape(input));
         for r in self.all(
-            "SELECT DISTINCT field FROM field_refs WHERE field LIKE ?1 ORDER BY field",
+            "SELECT DISTINCT field FROM field_refs WHERE field LIKE ?1 ESCAPE '\\' ORDER BY field",
             &[&fpat],
         )? {
             out.push(Target::Field(sv(&r, "field").into()));
         }
         if out.is_empty() {
-            let pat = format!("%{input}%");
+            let pat = format!("%{}%", like_escape(input));
             for r in self.all(
-                "SELECT key FROM functions WHERE qname LIKE ?1 ORDER BY length(qname) LIMIT 10",
+                "SELECT key FROM functions WHERE qname LIKE ?1 ESCAPE '\\' ORDER BY length(qname) LIMIT 10",
                 &[&pat],
             )? {
                 out.push(Target::Function(sv(&r, "key").into()));
             }
             for r in self.all(
-                "SELECT key FROM bindings WHERE name LIKE ?1 ORDER BY length(name) LIMIT 10",
+                "SELECT key FROM bindings WHERE name LIKE ?1 ESCAPE '\\' ORDER BY length(name) LIMIT 10",
                 &[&pat],
             )? {
                 out.push(Target::Binding(sv(&r, "key").into()));
@@ -888,8 +1040,11 @@ impl<'a> Index<'a> {
             }
             if !backward {
                 // Control dependence: statements under guards that read `n`.
-                let pat = format!("%\"{}\"%", n.replace('"', ""));
-                for gr in self.all("SELECT g.key FROM guards g WHERE g.reads LIKE ?1", &[&pat])? {
+                let pat = format!("%\"{}\"%", like_escape(&n.replace('"', "")));
+                for gr in self.all(
+                    "SELECT g.key FROM guards g WHERE g.reads LIKE ?1 ESCAPE '\\'",
+                    &[&pat],
+                )? {
                     let gk = sv(&gr, "key").to_string();
                     for s in self.all("SELECT s.line, u.path unit FROM sites s JOIN units u ON u.id=s.unit_id WHERE s.guard=?1", &[&gk])? {
                         lines.insert((sv(&s, "unit").to_string(), iv(&s, "line")));
@@ -1042,11 +1197,11 @@ impl<'a> Index<'a> {
                         "payload_from": serde_json::from_str::<Value>(sv(&c, "args")).unwrap_or(Value::Null)}));
                 }
             }
-            let spat = format!("%::actor:{actor}");
-            let spawners: Vec<Value> = self.all("SELECT c.fn, c.line, u.path unit FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee LIKE ?1 AND c.call_kind='spawn'", &[&spat])?
+            let spat = format!("%::actor:{}", like_escape(&actor));
+            let spawners: Vec<Value> = self.all("SELECT c.fn, c.line, u.path unit FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee LIKE ?1 ESCAPE '\\' AND c.call_kind='spawn'", &[&spat])?
                 .iter().map(|c| json!({"from": self.fn_label(sv(c, "fn")).unwrap_or_default(), "at": format!("{}:{}", sv(c, "unit"), iv(c, "line"))})).collect();
-            let fpat = format!("%::field:{actor}.%");
-            let fields = self.all("SELECT field, access, count(*) n FROM field_refs WHERE field LIKE ?1 GROUP BY field, access ORDER BY field", &[&fpat])?;
+            let fpat = format!("%::field:{}.%", like_escape(&actor));
+            let fields = self.all("SELECT field, access, count(*) n FROM field_refs WHERE field LIKE ?1 ESCAPE '\\' GROUP BY field, access ORDER BY field", &[&fpat])?;
             let mut outgoing = Vec::new();
             for k in &keys {
                 for c in self.all("SELECT callee, call_kind, line FROM calls WHERE fn=?1 AND call_kind IN ('send','spawn')", &[k])? {
@@ -1243,4 +1398,29 @@ fn halve_longest(v: &mut Value) -> bool {
     }
     let n = max_len(v);
     n > 1 && truncate_first(v, n)
+}
+
+#[cfg(test)]
+mod like_escape_tests {
+    use super::*;
+
+    #[test]
+    fn like_patterns_treat_wildcards_literally() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let matches = |text: &str, needle: &str| -> bool {
+            let pat = format!("%{}%", like_escape(needle));
+            conn.query_row(
+                "SELECT ?1 LIKE ?2 ESCAPE '\\'",
+                rusqlite::params![text, pat],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(like_escape("a_b%c\\d"), "a\\_b\\%c\\\\d");
+        assert!(matches("owner_field", "owner_field"));
+        assert!(!matches("ownerXfield", "owner_field"));
+        assert!(!matches("1000", "0%"));
+        assert!(matches("100%", "0%"));
+        assert!(matches("a\\b", "a\\b"));
+    }
 }

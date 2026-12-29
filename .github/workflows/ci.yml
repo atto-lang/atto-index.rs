@@ -8,20 +8,44 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Web boundary model and browser asset
         run: |
+          python3 tests/parity/vector_projection.py
+          python3 -O tests/parity/vector_projection.py
           python3 proofs/pr-priority-owner-model.py
-          python3 formal/web_policy_model.py
+          python3 formal/refresh_watchdog_model.py
+          python3 tests/parity/triad_admission.py
+          python3 tests/parity/frozen_inputs.py
+          python3 -O tests/parity/frozen_inputs.py
+          python3 tests/parity/pair_inventory.py
+          python3 -O tests/parity/pair_inventory.py
+          python3 tests/parity/test_extended_inventory.py
+          python3 -O tests/parity/test_extended_inventory.py
+          python3 tests/parity/six_pair_model.py
+          python3 -O tests/parity/six_pair_model.py
+          python3 -B tests/parity/test_pair_digest.py
+          python3 -B -O tests/parity/test_pair_digest.py
+          python3 -B tests/parity/test_profile_plan.py
+          python3 -B -O tests/parity/test_profile_plan.py
+          python3 tests/parity/bounded_process.py
+          python3 -O tests/parity/bounded_process.py
+          python3 proofs/pr-priority-owner-model.py
+          python3 -O tests/parity/triad_admission.py
           node formal/aql_policy_model.mjs
           node formal/coverage_link_model.mjs
           python3 formal/coverage_site_model.py
           python3 formal/refresh_admission_model.py
+          node formal/refresh_atomicity_reference.mjs
           python3 formal/dependency_transaction.py
           python3 formal/dependency_migration_model.py
           python3 -O formal/dependency_migration_model.py
           python3 formal/dependency_sqlite_transitions.py
           python3 formal/dependency_frontier_model.py
-          python3 -O formal/dependency_frontier_model.py
           python3 formal/combined_publication_model.py
+          python3 formal/sqlite_capacity_model.py
+          python3 -O formal/sqlite_capacity_model.py
+          python3 formal/sqlite_busy_model.py
+          python3 -O formal/sqlite_busy_model.py
           python3 formal/dependency_fixed_point_model.py
+          python3 -O formal/dependency_frontier_model.py
           python3 formal/function_retention_model.py
           python3 -O formal/function_retention_model.py
           python3 formal/retention_index_plan.py
@@ -30,20 +54,127 @@ jobs:
           python3 -O formal/retention_key_transfer.py
           python3 formal/retention_independent_key_domains.py
           python3 -O formal/retention_independent_key_domains.py
+          python3 -B formal/pr_dependency_receipt_model.py
+          python3 -B -O formal/pr_dependency_receipt_model.py
+          python3 -B formal/proof_receipt_snapshot_model.py
+          python3 -B -O formal/proof_receipt_snapshot_model.py
+          PYTHONPATH=tools python3 -B -m unittest test_dependency_evidence test_dependency_json test_dependency_depth
+          PYTHONPATH=tools python3 -B -O -m unittest test_dependency_evidence test_dependency_json test_dependency_depth
+          PYTHONPATH=tools python3 -B -m unittest test_interface_projection test_interface_fixture test_revision_inputs
+          PYTHONPATH=tools python3 -B -O -m unittest test_interface_projection test_interface_fixture test_revision_inputs
           python3 formal/dependency_edges.py
           python3 -O formal/dependency_edges.py
+
           python3 -O formal/combined_publication_model.py
           python3 -O formal/dependency_fixed_point_model.py
+
+
+          python3 formal/dependency_dimension_frontier.py
+          python3 -O formal/dependency_dimension_frontier.py
+          python3 formal/dependency_multidimension_frontier.py
+          python3 -O formal/dependency_multidimension_frontier.py
+
+          python3 formal/web_policy_model.py
+
+
           node tests/web_browser.test.js
           node formal/borrow_forwarding_model.mjs
           node formal/source_bound_model.mjs
+      - name: Canonical scalar CFG verification
+        run: |
+          node formal/scalar_cfg_checker_test.mjs
+          node formal/scalar_cfg_execute_test.mjs
+          node formal/scalar_cfg_fingerprint_test.mjs
+          node formal/scalar_cfg_graph_model.mjs
+          node formal/scalar_cfg_fingerprint_cli_test.mjs
+          node formal/scalar_cfg_transitive_test.mjs
+          sudo apt-get update && sudo apt-get install -y z3
+          z3 -smt2 formal/scalar_cfg_fingerprint.smt2 > /tmp/scalar-cfg-proof
+          printf '%s\n' unsat unsat sat unsat sat sat | diff - /tmp/scalar-cfg-proof
+          z3 -smt2 formal/scalar_cfg_transitive.smt2 > /tmp/scalar-cfg-transitive-proof
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/scalar-cfg-transitive-proof
           node formal/straightline_scalar_cfg_semantics.mjs
+      - name: Real SQLite escape sidecar lifecycle
+        run: python3 tests/escape_sqlite_lifecycle.py
+          node formal/ssa_dominance_model.mjs
+          node tests/ssa-evidence-v1.test.mjs
+          node tests/scalar-cfg-ssa-bridge.test.mjs
+          node tests/scalar-cfg-byte-binding.test.mjs
+          node tests/ssa-value-slice-v1.test.mjs
+      - name: Verify five-producer pair inventory
+        run: |
+          sudo apt-get update && sudo apt-get install -y z3
+          z3 -smt2 formal/parity_pair_inventory.smt2 > /tmp/parity-pairs
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/parity-pairs
+          z3 -smt2 formal/parity_seven_inventory.smt2 > /tmp/parity-seven
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/parity-seven
+          z3 -smt2 formal/parity_pair_rank.smt2 > /tmp/parity-rank
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat | diff - /tmp/parity-rank
+      - name: Verify six-producer pair inventory
+        run: |
+          z3 -smt2 formal/six_pair_inventory.smt2 > /tmp/six-parity-pairs
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/six-parity-pairs
+      - name: Prove conditional scalar rewrite and interval admission
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 30s z3 formal/checked-scalar-rewrite-v1.smt2 > "$RUNNER_TEMP/scalar-rewrite.log"
+          cat "$RUNNER_TEMP/scalar-rewrite.log"
+          printf '%s\n' unsat unsat sat sat unsat sat sat sat > "$RUNNER_TEMP/scalar-rewrite-expected.log"
+          diff -u "$RUNNER_TEMP/scalar-rewrite-expected.log" "$RUNNER_TEMP/scalar-rewrite.log"
+
+
       - name: Full-width generation CAS proof
         run: |
           sudo apt-get update && sudo apt-get install -y z3
           z3 -smt2 formal/combined_cas.smt2 > /tmp/combined-cas-results
-          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - /tmp/combined-cas-results
+          printf '%s\n' unsat unsat unsat unsat sat sat sat sat | diff - /tmp/combined-cas-results
+          z3 -smt2 formal/dependency_lower_bound.smt2 > /tmp/dependency-lower-bound-results
+          printf '%s\n' unsat unsat sat sat | diff - /tmp/dependency-lower-bound-results
+          z3 -smt2 formal/interface_projection.smt2 > /tmp/interface-projection-results
+          printf '%s\n' unsat sat sat sat sat | diff - /tmp/interface-projection-results
+          z3 -smt2 formal/revision_inputs.smt2 > /tmp/revision-input-results
+          printf '%s\n' unsat sat sat sat sat sat sat sat sat sat sat | diff - /tmp/revision-input-results
+          z3 -smt2 formal/site_snapshot_pins.smt2 > /tmp/site-snapshot-pins
+          printf '%s\n' unsat unsat unsat unsat sat sat sat sat sat | diff - /tmp/site-snapshot-pins
+
+      - name: Vector reference models
+        run: |
+          python3 formal/vector_provenance_model.py
+          python3 -O formal/vector_provenance_model.py
+          python3 formal/vector_rank_model.py
+          python3 -O formal/vector_rank_model.py
+          node formal/vector_graph_model.mjs
+          node formal/vector_fact_admission.mjs
+          python3 formal/vector_lexical_model.py
+          python3 -O formal/vector_lexical_model.py
+
+
+      - name: Grouped HTAP publication reference
+        run: |
+          python3 formal/htap_grouped_publication.py
+          python3 -O formal/htap_grouped_publication.py
+      - name: Verify HTAP page and count invariants
+        run: |
+          set -euo pipefail
+          timeout 30s z3 formal/htap_reference_page.smt2 > "$RUNNER_TEMP/htap-page.log"
+          diff -u formal/htap_reference_page.expected.txt "$RUNNER_TEMP/htap-page.log"
+          timeout 30s z3 formal/htap_count_invariant.smt2 > "$RUNNER_TEMP/htap-count.log"
+          diff -u formal/htap_count_invariant.expected.txt "$RUNNER_TEMP/htap-count.log"
+          timeout 30s z3 formal/htap_grouped_commit.smt2 > "$RUNNER_TEMP/htap-grouped.log"
+          diff -u formal/htap_grouped_commit.expected.txt "$RUNNER_TEMP/htap-grouped.log"
+      - name: Verify snapshot identity and mixed WAL publication
+        run: |
+          set -euo pipefail
+          timeout 30s z3 formal/htap_snapshot_fence.smt2 > "$RUNNER_TEMP/htap-fence.log"
+          diff -u formal/htap_snapshot_fence.expected.txt "$RUNNER_TEMP/htap-fence.log"
+          python3 formal/htap_mixed_workload.py
+          python3 -O formal/htap_mixed_workload.py
+
       - run: cargo test --release --locked
+      - run: cargo test --manifest-path cli/Cargo.toml --release --locked
       - name: Real database CLI MCP and HTTP equivalence
         run: |
           cargo build --release --locked

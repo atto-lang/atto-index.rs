@@ -39,6 +39,10 @@ fn unchanged_function_rows_survive_changed_unit_and_match_clean(){
     }
     let (_,_,generation)=apply_refresh_with_identity(&mut s,1,&[fixture("pay_v2")],&[],Some("cfg")).unwrap();
     assert_eq!(generation,2);
+    assert_eq!(snapshot(&s,"unit_local_fact_bundles"),snapshot(&clean,"unit_local_fact_bundles"));
+    assert_eq!(s.conn.query_row("SELECT COUNT(*) FROM vectors v JOIN units u ON v.unit_id=u.id WHERE v.source_sha256!=u.sha256 OR v.generation!=u.generation",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    clean.conn.execute("UPDATE vectors SET generation=?1",[generation]).unwrap();
+    assert_eq!(snapshot(&s,"vectors"),snapshot(&clean,"vectors"));
     for table in ["functions","bindings","refs","field_refs","calls","flows","guards","sites","site_keys","function_fact_receipts_v1","unit_fact_receipts"]{
         assert_eq!(snapshot(&s,table),snapshot(&clean,table),"{table}");
     }
@@ -48,7 +52,7 @@ fn unchanged_function_rows_survive_changed_unit_and_match_clean(){
 fn late_insert_failure_does_not_publish_partial_unit_or_receipts(){
     let mut s=Store::open_memory().unwrap();
     apply_refresh_with_identity(&mut s,0,&[fixture("pay")],&[],Some("cfg")).unwrap();
-    let tables=["units","unit_fact_receipts","function_fact_receipts_v1","functions","bindings","refs","field_refs","calls","flows","guards","sites","site_keys"];
+    let tables=["units","vectors","unit_local_fact_bundles","unit_fact_receipts","function_fact_receipts_v1","functions","bindings","refs","field_refs","calls","flows","guards","sites","site_keys"];
     let before:Vec<_>=tables.iter().map(|t|snapshot(&s,t)).collect();
     s.conn.execute_batch("CREATE TRIGGER reject_changed_function BEFORE INSERT ON functions WHEN NEW.key='src/pay.atto::apply_discount/1' BEGIN SELECT RAISE(ABORT,'injected late failure'); END;").unwrap();
     assert!(apply_refresh_with_identity(&mut s,1,&[fixture("pay_v2")],&[],Some("cfg")).is_err());
