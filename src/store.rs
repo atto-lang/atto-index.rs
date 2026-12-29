@@ -294,6 +294,7 @@ impl Store {
         }
         tx.execute_batch(DDL).map_err(err)?;
         tx.execute_batch(crate::diagnostics::DDL).map_err(err)?;
+        tx.execute_batch(crate::package_scopes::DDL).map_err(err)?;
         Self::migrate_dependency_schema_in_tx(&tx)?;
         tx.execute_batch(include_str!("../schema/error_inventory_v1.sql")).map_err(err)?;
         if !has_meta {

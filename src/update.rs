@@ -340,7 +340,9 @@ fn update_inner(
     let same_identity = prior.as_deref() == Some(refresh_identity.as_str());
     let files = scan(root)?;
     let packages = if scoped { crate::package_scopes::capture(root, &files)? } else { Default::default() };
-    let exports = crate::package_scopes::resolve(&packages, &files, &attoc, scratch)?;
+    let (exports, cache) = crate::package_scopes::resolve(
+        &packages, &files, &attoc, scratch, &store.conn, &refresh_identity, opts.force,
+    )?;
     let known: std::collections::BTreeMap<String, (String, String, String, Option<String>)> = {
         let mut st = store
             .conn
@@ -454,7 +456,14 @@ fn update_inner(
             size: f.size,
             mtime_ns: f.mtime_ns,
         });
-        reindexed.push(json!({"unit": f.rel}));
+        let reason = match known.get(&f.rel) {
+            _ if opts.force => "forced",
+            None => "new_unit",
+            Some(_) if !same_identity => "workspace_or_compiler_changed",
+            Some((old, ..)) if old != sha => "source_changed",
+            _ => "unit_compiler_changed",
+        };
+        reindexed.push(json!({"unit": f.rel, "reason": reason}));
     }
     // Recheck the manifest before publication; not an immutable filesystem snapshot.
     let mut recheck = std::collections::BTreeMap::new();
@@ -472,13 +481,14 @@ fn update_inner(
     if compiler_digest(&attoc)? != digest {
         return Err("compiler changed during refresh; retry".into());
     }
-    let (rows, removed, generation, diagnostic_impact) = crate::ingest::refresh_with_exports(
+    let (rows, removed, generation, diagnostic_impact) = crate::ingest::refresh_cached(
         store,
         base,
         &prepared,
         &gone,
         Some(&refresh_identity),
         &exports,
+        &cache,
     )?;
     Ok(json!({
         "root": root.display().to_string(),
@@ -490,6 +500,9 @@ fn update_inner(
         "diagnostic_impact": diagnostic_impact,
         "package_scopes": scoped,
         "namespace_entries": exports.len(),
+        "manifest_cache_hits": cache.hits,
+        "manifests_resolved": packages.len()-cache.hits,
+        "reuse_basis": "matching source content and workspace compiler identity",
         "removed": removed,
         "failed": [],
         "units_reindexed": reindexed,

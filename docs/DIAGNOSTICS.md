@@ -120,3 +120,20 @@ Run `cargo test --locked --release --test diagnostic_live scoped_lookup -- --noc
 to sample the in-memory MCP query against 10,000 synthetic exported units.
 The benchmark checks each result and reports median and p95 for 31 lookups.
 Timing excludes setup, compilation, filesystem I/O and transport overhead.
+
+### Manifest cache and update explanations
+
+Scoped updates still read manifest bytes and check the source inventory.
+A matching workspace, compiler binary and revision, protocol version,
+package directory and manifest digest allow reuse of a stored resolver
+response. The index checks its receipt, decodes the response again and
+revalidates ownership against the current package boundaries. A cache
+receipt detects accidental damage and does not attest a publisher.
+Use `--force` to rerun every resolver. Unscoped updates prune the cache.
+
+The report counts `manifest_cache_hits`, `manifests_resolved` and
+`diagnostic_impact.manifest_cache_writes`. Cache repairs alone do not
+advance the semantic generation. Changed units carry a reason such as
+`new_unit`, `source_changed`, `workspace_or_compiler_changed`,
+`unit_compiler_changed` or `forced`. The compiler identity probe still
+runs once per refresh.

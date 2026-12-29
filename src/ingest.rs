@@ -276,6 +276,13 @@ pub(crate) fn refresh_with_exports(
     store: &mut Store, base: i64, units: &[PreparedUnit], removed: &[String], identity: Option<&str>,
     exports: &crate::package_scopes::Map,
 ) -> Result<(usize,usize,i64,Value)> {
+    refresh_cached(store,base,units,removed,identity,exports,&crate::package_scopes::Cache::default())
+}
+
+pub(crate) fn refresh_cached(
+    store:&mut Store, base:i64, units:&[PreparedUnit], removed:&[String], identity:Option<&str>,
+    exports:&crate::package_scopes::Map, cache:&crate::package_scopes::Cache,
+) -> Result<(usize,usize,i64,Value)> {
     let tx=rusqlite::Transaction::new_unchecked(&store.conn,rusqlite::TransactionBehavior::Immediate).map_err(err)?;
     validate_generation(&tx,base)?;
     let prior=crate::package_scopes::current(&tx)?;
@@ -290,6 +297,8 @@ pub(crate) fn refresh_with_exports(
     let manifest=eligible && !reset && !before.is_empty() &&
         crate::dependency_store::current_in_snapshot(store)?.is_some();
     let (mut rows,deleted,mut generation)=apply_refresh_in_tx(&tx,base,units,removed,identity)?;
+    // Cache-only repairs do not change the semantic generation.
+    let cache_writes=cache.publish(&tx)?;
     let writes=crate::package_scopes::publish(&tx,&prior,exports,&paths)?;
     rows+=writes;
     if writes>0 && generation==base {
@@ -302,6 +311,7 @@ pub(crate) fn refresh_with_exports(
         let after=crate::diagnostic_scope::members(&tx,&paths)?;
         crate::diagnostic_scope::impact(&tx,base,&before,&after,reset,manifest)?
     };
+    report["manifest_cache_writes"]=serde_json::json!(cache_writes);
     report["export_writes"]=serde_json::json!(writes);
     tx.commit().map_err(err)?;
     Ok((rows,deleted,generation,report))
