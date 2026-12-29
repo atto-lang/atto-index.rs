@@ -1,0 +1,25 @@
+name: Escape reference maximum inventory
+on:
+  pull_request:
+    paths: ['src/escape_reference.rs','src/lib.rs','.github/workflows/escape-reference-max-inventory.yml']
+  push:
+    branches: [main]
+    paths: ['src/escape_reference.rs','src/lib.rs','.github/workflows/escape-reference-max-inventory.yml']
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact crate module tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          cargo test --locked --lib escape_reference::tests -- --nocapture | tee "$RUNNER_TEMP/log"
+          grep -Fx 'ESCAPE_MAXIMUM_INVENTORY_PASS nodes=65536 edges=262144 roots=262144 boundaries=7 complete_partial=2 malformed=2' "$RUNNER_TEMP/log"
+          git diff --exit-code HEAD --

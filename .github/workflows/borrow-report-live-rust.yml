@@ -1,0 +1,50 @@
+name: Live Rust ownership event replay
+on:
+  pull_request:
+    paths:
+      - 'formal/borrow_report_admission.mjs'
+      - 'tests/borrow-report-admission.test.mjs'
+      - 'tests/borrow-report-live-rust.test.mjs'
+      - 'formal/borrow_event_replay.mjs'
+      - 'formal/borrow_event_replay_test.mjs'
+      - '.github/workflows/borrow-report-live-rust.yml'
+permissions:
+  contents: read
+jobs:
+  borrow-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      RUST_HEAD: '92e4640ade1cb3efcd9d59124ee7705a30b6ce28'
+      RUST_TREE: '33caec13febff27a6aa78909272751566e71c8fc'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Verify exact head and admission controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          node formal/borrow_event_replay_test.mjs
+          node 'tests/borrow-report-admission.test.mjs'
+      - name: Build pinned public Rust compiler and replay actual reports
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/compiler"
+          git init -q "$root"
+          git -C "$root" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git "$RUST_HEAD"
+          git -C "$root" checkout --detach FETCH_HEAD
+          test "$(git -C "$root" rev-parse HEAD)" = "$RUST_HEAD"
+          test "$(git -C "$root" rev-parse 'HEAD^{tree}')" = "$RUST_TREE"
+          test -z "$(git -C "$root" status --porcelain)"
+          cargo build --locked --manifest-path "$root/Cargo.toml" --bin attoc --target-dir "$RUNNER_TEMP/target"
+          node 'tests/borrow-report-live-rust.test.mjs' "$RUNNER_TEMP/target/debug/attoc" "$RUST_HEAD" | tee "$RUNNER_TEMP/borrow.log"
+          grep -Fx 'LIVE_RUST_BORROW_REPLAY_PASS fixtures=11 accepts=5 rejects=4 unavailable=2 RECORDED_EVENTS_ONLY' "$RUNNER_TEMP/borrow.log"
