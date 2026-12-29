@@ -64,3 +64,51 @@ for(const mutate of mutants){
 }
 need(accepted===576&&rejected===22,'inventory');
 console.log('NESTED_LOOP_ADMISSION_PASS accepted='+accepted+' rejected='+rejected+' CONDITIONAL_MODEL_ONLY');
+
+/* The model identifies roles by SSA edges, not by serialization order or numeric IDs. */
+function relabelNested(doc,rotation,reverse,mode){
+ const f=doc.functions[0], total=f.blocks.reduce((n,b)=>n+b.params.length+b.ops.length,0);
+ const value=id=>mode===0?(id+5)%total:total-1-id;
+ const block=id=>'label_'+id.slice(1);
+ f.entry=block(f.entry);
+ for(const b of f.blocks){
+  b.id=block(b.id);
+  for(const p of b.params)p.id=value(p.id);
+  for(const op of b.ops){
+   op.id=value(op.id);
+   for(const key of ['left','right'])if(Object.hasOwn(op,key))op[key]=value(op[key]);
+  }
+  const t=b.term;
+  if(t.op==='return')t.value=value(t.value);
+  if(t.op==='branch')t.condition=value(t.condition);
+  const edges=t.op==='jump'?[t.edge]:t.op==='branch'?[t.yes,t.no]:[];
+  for(const edge of edges){edge.target=block(edge.target);edge.args=edge.args.map(value);}
+ }
+ f.blocks=f.blocks.slice(rotation).concat(f.blocks.slice(0,rotation));
+ if(reverse)f.blocks.reverse();
+ return value;
+}
+let relabelAccepted=0,relabelRejected=0;
+for(const o of perm([0,1,2]))for(const k of perm([0,1,2,3]))
+for(const ci of [false,true])for(const co of [false,true])
+for(let rotation=0;rotation<7;rotation++)for(const reverse of [false,true])for(const mode of [0,1]){
+ const doc=fixture(o,k,ci,co),value=relabelNested(doc,rotation,reverse,mode);
+ const r=admitNestedLoop(doc);
+ need(r.outer.header==='label_1'&&r.inner.header==='label_3','block identity after relabel');
+ need(r.outer.counter===value(3+o.indexOf(2))&&r.outer.bound===value(3+o.indexOf(0))&&r.inner.counter===value(8+k.indexOf(3))&&r.inner.bound===value(8+k.indexOf(1)),'renamed role identity');
+ need(r.outer.increment===value(16)&&r.inner.increment===value(14)&&r.inner.reset===value(7),'renamed transition identity');
+ need(r.check_elision===false&&r.evidence==='model_only'&&r.preconditions.every(p=>p.status==='unproven'),'conditional scope after relabel');
+ relabelAccepted++;
+}
+for(const mutate of mutants)for(let rotation=0;rotation<7;rotation++)
+for(const reverse of [false,true])for(const mode of [0,1]){
+ const doc=fixture([0,1,2],[0,1,2,3],false,false);
+ mutate(doc.functions[0].blocks);
+ relabelNested(doc,rotation,reverse,mode);
+ let rejected=false;
+ try{admitNestedLoop(doc)}catch{rejected=true;}
+ need(rejected,'mutant accepted after relabel '+relabelRejected);
+ relabelRejected++;
+}
+need(relabelAccepted===16128&&relabelRejected===616,'relabel inventory');
+console.log('NESTED_LOOP_RELABEL_PASS accepted='+relabelAccepted+' rejected='+relabelRejected+' CONDITIONAL_MODEL_ONLY');

@@ -36,6 +36,7 @@ jobs:
           git log -1 --format='%H %T'
           node 'tests/gradual-nested-loop-admission.test.mjs' | tee "$RUNNER_TEMP/admission.log"
           grep -Fx 'NESTED_LOOP_ADMISSION_PASS accepted=576 rejected=22 CONDITIONAL_MODEL_ONLY' "$RUNNER_TEMP/admission.log"
+          grep -Fx 'NESTED_LOOP_RELABEL_PASS accepted=16128 rejected=616 CONDITIONAL_MODEL_ONLY' "$RUNNER_TEMP/admission.log"
           sudo apt-get update
           sudo apt-get install -y z3
           z3 -smt2 formal/gradual_nested_unit_loop.smt2 > "$RUNNER_TEMP/nested.actual" 2> "$RUNNER_TEMP/nested.stderr"

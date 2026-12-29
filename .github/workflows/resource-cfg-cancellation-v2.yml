@@ -1,0 +1,33 @@
+name: Cancellation resource CFG (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'formal/resource_cfg_checker.mjs'
+      - 'formal/resource_cfg_checker_test.mjs'
+      - 'formal/resource_cfg_cancellation_v2*.mjs'
+      - 'formal/resource_cfg_suspension_census_test.mjs'
+      - 'formal/resource_early_drop_candidate*.mjs'
+      - 'formal/resource_future_uses*.mjs'
+      - '.github/workflows/resource-cfg-cancellation-v2.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute both resource CFG profiles at exact head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node formal/resource_cfg_checker_test.mjs
+          node formal/resource_cfg_cancellation_v2_test.mjs | grep -Fx '{"cases":9261,"accepted":8,"denied":9253,"negative_controls":7}'
+          node formal/resource_cfg_suspension_census_test.mjs | grep -Fx '{"cases":256,"retained":1024,"missing_cleanup_rejected":255}'
+          node formal/resource_early_drop_candidate_test.mjs | grep -Fx '{"cases":1728,"candidates":96,"unchanged":1632,"moved":114,"negative_controls":7}'
+          node formal/resource_future_uses_test.mjs | grep -Fx '{"cases":1024,"entries":3072,"cleanupOnly":384,"move_control":1,"invalid_cleanup_control":1}'
