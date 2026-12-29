@@ -298,13 +298,17 @@ pub(crate) fn attoc_version(
 }
 
 pub fn update(store: &mut Store, opts: &UpdateOptions) -> Result<Value> {
+    update_with_scopes(store, opts, false)
+}
+
+pub fn update_with_scopes(store: &mut Store, opts: &UpdateOptions, scoped: bool) -> Result<Value> {
     let t0 = Instant::now();
     let root = opts
         .root
         .canonicalize()
         .map_err(|e| format!("{}: {e}", opts.root.display()))?;
     let scratch = ScratchDir::new("atto-index")?;
-    update_inner(store, opts, &root, scratch.path(), t0)
+    update_inner(store, opts, &root, scratch.path(), t0, scoped)
 }
 
 fn update_inner(
@@ -313,6 +317,7 @@ fn update_inner(
     root: &Path,
     scratch: &Path,
     t0: Instant,
+    scoped: bool,
 ) -> Result<Value> {
     let attoc = resolve_attoc(&opts.attoc)?;
     let digest = compiler_digest(&attoc)?;
@@ -334,6 +339,8 @@ fn update_inner(
         .map_err(err)?;
     let same_identity = prior.as_deref() == Some(refresh_identity.as_str());
     let files = scan(root)?;
+    let packages = if scoped { crate::package_scopes::capture(root, &files)? } else { Default::default() };
+    let exports = crate::package_scopes::resolve(&packages, &files, &attoc, scratch)?;
     let known: std::collections::BTreeMap<String, (String, String, String, Option<String>)> = {
         let mut st = store
             .conn
@@ -454,7 +461,7 @@ fn update_inner(
     for f in scan(root)? {
         recheck.insert(f.rel, hex_sha256(&read_bounded(&f.abs, SOURCE_LIMIT)?));
     }
-    if recheck != manifest {
+    if recheck != manifest || (scoped && packages != crate::package_scopes::capture(root, &files)?) {
         return Err("workspace changed during refresh; retry".into());
     }
     let gone: Vec<String> = known
@@ -465,12 +472,13 @@ fn update_inner(
     if compiler_digest(&attoc)? != digest {
         return Err("compiler changed during refresh; retry".into());
     }
-    let (rows, removed, generation, diagnostic_impact) = crate::ingest::refresh_report(
+    let (rows, removed, generation, diagnostic_impact) = crate::ingest::refresh_with_exports(
         store,
         base,
         &prepared,
         &gone,
         Some(&refresh_identity),
+        &exports,
     )?;
     Ok(json!({
         "root": root.display().to_string(),
@@ -480,6 +488,8 @@ fn update_inner(
         "reindexed": reindexed.len(),
         "rows_written": rows,
         "diagnostic_impact": diagnostic_impact,
+        "package_scopes": scoped,
+        "namespace_entries": exports.len(),
         "removed": removed,
         "failed": [],
         "units_reindexed": reindexed,

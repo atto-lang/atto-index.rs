@@ -38,7 +38,7 @@ USAGE
   atto-index vector related DB REPO_ID COMMIT DIM KIND KEY K
   atto-index vector graph DB REPO_ID COMMIT DIM KIND KEY DEPTH LIMIT
   atto-index vector edges DB REPO_ID COMMIT DIM K
-  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR [--resolution-commit OID] [--candidate-db NEW_FILE]\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
+  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR [--resolution-commit OID] [--candidate-db NEW_FILE]\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force] [--package-scopes]
 
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--generated PATTERN]...
@@ -783,7 +783,7 @@ fn run() -> Result<Value, String> {
                     .clamp(1, update::MAX_JOBS),
             };
             let mut store = Store::open(&db_for(&root))?;
-            update::update(
+            update::update_with_scopes(
                 &mut store,
                 &update::UpdateOptions {
                     root,
@@ -795,6 +795,7 @@ fn run() -> Result<Value, String> {
                     force: a.has("--force"),
                     compiler_git_sha: a.get("--compiler-git-sha").map(str::to_string),
                 },
+                a.has("--package-scopes"),
             )
         }
         "pr" => {

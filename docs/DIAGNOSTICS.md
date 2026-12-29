@@ -83,3 +83,35 @@ The integration fixture `tests/fixtures/checked_overflow.jsonl` comes from
 the Rust parser and checker with a test version label. Two expressions in
 `scale` yield two sites on line 2. An exact call from `main` yields one
 candidate at line 4 only when transitive lookup is requested.
+
+## Manifest entry scopes
+
+Run `atto-index update ROOT --package-scopes --attoc PATH` with a compiler
+supporting `attoc --index-scopes MANIFEST OUT`. Keep the option enabled
+on subsequent updates. An ordinary update removes these optional labels.
+The index stages bounded regular .atto.pkg.toml files under the workspace,
+checks the compiler's digest against each snapshot and rechecks the inputs
+before publication. The compiler emits a tab-separated atto-index-scopes-v1
+header with manifest SHA-256 and package@version, followed by namespace
+and entry path pairs. The compiler's local package parser determines validity.
+
+Only explicitly exported entry files receive labels. No directory inference
+or linked dependency resolution is performed. A nearer package boundary
+prevents an outer package claiming that entry. Duplicate package identities,
+missing entries and symlink manifests fail the update. Declaration scopes
+from the compiler take precedence over entry labels. Manifest-only changes
+update the affected labels and advance the database generation without
+recompiling unchanged units. Fact receipts continue to identify compiler
+facts. Pin the query generation to include the current labels.
+
+Example request for an exported entry containing an actor
+
+```json
+{"code":"E_HEAP_EXHAUSTED","package":"org.demo.db@1.2.3","namespace":"worker","actor":"Worker"}
+```
+
+The actor filter uses the recorded function owner and applies to returned
+sites, including candidate callers. It does not traverse actor messages.
+The Rust Wasm producer also records checked integer negation as
+E_INT_OVERFLOW, and string concatenation and checked class construction
+as possible E_HEAP_EXHAUSTED sites. These codes denote candidates only.

@@ -269,22 +269,40 @@ pub fn apply_refresh_with_identity(store:&mut Store,base:i64,units:&[PreparedUni
 pub fn refresh_report(
     store: &mut Store, base: i64, units: &[PreparedUnit], removed: &[String], identity: Option<&str>,
 ) -> Result<(usize,usize,i64,Value)> {
+    refresh_with_exports(store,base,units,removed,identity,&crate::package_scopes::Map::new())
+}
+
+pub(crate) fn refresh_with_exports(
+    store: &mut Store, base: i64, units: &[PreparedUnit], removed: &[String], identity: Option<&str>,
+    exports: &crate::package_scopes::Map,
+) -> Result<(usize,usize,i64,Value)> {
     let tx=rusqlite::Transaction::new_unchecked(&store.conn,rusqlite::TransactionBehavior::Immediate).map_err(err)?;
     validate_generation(&tx,base)?;
-    let paths=units.iter().map(|u|u.unit.path.as_str()).chain(removed.iter().map(String::as_str)).collect();
+    let prior=crate::package_scopes::current(&tx)?;
+    let mut paths:std::collections::BTreeSet<_>=units.iter().map(|u|u.unit.path.as_str()).chain(removed.iter().map(String::as_str)).collect();
+    for path in prior.keys().chain(exports.keys()) {
+        if prior.get(path)!=exports.get(path) { paths.insert(path.as_str()); }
+    }
     let before=crate::diagnostic_scope::members(&tx,&paths)?;
     let old:Option<String>=tx.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
     let reset=identity.is_none() || old.as_deref()!=identity;
     let eligible:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM dep_snapshot_v1 WHERE singleton=1 AND fact_generation=?1)",[base],|r|r.get(0)).map_err(err)?;
     let manifest=eligible && !reset && !before.is_empty() &&
         crate::dependency_store::current_in_snapshot(store)?.is_some();
-    let (rows,deleted,generation)=apply_refresh_in_tx(&tx,base,units,removed,identity)?;
-    let report=if base==generation {
+    let (mut rows,deleted,mut generation)=apply_refresh_in_tx(&tx,base,units,removed,identity)?;
+    let writes=crate::package_scopes::publish(&tx,&prior,exports,&paths)?;
+    rows+=writes;
+    if writes>0 && generation==base {
+        generation=successor(base)?;
+        tx.execute("UPDATE meta SET value=?1 WHERE key='generation'",[generation.to_string()]).map_err(err)?;
+    }
+    let mut report=if base==generation {
         serde_json::json!({"scope_count":0,"scopes":[],"complete":false})
     } else {
         let after=crate::diagnostic_scope::members(&tx,&paths)?;
         crate::diagnostic_scope::impact(&tx,base,&before,&after,reset,manifest)?
     };
+    report["export_writes"]=serde_json::json!(writes);
     tx.commit().map_err(err)?;
     Ok((rows,deleted,generation,report))
 }
@@ -407,6 +425,7 @@ fn insert_unit(
             [u], |r| r.get(0)).optional().map_err(err)?
     } else { None };
     if let Some(uid) = keep {
+        tx.execute("DELETE FROM diagnostic_exports WHERE unit_id=?1", [uid]).map_err(err)?;
         for table in UNIT_PROJECTIONS {
             tx.prepare_cached(&format!("DELETE FROM {table} WHERE unit_id=?1"))
                 .map_err(err)?.execute([uid]).map_err(err)?;

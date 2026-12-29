@@ -270,3 +270,17 @@ fn rust_checked_overflow_stream_round_trips_through_both_queries() {
     assert_eq!(calls["items"][0]["code"], "E_INT_OVERFLOW");
     assert_eq!(calls["complete"], false);
 }
+
+#[test]
+fn actor_filter_uses_the_checked_declaration_owner() {
+    let mut s = Store::open_memory().unwrap();
+    let mut u = fixture("a.atto", "a\nb", "org.a", "E_A");
+    u.records[0]["owner"] = json!("actor:Worker");
+    u.records[2]["owner"] = json!("class:Worker");
+    replace_unit(&mut s, &u, Some("a\nb"), 3, 0).unwrap();
+    let out = query(&s, json!({"actor":"Worker","code":"E_A","transitive":true}));
+    assert_eq!(out["items"][0]["actor"], "Worker");
+    assert!(out["items"].as_array().unwrap().iter().all(|r|r["line"]==1));
+    let miss = query(&s, json!({"actor":"Worker","unit":"a.atto","line":2,"transitive":true}));
+    assert_eq!(miss["items"], json!([]));
+}

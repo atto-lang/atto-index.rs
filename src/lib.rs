@@ -102,6 +102,7 @@ pub mod decision_provider;
 
 /// Host-side semantic scope invalidation planner.
 pub mod diagnostic_scope;
+mod package_scopes;
 
 /// Candidate persistent diagnostic edge index.
 pub mod diagnostic_edges;

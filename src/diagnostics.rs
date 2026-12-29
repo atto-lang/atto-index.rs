@@ -8,12 +8,21 @@ pub const TOOL: &str = "atto_index_diagnostics";
 pub(crate) const DDL: &str = "
 CREATE INDEX IF NOT EXISTS diagnostic_exact_callers ON calls(unit_id,callee,fn,line,col)
  WHERE call_kind='call' AND certainty='EXACT' AND line>0;
+CREATE TABLE IF NOT EXISTS diagnostic_exports (
+  unit_id INTEGER PRIMARY KEY REFERENCES unit_fact_receipts(unit_id) ON DELETE CASCADE,
+  package TEXT NOT NULL, namespace TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS diagnostic_members (
   unit_id INTEGER NOT NULL REFERENCES unit_fact_receipts(unit_id) ON DELETE CASCADE,
   decl TEXT NOT NULL, package TEXT NOT NULL, namespace TEXT NOT NULL,
   fingerprints TEXT NOT NULL, receipt TEXT NOT NULL,
   PRIMARY KEY(unit_id,decl)
 ) WITHOUT ROWID;
+CREATE VIEW IF NOT EXISTS diagnostic_resolved_members AS
+SELECT m.unit_id,m.decl,m.fingerprints,m.receipt,
+    coalesce(nullif(m.package,''),p.package,'') AS package,
+    coalesce(nullif(m.namespace,''),p.namespace,'') AS namespace
+FROM diagnostic_members m LEFT JOIN diagnostic_exports p ON m.unit_id=p.unit_id;
 CREATE INDEX IF NOT EXISTS diagnostic_scope_lookup ON diagnostic_members(package,namespace,decl);
 CREATE TABLE IF NOT EXISTS diagnostic_observations (
   unit_id INTEGER NOT NULL, decl TEXT NOT NULL, line INTEGER NOT NULL CHECK(line>=0),
@@ -266,7 +275,7 @@ pub fn tool() -> Value {
     json!({"name":TOOL,"description":"Partial compiler diagnostics by code or by unit and line. Pin generation for subsequent pages.",
         "inputSchema":{"type":"object","additionalProperties":false,"properties":{
             "code":{"type":"string"},"unit":{"type":"string"},"line":{"type":"integer","minimum":1},
-            "package":{"type":"string"},"namespace":{"type":"string"},"transitive":{"type":"boolean"},
+            "package":{"type":"string"},"namespace":{"type":"string"},"actor":{"type":"string"},"transitive":{"type":"boolean"},
             "generation":{"type":"integer","minimum":0},"offset":{"type":"integer","minimum":0},
             "limit":{"type":"integer","minimum":1,"maximum":100}},
             "oneOf":[{"required":["code"]},{"required":["unit","line"]}]}})
@@ -281,6 +290,7 @@ pub fn admit(a: &Value) -> Result<()> {
             "code",
             "package",
             "namespace",
+            "actor",
             "transitive",
             "generation",
             "offset",
@@ -297,7 +307,7 @@ pub fn admit(a: &Value) -> Result<()> {
         }
         _ => return Err("supply code or unit and line".into()),
     }
-    for k in ["package", "namespace"] {
+    for k in ["package", "namespace", "actor"] {
         if a.get(k).is_some() {
             field(a, k)?;
         }
@@ -344,17 +354,20 @@ pub(crate) fn query(store: &Store, a: &Value) -> Result<Value> {
             UNION ALL SELECT unit_id,decl,line,col,code,'observed' FROM diagnostic_observations {seed}
             {step})
             SELECT u.path,w.line,w.col,w.code,w.relation,w.decl,m.package,m.namespace,
-                   u.sha256,u.compiler,r.fact_sha256,m.receipt,m.fingerprints
+                   u.sha256,u.compiler,r.fact_sha256,m.receipt,m.fingerprints,
+                   CASE WHEN substr(f.owner,1,6)='actor:' THEN substr(f.owner,7) END AS actor_name
             FROM walk w JOIN units u ON u.id=w.unit_id
             JOIN unit_fact_receipts r ON r.unit_id=u.id
-            JOIN diagnostic_members m ON m.unit_id=u.id AND m.decl=w.decl
-            WHERE (:path IS NULL OR (u.path=:path AND w.line=:line))
+            JOIN diagnostic_resolved_members m ON m.unit_id=u.id AND m.decl=w.decl
+            LEFT JOIN functions f ON f.key=w.decl AND f.unit_id=w.unit_id
+            WHERE (:actor IS NULL OR f.owner='actor:'||:actor)
+            AND (:path IS NULL OR (u.path=:path AND w.line=:line))
             AND (:code IS NULL OR w.code=:code)
             AND (:pkg IS NULL OR m.package=:pkg) AND (:ns IS NULL OR m.namespace=:ns)
             ORDER BY u.path,w.line,w.col,w.code,w.relation,w.decl LIMIT :lim OFFSET :off");
         let mut st=s.conn.prepare(&sql).map_err(err)?;
         let mut rows=st.query(rusqlite::named_params!{":code":code,":path":path,":line":a["line"].as_i64(),
-            ":pkg":a["package"].as_str(),":ns":a["namespace"].as_str(),":lim":limit+1,":off":offset}).map_err(err)?;
+            ":actor":a["actor"].as_str(),":pkg":a["package"].as_str(),":ns":a["namespace"].as_str(),":lim":limit+1,":off":offset}).map_err(err)?;
         let mut items=vec![];
         let mut next=None;
         while let Some(r)=rows.next().map_err(err)? {
@@ -366,6 +379,7 @@ pub(crate) fn query(store: &Store, a: &Value) -> Result<Value> {
             items.push(json!({"unit":string(0)?,"line":Some(r.get::<_,i64>(1).map_err(err)?).filter(|v|*v>0),
                 "col":r.get::<_,i64>(2).map_err(err)?,"code":string(3)?,"relation":string(4)?,
                 "declaration":string(5)?,"package":string(6)?,"namespace":string(7)?,
+                "actor":r.get::<_,Option<String>>(13).map_err(err)?,
                 "compiler":string(9)?,"receipt":string(10)?,"fingerprints":hashes}));
         }
         let out=json!({"generation":generation,"complete":false,"proof_available":false,

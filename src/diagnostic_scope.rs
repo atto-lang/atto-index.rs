@@ -173,7 +173,7 @@ pub(crate) fn members(db: &Connection, paths: &BTreeSet<&str>) -> Result<Members
     let mut st = db
         .prepare(
             "SELECT m.package,m.namespace,m.decl,m.fingerprints
-        FROM units u JOIN diagnostic_members m ON u.id=m.unit_id
+        FROM units u JOIN diagnostic_resolved_members m ON u.id=m.unit_id
         WHERE u.path=?1 AND m.decl<>''",
         )
         .map_err(err)?;
