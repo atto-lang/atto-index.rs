@@ -339,18 +339,39 @@ fn a7_same_stat_changed_content_is_stale() {
 
 #[test]
 fn opposite_guard_text_in_distinct_functions_is_not_an_infeasibility_proof() {
-    let mut s=Store::open_memory().unwrap();
-    ingest(&mut s,"pay.jsonl","src/pay.atto");
-    s.conn.execute("UPDATE guards SET text='flag' WHERE text IN ('amount <= 0','value > 100')",[]).unwrap();
-    let p=Index::new(&s.conn).paths("src/pay.atto:7",None,&[],10,30).unwrap();
-    let paths=p["paths"].as_array().unwrap();
-    assert!(paths.iter().any(|p|p["opposite_text_hints"].as_array().unwrap().iter().any(|v|v=="flag")));
-    assert!(paths.iter().all(|p|p["feasibility"]=="structural"));
+    let mut s = Store::open_memory().unwrap();
+    ingest(&mut s, "pay.jsonl", "src/pay.atto");
+    s.conn
+        .execute(
+            "UPDATE guards SET text='flag' WHERE text IN ('amount <= 0','value > 100')",
+            [],
+        )
+        .unwrap();
+    let p = Index::new(&s.conn)
+        .paths("src/pay.atto:7", None, &[], 10, 30)
+        .unwrap();
+    let paths = p["paths"].as_array().unwrap();
+    assert!(paths.iter().any(|p| p["opposite_text_hints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "flag")));
+    assert!(paths.iter().all(|p| p["feasibility"] == "structural"));
 }
 #[test]
-fn local_mcp_does_not_promote_lineage_to_equality(){
-    let mut s=Store::open_memory().unwrap();ingest(&mut s,"pay.jsonl","src/pay.atto");
-    let r=atto_index::mcp::call_tool(&s,None,"atto_index_related",&serde_json::json!({"target":"process#payable","direction":"up"})).unwrap();
+fn local_mcp_does_not_promote_lineage_to_equality() {
+    let mut s = Store::open_memory().unwrap();
+    ingest(&mut s, "pay.jsonl", "src/pay.atto");
+    let r = atto_index::mcp::call_tool(
+        &s,
+        None,
+        "atto_index_related",
+        &serde_json::json!({"target":"process#payable","direction":"up"}),
+    )
+    .unwrap();
     assert!(!r["related"].as_array().unwrap().is_empty());
-    assert!(r["related"].as_array().unwrap().iter().all(|v|matches!(v["relation"].as_str(),Some("DIRECT_FLOW"|"RETURN_FLOW"|"DERIVED"))));
+    assert!(r["related"].as_array().unwrap().iter().all(|v| matches!(
+        v["relation"].as_str(),
+        Some("DIRECT_FLOW" | "RETURN_FLOW" | "DERIVED")
+    )));
 }

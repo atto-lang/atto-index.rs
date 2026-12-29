@@ -1,0 +1,157 @@
+name: Gradual four-backend arithmetic parity (public pinned sources)
+on:
+  pull_request:
+    paths:
+      - 'tools/gradual-live-call-smt.mjs'
+      - 'formal/gradual_call_smt.mjs'
+      - 'tools/gradual-scalar-live-parity.mjs'
+      - 'tools/gradual-scalar-audit.mjs'
+      - 'formal/gradual_scalar_audit.mjs'
+      - 'formal/scalar_cfg_checker.mjs'
+      - '.github/workflows/gradual-live-public-quad.yml'
+permissions:
+  contents: read
+jobs:
+  public-quad:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      RUST_HEAD: '92e4640ade1cb3efcd9d59124ee7705a30b6ce28'
+      RUST_TREE: '33caec13febff27a6aa78909272751566e71c8fc'
+      LLVM_HEAD: 'd83bda4941c162c189291ad363f80b46d2553d9d'
+      LLVM_TREE: '88bd73f8acfff3a83d38e8e86e22b33cc8ed74f4'
+      CLIF_HEAD: 'bf06d38448428f75a667f89f260c57246e2daa92'
+      CLIF_TREE: '6738b0558ba559638f182740f7b61ea5b0fea305'
+      JS_HEAD: '4d943d8f5e42325222e0ab8a0cbb68b96b188f9a'
+      JS_TREE: 'e3048d2dec0af9d21bf187698d1c43c4855213d4'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Fetch only pinned public compiler trees without credentials
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          fetch_public() {
+            local repo="$1" sha="$2" tree="$3" path="$4"
+            git init -q "$path"
+            git -C "$path" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 "https://github.com/atto-lang/$repo.git" "$sha"
+            git -C "$path" checkout --detach FETCH_HEAD
+            test "$(git -C "$path" rev-parse HEAD)" = "$sha"
+            test "$(git -C "$path" rev-parse 'HEAD^{tree}')" = "$tree"
+            test -z "$(git -C "$path" status --porcelain)"
+            printf 'PUBLIC_COMPILER_PIN %s %s %s\n' "$repo" "$sha" "$tree"
+          }
+          fetch_public atto-source.rs "$RUST_HEAD" "$RUST_TREE" "$RUNNER_TEMP/atto-rust"
+          fetch_public atto-source.js "$JS_HEAD" "$JS_TREE" "$RUNNER_TEMP/atto-js"
+          fetch_public atto-source.llvm "$LLVM_HEAD" "$LLVM_TREE" "$RUNNER_TEMP/atto-llvm"
+          fetch_public atto-source.cranelift "$CLIF_HEAD" "$CLIF_TREE" "$RUNNER_TEMP/atto-clif"
+      - name: Install LLVM toolchain and build actual native compiler
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang llvm-dev
+          cmake -S "$RUNNER_TEMP/atto-llvm" -B "$RUNNER_TEMP/atto-llvm-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build "$RUNNER_TEMP/atto-llvm-build" --target oreslang-llvmc --parallel 2
+      - name: Build actual Rust compiler and execute exact-source differential guests
+        run: |
+          set -euo pipefail
+          rustc --version
+          node --version
+          cargo build --locked --manifest-path "$RUNNER_TEMP/atto-rust/Cargo.toml" --bin attoc --target-dir "$RUNNER_TEMP/atto-rust-target"
+          node tools/gradual-scalar-live-parity.mjs "$RUNNER_TEMP/atto-rust-target/debug/attoc" "$RUNNER_TEMP/atto-js/bin/oreslang-jsc.mjs" "$RUNNER_TEMP/atto-llvm-build/oreslang-llvmc" "$(command -v clang)" | tee "$RUNNER_TEMP/atto-live-parity.json"
+          node --input-type=module - "$RUNNER_TEMP/atto-live-parity.json" <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const r=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+          assert.equal(r.status,'LOCAL_SELECTED_PROFILE_EXECUTED');
+          assert.equal(r.check_elision,false);
+          assert.deepEqual(r.fixtures.map(f=>f.fixture),['add','subtract','multiply','intermediate']);
+          for(const f of r.fixtures) {
+            const want=f.fixture==='intermediate'?'overflow':42;
+            assert.equal(f.rust.guest_result,want);
+            assert.equal(f.js.guest_result,want);
+            assert.equal(f.rust.model_agreement,'MODEL_AGREEMENT_ONLY');
+            assert.equal(f.llvm.source_sha256,f.source_sha256);
+            assert.equal(f.llvm.op,f.rust.op);
+            assert.equal(f.llvm.result,'unknown');
+            assert.deepEqual(f.llvm.native.map(n=>[n.optimization,n.guest_result]),[['-O0',want],['-O2',want]]);
+          }
+          console.log('LIVE_TRIPLE_EXECUTED fixtures=4 guests=16 rust_model_comparisons=4');
+          JS
+      - name: Execute same-source Cranelift CFG and linked object guests
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path "$RUNNER_TEMP/atto-clif/Cargo.toml" --target-dir "$RUNNER_TEMP/atto-clif-target" --bin orescranelift linked_native::aot_objects::tests::gradual_combined_cfg_and_linked_aot -- --nocapture | tee "$RUNNER_TEMP/combined-aot.log"
+          grep -Fx 'GRADUAL_COMBINED_CFG_AOT_PASS fixtures=4 native_executions=8' "$RUNNER_TEMP/combined-aot.log"
+          node --input-type=module - "$RUNNER_TEMP/atto-live-parity.json" "$RUNNER_TEMP/combined-aot.log" <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const report=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+          const lines=fs.readFileSync(process.argv[3],'utf8').split(/\r?\n/).filter(x=>x.startsWith('GRADUAL_COMBINED_CFG_AOT fixture='));
+          assert.equal(lines.length,4);
+          for(const f of report.fixtures) {
+            const status=f.fixture==='intermediate'?1:0;
+            const out=status===1?-99:42;
+            assert.equal(lines.filter(x=>x===`GRADUAL_COMBINED_CFG_AOT fixture=${f.fixture} source_sha256=${f.source_sha256} status=${status} output=${out}`).length,1);
+          }
+          console.log('LIVE_QUAD_EXECUTED fixtures=4 guests=24 rust_model_comparisons=4 clif_same_source_native=8');
+          JS
+      - name: Independently verify full Cranelift compiler-emitted CFGs
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path "$RUNNER_TEMP/atto-clif/Cargo.toml" --target-dir "$RUNNER_TEMP/atto-clif-target" --bin orescranelift
+          node --input-type=module - "$RUNNER_TEMP/atto-live-parity.json" "$RUNNER_TEMP/atto-clif-target/debug/orescranelift" <<'JS'
+          import fs from 'node:fs';
+          import os from 'node:os';
+          import path from 'node:path';
+          import assert from 'node:assert/strict';
+          import {createHash} from 'node:crypto';
+          import {spawnSync} from 'node:child_process';
+          import {auditScalarCfg} from './formal/gradual_scalar_audit.mjs';
+          const hash=b=>createHash('sha256').update(b).digest('hex');
+          const report=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+          const cases=[['add','a + b','40, 2'],['subtract','a - b','44, 2'],['multiply','a * b','6, 7'],['intermediate','(a + b) - b','9223372036854775807, 1']];
+          assert.deepEqual(report.fixtures.map(f=>f.fixture),cases.map(c=>c[0]));
+          const root=fs.mkdtempSync(path.join(os.tmpdir(),'atto-clif-cfg-'));
+          try {
+            for(const [name,expr,args] of cases){
+              const ref=report.fixtures.find(f=>f.fixture===name);
+              const source=Buffer.from('fnc calculate(int a, int b): int { return '+expr+'; }\n'+'pub fnc main(): int { return calculate('+args+'); }\n');
+              const unit='src/'+name+'.atto', file=path.join(root,name+'.atto');
+              assert.equal(hash(source),ref.source_sha256);
+              fs.writeFileSync(file,source,{flag:'wx'});
+              const run=()=>{const p=spawnSync(process.argv[3],['--index-cfg-v1',file,unit],{timeout:30000,maxBuffer:1048576});if(p.error)throw p.error;assert.equal(p.status,0,String(p.stderr));assert.equal(p.signal,null);return p.stdout;};
+              const raw=run();assert.ok(raw.length>0&&raw.length<=1048576);assert.ok(raw.equals(run()),'nondeterministic CFG');
+              const doc=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+              assert.equal(doc.producer,'atto-source.cranelift');assert.equal(doc.unit,unit);assert.equal(doc.source_sha256,hash(source));
+              const analysis=auditScalarCfg(doc,'calculate');
+              assert.equal(analysis.coverage,'scalar_arithmetic_model_only');
+              assert.deepEqual(analysis.obligations.map(o=>[o.op,o.result,o.disposition]),(name==='intermediate'?[ref.rust.op,'CheckedSubtract']:[ref.rust.op]).map(op=>[op,'unknown','no_change_requested']));
+              const fn=doc.functions.find(f=>f.name==='calculate'),defs=new Map(fn.blocks.flatMap(b=>b.ops.map(o=>[o.id,o])));
+              const first=analysis.obligations[0],left=defs.get(first.left),right=defs.get(first.right);
+              assert.equal(left.op,'Argument');assert.equal(left.integer,'0');assert.equal(right.op,'Argument');assert.equal(right.integer,'1');
+              const last=analysis.obligations.at(-1);
+              if(name==='intermediate'){assert.equal(last.left,first.value);assert.equal(last.right,first.right);}
+              const b=fn.blocks.find(b=>b.id===last.block);assert.equal(b.term.op,'return');assert.equal(b.term.value,last.value);
+              assert.ok(fs.readFileSync(file).equals(source),'source changed');
+              console.log(JSON.stringify({fixture:name,producer:doc.producer,source_sha256:hash(source),raw_cfg_sha256:hash(raw),analysis,check_elision:false}));
+            }
+            console.log('CLIF_INDEPENDENT_CFG_MODEL_EXECUTED fixtures=4');
+          } finally {fs.rmSync(root,{recursive:true,force:true});}
+          JS
+      - name: Execute independent compiler-derived call-site SMT obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y z3
+          node tools/gradual-live-call-smt.mjs --producer atto-source.llvm "$(command -v z3)" "$RUNNER_TEMP/atto-llvm-build/oreslang-llvmc"
+          node tools/gradual-live-call-smt.mjs --producer atto-source.cranelift "$(command -v z3)" "$RUNNER_TEMP/atto-clif-target/debug/orescranelift"
