@@ -39,6 +39,8 @@ USAGE
   atto-index vector graph DB REPO_ID COMMIT DIM KIND KEY DEPTH LIMIT
   atto-index vector edges DB REPO_ID COMMIT DIM K
   atto-index pr dependency-receipt DB STATIC_ID STATIC_MANIFEST CONFIG FACTS DEP_MANIFEST\n  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR [--resolution-commit OID] [--candidate-db NEW_FILE]\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force] [--package-scopes]
+  atto-index update [ROOT] --only-package NAME@VERSION [--only-namespace NAME] [--attoc PATH] [--jobs N] [--force]
+      Produce a separate index of manifest entries and return its database path.
 
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--generated PATTERN]...
@@ -91,6 +93,8 @@ fn parse(raw: Vec<String>) -> Args {
         "--port",
         "--attoc",
         "--jobs",
+        "--only-package",
+        "--only-namespace",
         "--root",
         "--from",
         "--avoid",
@@ -749,7 +753,18 @@ fn run() -> Result<Value, String> {
     if raw.first().map(String::as_str) == Some("pr") {
         validate_git_pr(&raw)?;
     }
+    let targeted = raw.iter().any(|v| v.starts_with("--only-"));
     let a = parse(raw);
+    if targeted && (a.pos.first().map(String::as_str) != Some("update") || a.pos.len() > 2
+        || !a.has("--only-package")
+        || a.flags.iter().any(|(k,v)| match k.as_str() {
+            "--only-package" | "--only-namespace" | "--attoc" | "--jobs" | "--compiler-git-sha" =>
+                v.as_deref().is_none_or(|s| s.is_empty() || s.starts_with("--")) || a.all(k).len() != 1,
+            "--force" | "--package-scopes" => false,
+            _ => true,
+        })) {
+        return Err("targeted update requires one --only-package NAME@VERSION, optional --only-namespace NAME and an automatically selected database".into());
+    }
     let Some(cmd) = a.pos.first().cloned() else {
         print!("{USAGE}");
         return Ok(Value::Null);
@@ -786,21 +801,23 @@ fn run() -> Result<Value, String> {
                     .unwrap_or(4)
                     .clamp(1, update::MAX_JOBS),
             };
-            let mut store = Store::open(&db_for(&root))?;
-            update::update_with_scopes(
-                &mut store,
-                &update::UpdateOptions {
-                    root,
-                    attoc: a
-                        .get("--attoc")
-                        .map(PathBuf::from)
-                        .unwrap_or_else(update::default_attoc),
-                    jobs,
-                    force: a.has("--force"),
-                    compiler_git_sha: a.get("--compiler-git-sha").map(str::to_string),
-                },
-                a.has("--package-scopes"),
-            )
+            let options = update::UpdateOptions {
+                root,
+                attoc: a
+                    .get("--attoc")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(update::default_attoc),
+                jobs,
+                force: a.has("--force"),
+                compiler_git_sha: a.get("--compiler-git-sha").map(str::to_string),
+            };
+            if targeted {
+                return update::update_selected(&options,
+                    a.get("--only-package").ok_or("--only-namespace requires --only-package")?,
+                    a.get("--only-namespace"));
+            }
+            let mut store = Store::open(&db_for(&options.root))?;
+            update::update_with_scopes(&mut store, &options, a.has("--package-scopes"))
         }
         "pr" => {
             let repo = PathBuf::from(a.get("--repo").unwrap_or("."));

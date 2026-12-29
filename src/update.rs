@@ -308,7 +308,53 @@ pub fn update_with_scopes(store: &mut Store, opts: &UpdateOptions, scoped: bool)
         .canonicalize()
         .map_err(|e| format!("{}: {e}", opts.root.display()))?;
     let scratch = ScratchDir::new("atto-index")?;
-    update_inner(store, opts, &root, scratch.path(), t0, scoped)
+    update_inner(store, opts, &root, scratch.path(), t0, scoped, None)
+}
+
+/// Compile only explicit manifest entry units into a separate index. Never
+/// treat the remainder of the workspace as removed from the full index.
+pub fn update_selected(
+    opts: &UpdateOptions,
+    package: &str,
+    namespace: Option<&str>,
+) -> Result<Value> {
+    if package.len() > 128
+        || package.matches('@').count() != 1
+        || package.split('@').any(str::is_empty)
+        || !package
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-@/+".contains(&c))
+        || namespace.is_some_and(|n| {
+            n.len() > 64
+                || n.split('.').any(|s| {
+                    s.is_empty() || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                })
+        })
+    {
+        return Err("expected resolved package@version and optional namespace".into());
+    }
+    let t0 = Instant::now();
+    let root = opts.root.canonicalize().map_err(err)?;
+    let selector = json!({"package":package,"namespace":namespace});
+    let key = hex_sha256(selector.to_string().as_bytes());
+    let db = root
+        .join(".atto/index/selections")
+        .join(format!("{key}.sqlite"));
+    let mut store = Store::open(&db)?;
+    let scratch = ScratchDir::new("atto-index")?;
+    let mut report = update_inner(
+        &mut store,
+        opts,
+        &root,
+        scratch.path(),
+        t0,
+        true,
+        Some((package, namespace)),
+    )?;
+    report["selection"] = selector;
+    report["database"] = json!(db);
+    report["workspace_complete"] = json!(false);
+    Ok(report)
 }
 
 fn update_inner(
@@ -318,11 +364,12 @@ fn update_inner(
     scratch: &Path,
     t0: Instant,
     scoped: bool,
+    selection: Option<(&str, Option<&str>)>,
 ) -> Result<Value> {
     let attoc = resolve_attoc(&opts.attoc)?;
     let digest = compiler_digest(&attoc)?;
     let identity = attoc_version(&attoc, scratch, opts.compiler_git_sha.as_deref())?;
-    let refresh_identity =
+    let mut refresh_identity =
         json!({"profile":"closed-source-index-v1","diagnostic_index":1,"compiler_binary_sha256":digest,
         "compiler":identity.compiler,"compiler_version":identity.compiler_version,
         "declared_git_sha":identity.compiler_git_sha,"workspace":root})
@@ -337,12 +384,50 @@ fn update_inner(
         )
         .optional()
         .map_err(err)?;
+    let mut bound = false;
+    if let Some((package, namespace)) = selection {
+        let selector = json!({"package":package, "namespace":namespace});
+        if let Some(old) = &prior {
+            let prior_identity: Value = serde_json::from_str(old).map_err(err)?;
+            if prior_identity["selection"] != selector || prior_identity["workspace"] != json!(root)
+            {
+                return Err("selection database belongs to another workspace or target".into());
+            }
+            bound = true;
+        } else if base != 0 {
+            return Err("selection database is missing its target identity".into());
+        }
+        let mut id: Value = serde_json::from_str(&refresh_identity).map_err(err)?;
+        id["selection"] = selector;
+        refresh_identity = id.to_string();
+    } else if prior.as_ref().is_some_and(|s| {
+        serde_json::from_str::<Value>(s).is_ok_and(|v| v.get("selection").is_some())
+    }) {
+        return Err("a selection database cannot be used for a workspace update".into());
+    }
     let same_identity = prior.as_deref() == Some(refresh_identity.as_str());
     let files = scan(root)?;
-    let packages = if scoped { crate::package_scopes::capture(root, &files)? } else { Default::default() };
-    let (exports, cache) = crate::package_scopes::resolve(
-        &packages, &files, &attoc, scratch, &store.conn, &refresh_identity, opts.force,
+    let packages = if scoped {
+        crate::package_scopes::capture(root, &files)?
+    } else {
+        Default::default()
+    };
+    let (mut exports, cache) = crate::package_scopes::resolve(
+        &packages,
+        &files,
+        &attoc,
+        scratch,
+        &store.conn,
+        &refresh_identity,
+        opts.force,
     )?;
+    if let Some((package, namespace)) = selection {
+        exports.retain(|_, s| s.package == package && namespace.is_none_or(|n| s.namespace == n));
+        if exports.is_empty() && !bound {
+            return Err("no manifest entries match this package and namespace".into());
+        }
+    }
+    let selected = |f: &FileStat| selection.is_none() || exports.contains_key(&f.rel);
     let known: std::collections::BTreeMap<String, (String, String, String, Option<String>)> = {
         let mut st = store
             .conn
@@ -361,7 +446,7 @@ fn update_inner(
     let mut todo: Vec<(&FileStat, Vec<u8>, String)> = Vec::new();
     let mut unchanged = 0usize;
     let mut manifest = std::collections::BTreeMap::new();
-    for f in &files {
+    for f in files.iter().filter(|f| selected(f)) {
         let prior = known.get(&f.rel);
         let bytes = read_bounded(&f.abs, SOURCE_LIMIT)?;
         std::str::from_utf8(&bytes).map_err(err)?;
@@ -467,10 +552,18 @@ fn update_inner(
     }
     // Recheck the manifest before publication; not an immutable filesystem snapshot.
     let mut recheck = std::collections::BTreeMap::new();
-    for f in scan(root)? {
-        recheck.insert(f.rel, hex_sha256(&read_bounded(&f.abs, SOURCE_LIMIT)?));
+    let live_files = scan(root)?;
+    for f in live_files.iter().filter(|f| selected(f)) {
+        recheck.insert(f.rel.clone(), hex_sha256(&read_bounded(&f.abs, SOURCE_LIMIT)?));
     }
-    if recheck != manifest || (scoped && packages != crate::package_scopes::capture(root, &files)?) {
+    if recheck != manifest
+        || (scoped
+            && (packages != crate::package_scopes::capture(root, &live_files)?
+                || !files
+                    .iter()
+                    .map(|f| &f.rel)
+                    .eq(live_files.iter().map(|f| &f.rel))))
+    {
         return Err("workspace changed during refresh; retry".into());
     }
     let gone: Vec<String> = known
@@ -494,6 +587,7 @@ fn update_inner(
         "root": root.display().to_string(),
         "compiler_version": identity.compiler_version,
         "scanned": files.len(),
+        "source_units_checked": manifest.len(),
         "unchanged": unchanged,
         "reindexed": reindexed.len(),
         "rows_written": rows,
@@ -621,29 +715,114 @@ mod admission_tests {
     }
 }
 
-#[cfg(all(test,unix))]
-mod watchdog_tests{
+#[cfg(all(test, unix))]
+mod watchdog_tests {
     use super::*;
     use std::time::Duration;
-    fn shell(script:&str)->Command{
-        let mut cmd=Command::new("sh");cmd.arg("-c").arg(script);cmd
+    fn shell(script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(script);
+        cmd
     }
-    #[test] fn semantic_exits_and_diagnostic_bounds(){
-        let t=Duration::from_secs(5);
-        for code in [0,1]{
-            let (status,bytes)=supervise(&mut shell(&format!("printf diagnostic >&2; exit {code}")),t).unwrap();
-            assert_eq!(status.code(),Some(code));assert_eq!(bytes,b"diagnostic");
+    #[test]
+    fn semantic_exits_and_diagnostic_bounds() {
+        let t = Duration::from_secs(5);
+        for code in [0, 1] {
+            let (status, bytes) = supervise(
+                &mut shell(&format!("printf diagnostic >&2; exit {code}")),
+                t,
+            )
+            .unwrap();
+            assert_eq!(status.code(), Some(code));
+            assert_eq!(bytes, b"diagnostic");
         }
-        assert!(supervise(&mut shell("exit 2"),t).is_err());
-        assert!(supervise(&mut shell("kill -KILL $$"),t).is_err());
-        assert_eq!(supervise(&mut shell("head -c 65536 /dev/zero >&2"),t).unwrap().1.len(),65536);
-        assert!(supervise(&mut shell("head -c 65537 /dev/zero >&2"),t).is_err());
-        assert!(supervise(&mut shell("head -c 2000000 /dev/zero"),t).is_ok());
+        assert!(supervise(&mut shell("exit 2"), t).is_err());
+        assert!(supervise(&mut shell("kill -KILL $$"), t).is_err());
+        assert_eq!(
+            supervise(&mut shell("head -c 65536 /dev/zero >&2"), t)
+                .unwrap()
+                .1
+                .len(),
+            65536
+        );
+        assert!(supervise(&mut shell("head -c 65537 /dev/zero >&2"), t).is_err());
+        assert!(supervise(&mut shell("head -c 2000000 /dev/zero"), t).is_ok());
     }
-    #[test] fn nonterminating_compiler_is_killed(){
-        let start=Instant::now();
-        let e=supervise(&mut shell("while :; do :; done"),Duration::from_millis(250)).unwrap_err();
-        assert!(e.contains("deadline"),"{e}");
-        assert!(start.elapsed()<Duration::from_secs(5));
+    #[test]
+    fn nonterminating_compiler_is_killed() {
+        let start = Instant::now();
+        let e = supervise(
+            &mut shell("while :; do :; done"),
+            Duration::from_millis(250),
+        )
+        .unwrap_err();
+        assert!(e.contains("deadline"), "{e}");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod selection_tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn selection_skips_unrelated_bytes_and_reconciles_with_clean_build() {
+        let root = ScratchDir::new("selection").unwrap();
+        let dir = root.path();
+        let manifest = dir.join(".atto.pkg.toml");
+        let compiler = dir.join("resolver");
+        let package = "org.demo@1.0.0";
+        let mut script = String::from(
+            "#!/bin/sh\nset -eu\nif [ \"$1\" = --index-scopes ]; then\ncase \"$(cat \"$2\")\" in\n",
+        );
+        for (label, file) in [("one", "a"), ("two", "b"), ("other", "b")] {
+            let ns = if label == "other" { "reader" } else { "worker" };
+            script.push_str(&format!("{label}) printf 'atto-index-scopes-v1\\t{}\\t{package}\\n{ns}\\t{file}.atto\\nignored\\tbad.atto\\n' > \"$3\";;\n", hex_sha256(label.as_bytes())));
+        }
+        script.push_str("*) exit 2;;\nesac\nexit 0\nfi\ncase \"$6\" in probe.atto|a.atto|b.atto) ;; *) exit 2;; esac\n");
+        script.push_str(&format!(r#"printf '{{"kind":"unit","schema":"atto-index-facts-v1","unit":"%s","source_sha256":"{}","compiler":"atto-source.rs","compiler_version":"test","compiler_git_sha":null,"outcome":"accepted","diagnostic":null,"precision":"start-pos","lines":3}}\n' "$6" > "$4"
+"#,hex_sha256(PROBE_SOURCE.as_bytes())));
+        script.push_str(r#"echo '{"kind":"function","id":"main/0","qname":"main","arity":0,"owner":"top","ret":"int","suspends":false,"line":1,"col":5,"end_line":3,"coverage":"full","gaps":[],"rejected":null,"diagnostic_index_v1":{"fingerprints":{},"sites":[]}}' >> "$4"
+"#);
+        fs::write(&compiler, script).unwrap();
+        fs::set_permissions(&compiler, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(&manifest, "one").unwrap();
+        for path in ["a.atto", "b.atto"] {
+            fs::write(dir.join(path), PROBE_SOURCE).unwrap();
+        }
+        fs::write(dir.join("bad.atto"), [255]).unwrap();
+        let options = UpdateOptions {
+            root: dir.into(),
+            attoc: compiler,
+            jobs: 1,
+            force: false,
+            compiler_git_sha: None,
+        };
+        let run = || update_selected(&options, package, Some("worker")).unwrap();
+        let first = run();
+        assert_eq!(first["source_units_checked"], 1);
+        assert_eq!(first["reindexed"], 1);
+        assert_eq!(run()["reindexed"], 0);
+        let db = Path::new(first["database"].as_str().unwrap());
+        let inventory = || Store::open_readonly(db).unwrap().unit_inventory().unwrap();
+        assert_eq!(inventory()[0].0, "a.atto");
+        fs::write(&manifest, "broken").unwrap();
+        assert!(update_selected(&options, package, Some("worker")).is_err());
+        assert_eq!(inventory()[0].0, "a.atto");
+        fs::write(&manifest, "two").unwrap();
+        let moved = run();
+        assert_eq!(moved["removed"], 1);
+        let expected = inventory();
+        assert_eq!(expected[0].0, "b.atto");
+        fs::write(&manifest, "other").unwrap();
+        assert_eq!(run()["removed"], 1);
+        assert!(inventory().is_empty());
+        fs::write(&manifest, "two").unwrap();
+        fs::remove_file(db).unwrap();
+        run();
+        assert_eq!(inventory(), expected);
+        assert!(update_selected(&options, package, None).is_err());
+        assert!(!default_db(dir).exists());
     }
 }

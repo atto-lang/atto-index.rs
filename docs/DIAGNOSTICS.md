@@ -159,3 +159,39 @@ entries. Truncation or missing evidence never permits compiler reuse.
 E_STACK_EXHAUSTED is a potential guest trap at a resolved call that the
 Wasm backend guards against recursive depth exhaustion. An ordinary call
 into the cycle is at most a transitive candidate for this code.
+
+### Target one package or namespace
+
+```sh
+atto-index update . --only-package org.demo.db@1.2.3 --only-namespace worker
+atto-index update . --only-package org.demo.db@1.2.3
+```
+
+Use the returned `database` path for `errors-at`, `error`, `diagnostics` or
+the MCP server. Each selector owns a separate SQLite database under
+`.atto/index/selections/`. The default workspace index stays untouched.
+The command rejects a manual `--db` override. The JSON result reports
+`workspace_complete: false`, the exact selection, filenames scanned,
+`source_units_checked`, compiled units and removed entries.
+
+The package selector includes every explicit manifest namespace entry
+in the exact resolved package version. The namespace selector uses exact
+equality. An unknown target fails on first use. If an existing target
+disappears from the resolved map, refresh removes its old facts.
+Malformed manifests, missing declared files and compiler transport errors
+abort publication. A semantic rejection replaces the previous unit with
+its diagnostic evidence.
+
+The index still enumerates workspace paths and checks manifest ownership
+before and after compilation. Only selected entry sources are read for
+hashing and compilation. An unchanged refresh still runs the compiler
+identity probe. The selector applies to closed-unit indexing. It does
+not split declarations inside a shared source file or authorize reuse of
+linked imports. A package view excludes unexported files. Run the regular
+`update --package-scopes` for a complete source inventory.
+
+To compare a real compiler with the index CLI, run
+`node tests/selected_entries.mjs /path/to/atto-index /path/to/attoc`.
+The test uses temporary files and checks cold and warm refreshes, unrelated
+invalid UTF-8, one edited entry, entry moves, loss of the selected namespace,
+and the matching locations from a forced workspace rebuild.
