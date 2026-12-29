@@ -83,6 +83,7 @@ jobs:
           node tests/ssa-evidence-v1.test.mjs
           node tests/scalar-cfg-ssa-bridge.test.mjs
           node tests/scalar-cfg-byte-binding.test.mjs
+          node tests/ssa-value-slice-v1.test.mjs
       - name: Verify five-producer pair inventory
         run: |
           sudo apt-get update && sudo apt-get install -y z3

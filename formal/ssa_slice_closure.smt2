@@ -1,0 +1,67 @@
+; Local inductive laws for backward SSA slicing over admitted dependency edges.
+; D = discovered (visited union pending); V = visited. For an arbitrary edge
+; u -> v, every visited u must have discovered v. No CFG feasibility proof.
+(set-logic QF_UF)
+(declare-const du Bool)
+(declare-const dv Bool)
+(declare-const vu Bool)
+(declare-const vv Bool)
+(declare-const edge Bool)
+(declare-const process-u Bool)
+(declare-const process-v Bool)
+(declare-const reachable-u Bool)
+(declare-const reachable-v Bool)
+; One step processes a discovered node; its admitted operands are discovered.
+(define-fun next-vu () Bool (or vu process-u))
+(define-fun next-vv () Bool (or vv process-v))
+(define-fun next-du () Bool du)
+(define-fun next-dv () Bool (or dv (and edge process-u)))
+(assert (and (=> vu du) (=> vv dv) (=> process-u du) (=> process-v dv)))
+(assert (=> (and edge vu) dv))
+(assert (and (=> du reachable-u) (=> dv reachable-v)))
+(assert (=> (and edge reachable-u) reachable-v))
+(check-sat)
+; Visited remains a subset of discovered.
+(push)
+(assert (or (and next-vu (not next-du)) (and next-vv (not next-dv))))
+(check-sat)
+(pop)
+; Processing the source preserves discovery closure along its admitted edge.
+(push)
+(assert (and edge next-vu (not next-dv)))
+(check-sat)
+(pop)
+; A new discovery cannot escape the admitted dependency reachability set.
+(push)
+(assert (and next-dv (not reachable-v)))
+(check-sat)
+(pop)
+; Discovery is monotone, so a prior discovery cannot be lost.
+(push)
+(assert (and dv (not next-dv)))
+(check-sat)
+(pop)
+; At termination (all discovered visited), the discovered set is edge-closed.
+(push)
+(assert (= next-du next-vu))
+(assert (= next-dv next-vv))
+(assert (and edge next-du (not next-dv)))
+(check-sat)
+(pop)
+; Mutant: mark visited but omit operand discovery.
+(push)
+(assert (and edge process-u (not dv)))
+(assert (and next-vu (not dv)))
+(check-sat)
+(pop)
+; Mutant: treat an opaque (non-admitted) edge as a dependency.
+(push)
+(assert (and (not edge) process-u (not reachable-v)))
+(assert (or dv process-u))
+(check-sat)
+(pop)
+; Mutant: overwrite rather than union the discovered set.
+(push)
+(assert (and dv (not (and edge process-u))))
+(check-sat)
+(pop)
