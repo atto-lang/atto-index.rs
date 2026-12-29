@@ -98,9 +98,11 @@ fn publication_fault_rolls_back_full_fact_inventory_and_reopen() {
     assert_eq!(projection(&writer), before);
     assert_eq!(projection(&reader), before);
     drop(writer);
+    assert!(Store::open(&path).is_err(), "unexpected persistent trigger must block reopen");
+    assert!(Store::open_readonly(&path).is_err());
+    rusqlite::Connection::open(&path).unwrap().execute_batch("DROP TRIGGER deny_publication").unwrap();
     let mut writer = Store::open(&path).unwrap();
     assert_eq!(projection(&writer), before);
-    writer.conn.execute_batch("DROP TRIGGER deny_publication").unwrap();
     reader.read_snapshot(|s| {
         assert_eq!(s.generation()?, 1);
         assert_eq!(projection(s), before);
