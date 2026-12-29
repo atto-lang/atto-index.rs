@@ -16,8 +16,9 @@ fn hash(v: &Value) -> Result<String> {
         Sha256::digest(serde_json::to_vec(v).map_err(err)?)
     ))
 }
-pub(crate) fn manifest(db: &Connection) -> Result<String> {
-    let mut q=db.prepare("SELECT path,sha256,compiler,compiler_version,compiler_git_sha,schema,outcome FROM units ORDER BY path COLLATE BINARY").map_err(err)?;
+
+pub(crate) fn manifest_bytes(db: &Connection) -> Result<Vec<u8>> {
+    let mut q=db.prepare("SELECT path,sha256,compiler,compiler_version,compiler_git_sha,schema,outcome FROM units ORDER BY path COLLATE BINARY LIMIT 100001").map_err(err)?;
     let rows = crate::query::collect_bounded(&mut q, [], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -42,7 +43,11 @@ pub(crate) fn manifest(db: &Connection) -> Result<String> {
             hash(&json!([sha, compiler, version, git, schema, outcome]))?,
         ));
     }
-    hash(&json!({"config":"atto-index-facts-v1","units":units}))
+    serde_json::to_vec(&json!({"config":"atto-index-facts-v1","units":units})).map_err(err)
+}
+
+pub(crate) fn manifest(db: &Connection) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(manifest_bytes(db)?)))
 }
 pub fn manifest_report(store: &Store) -> Result<Value> {
     let tx = store.conn.unchecked_transaction().map_err(err)?;

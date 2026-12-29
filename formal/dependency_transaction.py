@@ -20,7 +20,7 @@ for mask in range(1 << len(edges)):
                 db.execute('INSERT INTO dep_declaration_v1 VALUES(?,?,?,?)', (owner, owner, owner, owner))
                 db.executemany('INSERT INTO dep_consumed_v1 VALUES(?,?,?,?)',
                                [(a, b, 'interface', b) for a, b in graph if a == owner])
-            db.execute('INSERT INTO dep_snapshot_v1 VALUES(1,7,?)', ('config',))
+            db.execute('INSERT INTO dep_snapshot_v1 VALUES(1,7,?,?)', ('config','facts'))
         def snapshot():
             return (set(db.execute('SELECT rowid,* FROM dep_declaration_v1')),
                     set(db.execute('SELECT owner,target FROM dep_consumed_v1')),
