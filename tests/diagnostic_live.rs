@@ -248,3 +248,25 @@ fn changed_function_keeps_unrelated_edges_and_removes_disappearing_members() {
         ""
     );
 }
+
+#[test]
+fn rust_checked_overflow_stream_round_trips_through_both_queries() {
+    // Captured from the parser, checker and exporter in atto-source.rs.
+    let src = "fnc scale(int x): int {\n return (x + 1) * 2;\n}\nfnc main(): int { return scale(2); }";
+    let u = facts::parse(include_str!("fixtures/checked_overflow.jsonl")).unwrap();
+    let mut s = Store::open_memory().unwrap();
+    replace_unit(&mut s, &u, Some(src), src.len() as i64, 0).unwrap();
+    let forward = query(&s, json!({"unit":"main.atto","line":2}));
+    let reverse = query(&s, json!({"code":"E_INT_OVERFLOW"}));
+    assert_eq!(forward, reverse);
+    assert_eq!(forward["items"].as_array().unwrap().len(), 2);
+    assert_eq!(forward["items"][0]["col"], 9);
+    assert_eq!(forward["items"][1]["col"], 17);
+    assert_eq!(forward["items"][1]["relation"], "may_trigger");
+    let calls = query(&s, json!({"unit":"main.atto","line":4,"transitive":true}));
+    assert_eq!(calls["items"].as_array().unwrap().len(), 1);
+    assert_eq!(calls["items"][0]["relation"], "candidate_call");
+    assert_eq!(calls["items"][0]["col"], 26);
+    assert_eq!(calls["items"][0]["code"], "E_INT_OVERFLOW");
+    assert_eq!(calls["complete"], false);
+}

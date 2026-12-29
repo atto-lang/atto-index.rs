@@ -70,3 +70,16 @@ limits output to 128 scopes and 128 consumers. It never licenses skipping
 a compilation. Source files remain the replacement boundary. Linked import
 resolution, producer emission of the optional field across backends, and
 editor integration remain separate work.
+
+## Checked arithmetic example
+
+The Rust producer pilot assigns the candidate code `E_INT_OVERFLOW` to
+checked signed integer addition, subtraction and multiplication. This is a
+potential runtime trap, distinct from an observed compiler rejection such as
+`E_CONST_OVERFLOW`. The expression start may be an opening parenthesis.
+Constant ranges and path reachability are not proven here.
+
+The integration fixture `tests/fixtures/checked_overflow.jsonl` comes from
+the Rust parser and checker with a test version label. Two expressions in
+`scale` yield two sites on line 2. An exact call from `main` yields one
+candidate at line 4 only when transitive lookup is requested.
