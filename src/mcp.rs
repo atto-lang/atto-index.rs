@@ -143,16 +143,6 @@ pub fn call_tool(
     name: &str,
     a: &Value,
 ) -> Result<Value> {
-    // Error flow owns its read transaction and must not nest it.
-    if name == crate::error_query::TOOL {
-        return crate::error_query::query(store, a);
-    }
-    if let Some(result) = crate::agent_profile::discovery_tool(name, a) {
-        return result;
-    }
-    if name == "atto_index_agent_evidence" {
-        return crate::agent_evidence::assess(store, a);
-    }
     if name == "execute_aql" {
         let q=crate::aql::parse(crate::aql::Service::Index,crate::aql::query_text(a)?)?;
         return call_tool(store,root,&q.name,&q.args);
@@ -164,6 +154,18 @@ pub fn call_tool(
         return crate::web_queries::query(store, text(a, "query")?);
     }
 
+    // Adapters recurse into one typed leaf. Discovery does no SQLite work.
+    if let Some(result) = crate::agent_profile::discovery_tool(name, a) {
+        return result;
+    }
+    let _permit = crate::scan_admission::admit()?;
+    // Error flow owns its read transaction and must not nest it.
+    if name == crate::error_query::TOOL {
+        return crate::error_query::query(store, a);
+    }
+    if name == "atto_index_agent_evidence" {
+        return crate::agent_evidence::assess(store, a);
+    }
     // All public typed dispatch lanes share one leaf budget owner. AQL
     // adapters above resolve to a typed leaf before entering either scope.
     crate::query::with_materialization_budget(|| {

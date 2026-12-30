@@ -53,6 +53,8 @@ pub(crate) fn err<E: std::fmt::Display>(e: E) -> String {
 
 pub mod aql;
 mod query_budget;
+mod scan_admission;
+pub mod wal;
 pub(crate) mod strict_json;
 
 mod compiler_watchdog;
