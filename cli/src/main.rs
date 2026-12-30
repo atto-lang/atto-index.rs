@@ -14,6 +14,7 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
+  atto-index scalar-impact BEFORE_JSON AFTER_JSON CALLERS_JSON   Plan native scalar caller invalidation.
 
   atto-index agent-profile       Print the strict v1 catalog (not compliance).
   atto-index agent-validate ENTRIES_JSON   Validate extracted [agent] pairs.
@@ -597,6 +598,7 @@ fn columnar_local(raw: &[String]) -> Result<Value, String> {
 
 fn run() -> Result<Value, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some("scalar-impact") { return atto_index::scalar_impact::run(&raw[1..]); }
     if raw.first().map(String::as_str) == Some("vector") { return vector_cli::run(&raw[1..]); }
     if raw.first().map(String::as_str)==Some("error-flow"){return error_flow_local(&raw);}
     if raw.first().map(String::as_str) == Some("serve")

@@ -20,6 +20,7 @@ pub mod agent_evidence;
 pub mod columnar;
 pub mod coverage;
 pub mod dependencies;
+pub mod scalar_impact;
 pub mod dependency_store;
 pub mod escape_reference;
 pub mod escape_manifest;

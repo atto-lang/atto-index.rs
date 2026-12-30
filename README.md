@@ -322,3 +322,41 @@ This documentation does not independently establish
 feature availability or backend parity.
 
 <!-- atto-cli-bootstrap:end -->
+
+### Native scalar dependency changes
+
+Use the declaration reports from [oresc](https://github.com/atto-lang/atto-source.rs/pull/2359)
+to plan the first round of caller updates for one module.
+
+```sh
+oresc --describe-header before/library.atto.h >before.json
+oresc --describe-header after/library.atto.h >after.json
+atto-index scalar-impact before.json after.json callers.json
+```
+
+The build driver records the exact SHA-256 of before.json (including its
+final newline) and a complete map of direct caller IDs to consumed exports.
+For example, to create a fixture for two callers, run
+
+```sh
+jq -n --arg hash "$(sha256sum before.json | cut -d' ' -f1)" \
+  '{schema:"atto-scalar-callers-v1",before_sha256:$hash,callers:{first:["a"],second:["b"]}}' >callers.json
+```
+
+The existing dimension-aware planner puts callers of removed or semantically
+changed exports in `recheck`. The `recompile` list includes these callers
+and callers whose linker references changed. Resolve failed checks before
+emitting code. Relink with the verified new objects even if both lists are
+empty. Use the returned after_sha256 only after successful refresh and
+regeneration of caller edges.
+
+Use trusted, complete snapshots from the same compiler configuration.
+This read-only command does not discover callers, authorize cache reuse,
+verify artifacts, or model wildcard lookups. Changes to source, lookup
+scope, compiler configuration or transitive summaries need separate
+invalidation. Run another round if a caller's public summary changes.
+Limits are 1 MiB per JSON file, 128 exports, 4096 callers and 16384 edges.
+
+Run `bash tools/scalar-impact-smoke.sh PATH_TO_ATTO_INDEX PATH_TO_ORESC`
+on Linux with jq, sha256sum and cc. The test updates the affected caller,
+reuses the other caller without its source and runs both executables.
