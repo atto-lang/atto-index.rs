@@ -1,0 +1,7 @@
+# Concrete parallel-copy certificate validation
+
+Given a finite map from destination slots to original source slots and a candidate sequence of full-value copies, replay using unique original identities instead of concrete values. Scratch is initially uninitialized. Admission limits widths to 1–256, requires exact integer indices, and caps the schedule at twice the number of nonidentity destinations.
+
+Soundness argument: after zero moves, each ordinary slot carries its original identity. Inductively, copying the symbolic identity of an initialized source preserves the invariant that the actual slot value is the original value at that identity, for every assignment of initial values. A final identity vector equal to the requested mapping therefore implies snapshot-equivalent results for every initial value. If an ordinary slot instead has a different origin, choose unequal initial values for those two origins to witness incorrectness. The argument assumes distinct abstract slots, full-value copies and no other effects. Physical aliases, clobbers, exceptions and compiler-to-certificate correspondence require separate validation.
+
+The test producer is separate from the checker. Tests cover every mapping for widths 1–5, deterministic larger maps and cycles up to 256, truncated schedules, malformed indices, scratch reads before initialization and resource limits. This is a reference translation validator, not a claim that any production backend emits validated certificates.

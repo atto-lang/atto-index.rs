@@ -1,6 +1,6 @@
 -- Bounded independent function slots. No migration of unqualified v1 evidence.
+-- Runs inside the store migration transaction, so it must not open its own.
 -- Revision zero denotes absence at the exact unit incarnation and function.
-BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS checked_census_publication_v2 (
   unit_id INTEGER NOT NULL REFERENCES error_inventory_v1(unit_id) ON DELETE CASCADE,
   function_index INTEGER NOT NULL CHECK(typeof(function_index)='integer' AND function_index BETWEEN 0 AND 4294967295),
@@ -23,4 +23,3 @@ CREATE TRIGGER IF NOT EXISTS checked_census_invalidate_v2
 AFTER UPDATE ON error_inventory_v1 BEGIN
   DELETE FROM checked_census_publication_v2 WHERE unit_id=OLD.unit_id;
 END;
-COMMIT;

@@ -1,0 +1,29 @@
+name: Parallel copy certificate reference validator
+on:
+  pull_request:
+    paths:
+      - 'formal/parallel_copy_certificate.py'
+      - 'formal/parallel_copy_certificate.md'
+      - '.github/workflows/parallel-copy-certificate.yml'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Exact-head certificate regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          python3 formal/parallel_copy_certificate.py | tee "$RUNNER_TEMP/copy-normal"
+          python3 -O formal/parallel_copy_certificate.py | tee "$RUNNER_TEMP/copy-opt"
+          cmp "$RUNNER_TEMP/copy-normal" "$RUNNER_TEMP/copy-opt"
+          grep -Fx 'COPY_CERTIFICATE bounded=3413 larger=455 truncated=3408 malformed=12' "$RUNNER_TEMP/copy-normal"
+          echo REFERENCE_CERTIFICATE_ONLY_NOT_NATIVE_LOWERING

@@ -1,6 +1,6 @@
 -- A database-local incarnation fence for the legacy error_inventory_v1 table.
+-- Runs inside the store migration transaction, so it must not open its own.
 -- Database copies/restores can preserve the identity; this is not an anti-rollback service.
-BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS error_inventory_clock_v1 (
   singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
   instance TEXT NOT NULL CHECK(length(instance)=32 AND instance NOT GLOB '*[^0-9a-f]*'),
@@ -34,4 +34,3 @@ AFTER UPDATE ON error_inventory_v1 BEGIN
     SELECT NEW.unit_id,last_epoch FROM error_inventory_clock_v1 WHERE singleton=1
     ON CONFLICT(unit_id) DO UPDATE SET epoch=excluded.epoch;
 END;
-COMMIT;
