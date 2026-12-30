@@ -45,6 +45,11 @@ fn hex<'a>(value: &'a Value, lengths: &[usize]) -> Result<&'a str> {
 /// The caller must obtain expected identity independently of the producer.
 /// Supplied source bytes are hashed here, but compiler execution is not authenticated.
 pub fn inspect(request: &Value) -> Result<Value> {
+    inspect_report(request, false)
+}
+
+// The history importer opts in independently. Existing agent consumers remain fail-fast.
+pub(crate) fn inspect_report(request: &Value, allow_multi: bool) -> Result<Value> {
     fields(request, &["expected", "source", "report"])?;
     if serde_json::to_vec(request).map_err(err)?.len() > MAX_REQUEST {
         return Err("diagnostic request exceeds 512 KiB".into());
@@ -71,24 +76,50 @@ pub fn inspect(request: &Value) -> Result<Value> {
     if source.len() > 64 * 1024 || format!("{:x}", Sha256::digest(source.as_bytes())) != source_digest {
         return Err("source bytes exceed limit or digest mismatch".into());
     }
+    let multi = allow_multi && report["schema"] == "atto-compiler-diagnostics-v3";
     let typed = match report["schema"].as_str() {
         Some("atto-compiler-diagnostics-v1") => false,
         Some("atto-compiler-diagnostics-v2") => true,
+        _ if multi => true,
         _ => return Err("unsupported diagnostic schema".into()),
     };
     if report["profile_compliance"] != "NOT_VERIFIED" {
         return Err("unsupported diagnostic schema or compliance claim".into());
     }
     let diagnostics = report["diagnostics"].as_array().ok_or("expected diagnostics array")?;
-    match (report["outcome"].as_str(), diagnostics.len()) {
-        (Some("accepted"), 0) | (Some("rejected"), 1) => {}
-        _ => return Err("invalid fail-fast diagnostic outcome".into()),
+    if multi {
+        let failed = diagnostics.iter().any(|d| matches!(d["severity"].as_str(), Some("error" | "internal_error")));
+        let outcome = if failed { "rejected" } else { "accepted" };
+        if diagnostics.len() > 128 || report["outcome"] != outcome {
+            return Err("inconsistent v3 outcome or diagnostic limit exceeded".into());
+        }
+    } else {
+        match (report["outcome"].as_str(), diagnostics.len()) {
+            (Some("accepted"), 0) | (Some("rejected"), 1) => {}
+            _ => return Err("invalid fail-fast diagnostic outcome".into()),
+        }
     }
     for item in diagnostics {
         fields(item, ITEM)?;
-        text(&item["code"], 128)?;
+        let code = text(&item["code"], 128)?;
+        if multi {
+            let mut parts = code.split('_');
+            let level = match parts.next() {
+                Some("E") => "error",
+                Some("W") => "warning",
+                Some("N") => "note",
+                Some("H") => "hint",
+                Some("ICE") => "internal_error",
+                _ => return Err("unknown diagnostic prefix".into()),
+            };
+            if !code.contains('_') || item["severity"] != level || parts.any(|p| {
+                p.is_empty() || !p.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            }) {
+                return Err("invalid diagnostic code or severity".into());
+            }
+        }
         let message = item["message"].as_str().ok_or("expected compiler message")?;
-        if message.len() > 8192 || item["severity"] != "error"
+        if message.len() > 8192 || (!multi && item["severity"] != "error")
             || item["fixes"].as_array().map(Vec::len) != Some(0)
         {
             return Err("unsupported or unsafe diagnostic item".into());

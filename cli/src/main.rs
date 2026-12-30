@@ -17,6 +17,7 @@ USAGE
 
   atto-index agent-profile       Print the strict v1 catalog (not compliance).
   atto-index agent-validate ENTRIES_JSON   Validate extracted [agent] pairs.
+  atto-index diagnostics list | explain CODE [BACKEND] | import DB < requests.jsonl | history DB [CODE]
   atto-index agent-diagnostics REQUEST_JSON   Inspect declared compiler diagnostics.
   atto-index agent-return-clauses REQUEST_JSON|-   Inspect declared return-clause facts (bounded stdin with -).
   atto-index agent-edit-preview REQUEST_JSON   Preview a byte-bound repair.
@@ -666,6 +667,9 @@ fn run() -> Result<Value, String> {
             return atto_index::agent_profile::inspect_return_clauses_json(&request);
         }
         return atto_index::agent_profile::inspect_return_clauses_json(&raw[1]);
+    }
+    if raw.first().map(String::as_str) == Some("diagnostics") {
+        return atto_index::diagnostic_bank::command(&raw[1..]);
     }
     if raw.first().map(String::as_str) == Some("agent-diagnostics") {
         if raw.len() != 2 {
