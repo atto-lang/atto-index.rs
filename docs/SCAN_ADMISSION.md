@@ -201,3 +201,31 @@ cannot predict how admitting additional readers would change later
 measurements. These data do not justify raising the backlog threshold.
 Keep adaptive operation opt-in. Repeat under controlled CPU and storage
 load before choosing a policy based on writer latency.
+
+### Optional recovery under reader demand
+
+Set `ATTO_INDEX_SCAN_ADAPTIVE=drain` with a scan ceiling to try a
+single extra slot when readers are delayed and the WAL is draining.
+The default and modes 0 and 1 retain their existing policies.
+
+The current window must contain an admitted or timed-out queue wait
+of at least 50 ms. Cancelled and expired controls do not count. The
+two latest completing writers must report the same nonempty database
+path, commit p95 at most 2 ms in both windows, and known pending frames
+falling from below 1,024 to at most 512. A qualifying transition adds
+one slot at most, resets the clean streak and respects the ceiling.
+Normal pressure still takes priority. Changing paths clears the clean
+streak in drain mode. Ordinary three-window growth remains available.
+
+The queue, wait samples and commit latencies are process-wide. Path
+equality is a tuning hint and cannot identify a database incarnation.
+Use separate hosts for independent workloads. No result validation or
+publication decision relies on this signal. The wait maximum resets
+when checkpoint sampling finishes. `scan_status()` exposes the last
+window maximum and whether accelerated recovery occurred. This policy
+does not guarantee a latency bound.
+
+Run the extended example with mode `drain` to check each decision.
+Run `z3 formal/drain_admission.smt2 | diff -u formal/drain_admission.expected -`
+for the one-step model. It assumes trusted measurements, with regular
+growth constrained separately. It makes no timing or fairness claim.
