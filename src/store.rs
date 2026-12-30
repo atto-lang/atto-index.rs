@@ -166,11 +166,28 @@ impl Store {
         crate::query_budget::run(&self.conn, 2000, std::time::Duration::from_secs(2), query)
     }
 
+    /// Bound an explicit read-only snapshot, including admission wait.
+    pub fn read_snapshot_controlled<T>(
+        &self,
+        control: &crate::QueryControl,
+        read: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        if !self.conn.is_readonly(rusqlite::DatabaseName::Main).map_err(err)? {
+            return Err("controlled snapshot requires a read-only handle".into());
+        }
+        crate::query_budget::controlled(&self.conn, control, || {
+            let _permit = crate::scan_admission::admit()?;
+            control.check()?;
+            self.read_snapshot(read)
+        })
+    }
+
     pub fn read_snapshot<T>(&self, read: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         let tx = self.conn.unchecked_transaction().map_err(err)?;
         // Establish the main database snapshot before any graph traversal.
         let _generation = self.generation()?;
         let result = read(self)?;
+        crate::query_budget::check()?;
         tx.commit().map_err(err)?;
         Ok(result)
     }

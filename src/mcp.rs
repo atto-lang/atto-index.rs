@@ -138,6 +138,18 @@ fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("missing string argument '{k}'"))
 }
 
+/// Dispatch one synchronous request with a shared queue and execution deadline.
+/// A host may cancel from another thread using a clone of the control.
+pub fn call_tool_controlled(
+    store: &Store,
+    root: Option<&std::path::Path>,
+    name: &str,
+    a: &Value,
+    control: &crate::QueryControl,
+) -> Result<Value> {
+    crate::query_budget::controlled(&store.conn, control, || call_tool(store, root, name, a))
+}
+
 pub fn call_tool(
     store: &Store,
     root: Option<&std::path::Path>,
@@ -160,6 +172,7 @@ pub fn call_tool(
         return result;
     }
     let _permit = crate::scan_admission::admit()?;
+    crate::query_budget::check()?;
     // Error flow owns its read transaction and must not nest it.
     if name == crate::error_query::TOOL {
         return crate::error_query::query(store, a);

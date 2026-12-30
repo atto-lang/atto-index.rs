@@ -56,3 +56,50 @@ z3 formal/adaptive_admission.smt2 | diff -u formal/adaptive_admission.expected -
 ```
 
 The SMT model covers one control step and a subsequent admission. It allows existing permits above the lowered cap during drain. It does not establish timing, system-wide fairness or a Rust refinement proof.
+
+## Host-controlled snapshots
+
+Create one `atto_index::QueryControl::new(absolute_deadline)` per request using
+`std::time::Instant`. Pass it to `mcp::call_tool_controlled` for MCP dispatch
+or `Store::read_snapshot_controlled` on a read-only store for a synchronous
+callback. A second thread can call `cancel()` on a clone. Cancellation is
+one-way. Use a fresh control for unrelated work. The host supplies the signal.
+The stdio transport does not consume cancellation notifications here.
+
+Admission, execution and result delivery share the deadline. The normal 250 ms
+queue timeout still applies. Controlled waiters check cancellation at intervals
+of at most 10 ms plus scheduling delays. SQLite polls every 1,000 VM operations,
+including inside existing query budgets. Materialization charges also poll.
+Call `control.check()?` in long custom Rust loops. Busy waits, blocking I/O
+and arbitrary callbacks can delay release. Late results are discarded when the
+callback returns. This is a cooperative deadline, with no background watchdog.
+
+Use one outer controlled call per thread. Do not recursively acquire admission
+or install another SQLite progress handler in callbacks. The controlled scope
+owns the connection's hook and clears it on exit. Existing entry points keep
+their previous behavior outside that scope.
+
+## Reproduce a fixed and adaptive comparison
+
+Run on an otherwise idle host with a disk-backed temporary directory.
+
+```sh
+cargo build --locked --profile test --example htap_admission
+for mode in 0 1 1 0; do
+  ATTO_INDEX_SCAN_LIMIT=4 ATTO_INDEX_SCAN_ADAPTIVE=$mode target/debug/examples/htap_admission || exit 1
+done
+```
+
+Each process creates a fresh WAL database with FULL synchronization and automatic
+checkpointing disabled. Four phases each start eight reader threads and one
+writer together. Each reader sums 100,000 synthetic integers eight times,
+checking the exact sum and snapshot generation. Each phase alternates the two
+pay fixtures for 32 real unit replacements. A separate reader pins the first
+two phases with 1,100 pages of padding to force WAL pressure. The run checks
+the first two limit decisions, final generation, permit release, WAL drain
+and database integrity. Overlap depends on scheduling.
+
+Nearest-rank p95 measures whole replacement calls and whole read requests.
+Readers retry only queue timeouts under the same five-second deadline.
+Elapsed time includes thread setup, the padding write and intermediate checks.
+This debug-profile stress test does not measure production grouped counts.

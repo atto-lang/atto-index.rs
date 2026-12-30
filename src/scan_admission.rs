@@ -54,6 +54,7 @@ impl Gate {
             .state
             .lock()
             .map_err(|_| "scan admission unavailable")?;
+        crate::query_budget::check()?;
         if state.active < state.cap && state.waiting.is_empty() {
             state.active += 1;
             return Ok(Permit(self));
@@ -66,9 +67,11 @@ impl Gate {
         state.waiting.push_back(ticket);
         loop {
             let remaining = wait.saturating_sub(start.elapsed());
-            if remaining.is_zero() {
+            let control = crate::query_budget::check();
+            if remaining.is_zero() || control.is_err() {
                 state.waiting.retain(|&id| id != ticket);
                 self.changed.notify_all();
+                control?;
                 return Err("analytical queue timeout".into());
             }
             if state.waiting.front() == Some(&ticket) && state.active < state.cap {
@@ -80,7 +83,7 @@ impl Gate {
             }
             state = self
                 .changed
-                .wait_timeout(state, remaining)
+                .wait_timeout(state, crate::query_budget::wait_slice(remaining))
                 .map_err(|_| "scan admission unavailable")?
                 .0;
         }
