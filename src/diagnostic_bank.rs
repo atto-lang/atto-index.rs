@@ -183,7 +183,7 @@ mod tests {
     fn all_codes_and_aliases() {
         assert_eq!(
             format!("{:x}", Sha256::digest(BANK.as_bytes())),
-            "f69bbe9d92041b843a9acf42897f297b9436b7f56ea25c6ff33e97680836663e"
+            "d039af4eb8ed2a09554319c18fcc22d77c00f321968aa4bcda5413cb6ce475a4"
         );
         for (k, v) in bank()["definitions"].as_object().unwrap() {
             let owner = v["owner"].as_str().unwrap();

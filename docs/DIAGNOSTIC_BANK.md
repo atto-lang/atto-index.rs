@@ -24,9 +24,9 @@ Rebuild src/diagnostics.json using the command in atto-common-source
 diagnostics/README.md and update the snapshot digest test after review.
 The input commits for this snapshot are
 
-- atto-common-source eef5b22dbf4da46838ec247a6cee0192fde8a83f
+- atto-common-source fed03896a9c8e4d9b926c2d298c8295acd502837
 - atto-source.java 3529f12a1da39540cf844d7b7283d67a8fb7d23f
-- atto-source.rs 9019eddb3409b5c5a73b0ae4ebf6522720a4da42
+- atto-source.rs 96eeba52466491947091227958fe5414c9bcdc7c
 
 Backend aliases require exact owner keys (java or rs). The bank records
 diagnostic metadata only. It cannot infer compiler support or parity.
