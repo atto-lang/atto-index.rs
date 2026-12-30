@@ -95,3 +95,41 @@ Rebuild with the pinned sibling checkouts from the atto-index.rs root.
       cranelift=../atto-source.cranelift/diagnostics/extensions.json \
       forge=../atto-source.forge/diagnostics/extensions.json
     cmp out/diagnostics.json src/diagnostics.json
+
+## Source-bound editor previews
+
+    atto-index diagnostics editor < request.json
+
+The MCP tool atto_index_diagnostic_editor accepts the same individual
+request object (expected, source, report) as the CLI. Use v1, v2 or v3.
+The editor checks the original source digest and the independent expected
+identity. The client must check the current buffer digest before display.
+The result retains diagnostic order. A null location means unknown. Ranges
+use zero-based UTF-16 line positions with exclusive ends. Byte offsets
+refer to the original UTF-8 bytes including CRLF.
+
+A reported point has zero width. A matched_text range marks an exact
+spelling at that point. Only simple line-leading val mut declarations
+and missing spaces after throw!, raise! or panic! before ASCII names
+receive advisory replacement previews. These are textual heuristics.
+They do not prove token context or semantic correctness. Require user
+review and recompile the candidate. The server never writes edits or
+accepts compiler-supplied fixes.
+
+## Opt-in MCP history
+
+    ATTO_INDEX_DIAGNOSTIC_HISTORY=/absolute/path/history.sqlite atto-index serve --mcp --db facts.sqlite
+
+Use a trusted operator-selected history database for the workspace.
+Only enable this for clients authorized to see unit names and digests.
+The server opens the database read-only at startup. Without this setting
+the history tool is absent. Clients cannot pass a database path.
+
+Call atto_index_diagnostic_history with {"code":"E_RS_UNBOUND","backend":"wasm"}.
+The backend filter is optional. The newest 25 matching reports expose
+sequence, logical unit, backend and source digest. Check truncated before
+inferring completeness. This is historical metadata with no freshness
+guarantee. Use the CLI for full inspections.
+
+Run tests/diagnostic_editor.py with the built index binary, JS reporter
+script, JS commit, Rust attoc binary and Rust commit in that order.
