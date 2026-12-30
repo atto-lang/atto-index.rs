@@ -172,7 +172,11 @@ impl Store {
         control: &crate::QueryControl,
         read: impl FnOnce(&Self) -> Result<T>,
     ) -> Result<T> {
-        if !self.conn.is_readonly(rusqlite::DatabaseName::Main).map_err(err)? {
+        if !self
+            .conn
+            .is_readonly(rusqlite::DatabaseName::Main)
+            .map_err(err)?
+        {
             return Err("controlled snapshot requires a read-only handle".into());
         }
         crate::query_budget::controlled(&self.conn, control, || {
@@ -230,8 +234,10 @@ impl Store {
                 Ok(mode) if mode.eq_ignore_ascii_case("wal") => break Ok(()),
                 Ok(mode) => break Err(format!("expected WAL journal mode, got {mode}")),
                 Err(rusqlite::Error::SqliteFailure(ref failure, _))
-                    if matches!(failure.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-                        && started.elapsed() < Duration::from_secs(5) =>
+                    if matches!(
+                        failure.code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    ) && started.elapsed() < Duration::from_secs(5) =>
                 {
                     std::thread::sleep(Duration::from_millis(25));
                 }
@@ -319,17 +325,24 @@ impl Store {
     }
 
     fn validate_existing_metadata(conn: &Connection) -> Result<()> {
-        let version: Option<String> = conn.query_row(
-            "SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0)
-        ).optional().map_err(err)?;
+        let version: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
         match version.as_deref() {
             Some(v) if v == SCHEMA_VERSION.to_string() => {}
             Some(v) => return Err(format!("index schema v{v} is not supported by this build (v{SCHEMA_VERSION}); rebuild the index explicitly")),
             None => return Err("unversioned index metadata; rebuild the index explicitly".into()),
         }
-        let generation: String = conn.query_row(
-            "SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)
-        ).map_err(err)?;
+        let generation: String = conn
+            .query_row("SELECT value FROM meta WHERE key='generation'", [], |r| {
+                r.get(0)
+            })
+            .map_err(err)?;
         Self::parse_generation(&generation)?;
         Ok(())
     }
@@ -338,24 +351,39 @@ impl Store {
         use std::collections::BTreeSet;
         type CatalogRow = (String, String, String, Option<String>);
         fn catalog(conn: &Connection) -> Result<BTreeSet<CatalogRow>> {
-            let mut stmt = conn.prepare(
-                "SELECT type,name,tbl_name,sql FROM main.sqlite_schema"
-            ).map_err(err)?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(err)?;
+            let mut stmt = conn
+                .prepare("SELECT type,name,tbl_name,sql FROM main.sqlite_schema")
+                .map_err(err)?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(err)?;
             rows.collect::<rusqlite::Result<BTreeSet<_>>>().map_err(err)
         }
 
         let reference = Connection::open_in_memory().map_err(err)?;
         reference.execute_batch(DDL).map_err(err)?;
-        reference.execute_batch(include_str!("../schema/function_retention_indexes_v1.sql")).map_err(err)?;
-        reference.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
-        reference.execute_batch(include_str!("../schema/error_inventory_v1.sql")).map_err(err)?;
+        reference
+            .execute_batch(include_str!("../schema/function_retention_indexes_v1.sql"))
+            .map_err(err)?;
+        reference
+            .execute_batch(include_str!("../schema/dependency_manifest_v1.sql"))
+            .map_err(err)?;
+        reference
+            .execute_batch(include_str!("../schema/error_inventory_v1.sql"))
+            .map_err(err)?;
+        reference
+            .execute_batch(include_str!("../schema/error_rank_candidate_v1.sql"))
+            .map_err(err)?;
         let expected = catalog(&reference)?;
-        let managed: BTreeSet<String> = expected.iter()
+        let managed: BTreeSet<String> = expected
+            .iter()
             .filter(|row| row.0 == "table")
-            .map(|row| row.2.to_ascii_lowercase()).collect();
-        let actual: BTreeSet<_> = catalog(conn)?.into_iter()
-            .filter(|row| managed.contains(&row.2.to_ascii_lowercase())).collect();
+            .map(|row| row.2.to_ascii_lowercase())
+            .collect();
+        let actual: BTreeSet<_> = catalog(conn)?
+            .into_iter()
+            .filter(|row| managed.contains(&row.2.to_ascii_lowercase()))
+            .collect();
         if actual != expected {
             return Err("incompatible managed index schema; rebuild the index explicitly".into());
         }
@@ -363,40 +391,64 @@ impl Store {
     }
 
     fn migrate(&self) -> Result<()> {
-
         // Admit the existing database before changing any schema. Keep legacy
         // dependency invalidation and the complete migration in one transaction.
-        let tx = rusqlite::Transaction::new_unchecked(&self.conn,
-            rusqlite::TransactionBehavior::Immediate).map_err(err)?;
-        let has_meta: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta')",
-            [], |r| r.get(0)).map_err(err)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(err)?;
+        let has_meta: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
         if has_meta {
-            let v: String = tx.query_row("SELECT value FROM meta WHERE key='schema_version'",
-                [], |r| r.get(0)).map_err(err)?;
+            let v: String = tx
+                .query_row(
+                    "SELECT value FROM meta WHERE key='schema_version'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
             if v != SCHEMA_VERSION.to_string() {
                 return Err(format!("unsupported index schema v{v}; rebuild index"));
             }
-            let raw: String = tx.query_row("SELECT value FROM meta WHERE key='generation'",
-                [], |r| r.get(0)).map_err(err)?;
+            let raw: String = tx
+                .query_row("SELECT value FROM meta WHERE key='generation'", [], |r| {
+                    r.get(0)
+                })
+                .map_err(err)?;
             Self::parse_generation(&raw)?;
         } else {
-            let nonempty: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*')",
-                [], |r| r.get(0)).map_err(err)?;
+            let nonempty: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*')",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
             if nonempty {
                 return Err("unversioned nonempty database; rebuild index".into());
-
             }
         }
         tx.execute_batch(DDL).map_err(err)?;
-        tx.execute_batch(include_str!("../schema/function_retention_indexes_v1.sql")).map_err(err)?;
+        tx.execute_batch(include_str!("../schema/function_retention_indexes_v1.sql"))
+            .map_err(err)?;
         Self::migrate_dependency_schema_in_tx(&tx)?;
-        tx.execute_batch(include_str!("../schema/error_inventory_v1.sql")).map_err(err)?;
+        tx.execute_batch(include_str!("../schema/error_inventory_v1.sql"))
+            .map_err(err)?;
+        tx.execute_batch(include_str!("../schema/error_rank_candidate_v1.sql"))
+            .map_err(err)?;
         Self::validate_managed_schema(&tx)?;
         if !has_meta {
-            tx.execute("INSERT INTO meta(key,value) VALUES('schema_version',?1),('generation','0')",
-                params![SCHEMA_VERSION.to_string()]).map_err(err)?;
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES('schema_version',?1),('generation','0')",
+                params![SCHEMA_VERSION.to_string()],
+            )
+            .map_err(err)?;
         }
         tx.commit().map_err(err)?;
         Ok(())
@@ -406,18 +458,22 @@ impl Store {
     // derived layer, not indexed facts or their generation, atomically.
     fn migrate_dependency_schema_in_tx(tx: &rusqlite::Transaction<'_>) -> Result<()> {
         let columns = {
-            let mut stmt = tx.prepare("PRAGMA table_info(dep_snapshot_v1)").map_err(err)?;
-            let rows = stmt.query_map([], |r| r.get::<_,String>(1)).map_err(err)?;
+            let mut stmt = tx
+                .prepare("PRAGMA table_info(dep_snapshot_v1)")
+                .map_err(err)?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1)).map_err(err)?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?
         };
         let names: Vec<_> = columns.iter().map(String::as_str).collect();
         match names.as_slice() {
-            ["singleton","fact_generation","config_sha256"] =>
-                tx.execute_batch(include_str!("../schema/dependency_manifest_rebind_v1.sql")).map_err(err)?,
-            [] | ["singleton","fact_generation","config_sha256","facts_sha256"] => {},
+            ["singleton", "fact_generation", "config_sha256"] => tx
+                .execute_batch(include_str!("../schema/dependency_manifest_rebind_v1.sql"))
+                .map_err(err)?,
+            [] | ["singleton", "fact_generation", "config_sha256", "facts_sha256"] => {}
             _ => return Err("unsupported dependency snapshot layout; rebuild index".into()),
         }
-        tx.execute_batch(include_str!("../schema/dependency_manifest_v1.sql")).map_err(err)?;
+        tx.execute_batch(include_str!("../schema/dependency_manifest_v1.sql"))
+            .map_err(err)?;
         Ok(())
     }
 
@@ -480,11 +536,16 @@ impl Store {
             self.generation()?;
             return Ok(0);
         }
-        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
         let sample = crate::scan_admission::WriteSample::begin(&tx);
-        let raw: String = tx.query_row(
-            "SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)
-        ).map_err(err)?;
+        let raw: String = tx
+            .query_row("SELECT value FROM meta WHERE key='generation'", [], |r| {
+                r.get(0)
+            })
+            .map_err(err)?;
         Self::parse_generation(&raw)?;
         let mut n = 0;
         for p in paths {
@@ -494,7 +555,8 @@ impl Store {
         }
         if n != 0 {
             // Manual inventory mutation invalidates compiler refresh provenance.
-            tx.execute("DELETE FROM meta WHERE key='refresh_identity_v1'", []).map_err(err)?;
+            tx.execute("DELETE FROM meta WHERE key='refresh_identity_v1'", [])
+                .map_err(err)?;
             Store::bump_generation(&tx)?;
         }
         crate::scan_admission::WriteSample::commit(sample, tx)?.observe(self);
@@ -671,27 +733,63 @@ mod dependency_migration_tests {
             INSERT INTO units(id,path,sha256,compiler,compiler_version,schema,outcome,lines,generation)
                 VALUES(42,'src/a.atto','source','compiler','1','v1','accepted',1,7);").unwrap();
         s.migrate().unwrap();
-        assert_eq!(s.generation().unwrap(),7);
-        assert_eq!(s.conn.query_row("SELECT id FROM units WHERE path='src/a.atto'",[],|r|r.get::<_,i64>(0)).unwrap(),42);
-        for table in ["dep_snapshot_v1","dep_declaration_v1","dep_consumed_v1"] {
-            assert_eq!(s.conn.query_row(&format!("SELECT COUNT(*) FROM {table}"),[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(s.generation().unwrap(), 7);
+        assert_eq!(
+            s.conn
+                .query_row("SELECT id FROM units WHERE path='src/a.atto'", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            42
+        );
+        for table in ["dep_snapshot_v1", "dep_declaration_v1", "dep_consumed_v1"] {
+            assert_eq!(
+                s.conn
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
         }
-        s.conn.execute("INSERT INTO dep_snapshot_v1 VALUES(1,7,'new','facts')",[]).unwrap();
+        s.conn
+            .execute("INSERT INTO dep_snapshot_v1 VALUES(1,7,'new','facts')", [])
+            .unwrap();
         s.migrate().unwrap();
-        assert_eq!(s.conn.query_row("SELECT facts_sha256 FROM dep_snapshot_v1",[],|r|r.get::<_,String>(0)).unwrap(),"facts");
+        assert_eq!(
+            s.conn
+                .query_row("SELECT facts_sha256 FROM dep_snapshot_v1", [], |r| r
+                    .get::<_, String>(0))
+                .unwrap(),
+            "facts"
+        );
     }
 
     #[test]
     fn foreign_sqlite_prefix_table_is_not_an_empty_database() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE sqliteX_foreign(payload TEXT);
-            INSERT INTO sqliteX_foreign VALUES('preserve');").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sqliteX_foreign(payload TEXT);
+            INSERT INTO sqliteX_foreign VALUES('preserve');",
+        )
+        .unwrap();
         let s = Store { conn };
         assert!(s.migrate().is_err());
-        assert_eq!(s.conn.query_row("SELECT payload FROM sqliteX_foreign", [],
-            |r| r.get::<_, String>(0)).unwrap(), "preserve");
-        assert_eq!(s.conn.query_row("SELECT count(*) FROM sqlite_master WHERE name='meta'",
-            [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        assert_eq!(
+            s.conn
+                .query_row("SELECT payload FROM sqliteX_foreign", [], |r| r
+                    .get::<_, String>(0))
+                .unwrap(),
+            "preserve"
+        );
+        assert_eq!(
+            s.conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE name='meta'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -702,8 +800,23 @@ mod dependency_migration_tests {
             INSERT INTO dep_snapshot_v1 VALUES(1,7,'legacy');
             UPDATE meta SET value='unsupported' WHERE key='schema_version';").unwrap();
         assert!(s.migrate().is_err());
-        assert_eq!(s.conn.query_row("SELECT config_sha256 FROM dep_snapshot_v1",[],|r|r.get::<_,String>(0)).unwrap(),"legacy");
-        assert_eq!(s.conn.query_row("SELECT count(*) FROM pragma_table_info('dep_snapshot_v1')",[],|r|r.get::<_,i64>(0)).unwrap(),3);
+        assert_eq!(
+            s.conn
+                .query_row("SELECT config_sha256 FROM dep_snapshot_v1", [], |r| r
+                    .get::<_, String>(0))
+                .unwrap(),
+            "legacy"
+        );
+        assert_eq!(
+            s.conn
+                .query_row(
+                    "SELECT count(*) FROM pragma_table_info('dep_snapshot_v1')",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            3
+        );
     }
 }
 
@@ -715,19 +828,39 @@ mod removal_generation_regressions {
         let mut store = Store::open_memory().unwrap();
         let unit = crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
         crate::ingest::replace_unit(&mut store, &unit, None, 0, 0).unwrap();
-        store.conn.execute("INSERT INTO meta(key,value) VALUES('refresh_identity_v1','compiler')", []).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO meta(key,value) VALUES('refresh_identity_v1','compiler')",
+                [],
+            )
+            .unwrap();
         (store, unit.path)
     }
 
     fn identity(store: &Store) -> Option<String> {
-        store.conn.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'", [], |r| r.get(0)).optional().unwrap()
+        store
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='refresh_identity_v1'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
     }
 
     #[test]
     fn missing_paths_do_not_advance_or_invalidate() {
         let (mut store, _) = seeded();
         for generation in [1, i64::MAX] {
-            store.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'", [generation.to_string()]).unwrap();
+            store
+                .conn
+                .execute(
+                    "UPDATE meta SET value=?1 WHERE key='generation'",
+                    [generation.to_string()],
+                )
+                .unwrap();
             assert_eq!(store.remove_units(&[]).unwrap(), 0);
             assert_eq!(store.remove_units(&["missing.atto".into()]).unwrap(), 0);
             assert_eq!(store.generation().unwrap(), generation);
@@ -739,7 +872,12 @@ mod removal_generation_regressions {
     fn actual_removal_advances_once_and_invalidates_refresh_identity() {
         let (mut store, path) = seeded();
         let old = store.generation().unwrap();
-        assert_eq!(store.remove_units(&[path.clone(), path, "missing.atto".into()]).unwrap(), 1);
+        assert_eq!(
+            store
+                .remove_units(&[path.clone(), path, "missing.atto".into()])
+                .unwrap(),
+            1
+        );
         assert_eq!(store.generation().unwrap(), old + 1);
         assert!(store.unit_inventory().unwrap().is_empty());
         assert_eq!(identity(&store), None);
@@ -750,11 +888,19 @@ mod removal_generation_regressions {
         let (mut store, path) = seeded();
         let before = store.unit_inventory().unwrap();
         for raw in [i64::MAX.to_string(), "01".into(), "bogus".into()] {
-            store.conn.execute("UPDATE meta SET value=?1 WHERE key='generation'", [&raw]).unwrap();
+            store
+                .conn
+                .execute("UPDATE meta SET value=?1 WHERE key='generation'", [&raw])
+                .unwrap();
             assert!(store.remove_units(std::slice::from_ref(&path)).is_err());
             assert_eq!(store.unit_inventory().unwrap(), before);
             assert_eq!(identity(&store).as_deref(), Some("compiler"));
-            let after: String = store.conn.query_row("SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)).unwrap();
+            let after: String = store
+                .conn
+                .query_row("SELECT value FROM meta WHERE key='generation'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
             assert_eq!(after, raw);
         }
         assert!(store.remove_units(&[]).is_err());
@@ -762,32 +908,50 @@ mod removal_generation_regressions {
     }
 }
 
-
 #[cfg(test)]
 mod atomic_migration_regressions {
     use super::*;
 
     fn schema(store: &Store) -> Vec<String> {
-        let mut stmt = store.conn.prepare("SELECT name FROM sqlite_schema ORDER BY name").unwrap();
+        let mut stmt = store
+            .conn
+            .prepare("SELECT name FROM sqlite_schema ORDER BY name")
+            .unwrap();
         let rows = stmt.query_map([], |r| r.get(0)).unwrap();
         rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
     }
 
     fn raw_store() -> Store {
-        Store { conn: Connection::open_in_memory().unwrap() }
+        Store {
+            conn: Connection::open_in_memory().unwrap(),
+        }
     }
 
     #[test]
     fn unsupported_and_incomplete_metadata_do_not_create_schema_objects() {
-        for (version, generation) in [(Some("2"), Some("0")), (None, Some("0")),
-            (Some("1"), None), (Some("1"), Some("01")), (Some("1"), Some("-1"))] {
+        for (version, generation) in [
+            (Some("2"), Some("0")),
+            (None, Some("0")),
+            (Some("1"), None),
+            (Some("1"), Some("01")),
+            (Some("1"), Some("-1")),
+        ] {
             let store = raw_store();
-            store.conn.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);").unwrap();
+            store
+                .conn
+                .execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);")
+                .unwrap();
             if let Some(v) = version {
-                store.conn.execute("INSERT INTO meta VALUES('schema_version',?1)", [v]).unwrap();
+                store
+                    .conn
+                    .execute("INSERT INTO meta VALUES('schema_version',?1)", [v])
+                    .unwrap();
             }
             if let Some(g) = generation {
-                store.conn.execute("INSERT INTO meta VALUES('generation',?1)", [g]).unwrap();
+                store
+                    .conn
+                    .execute("INSERT INTO meta VALUES('generation',?1)", [g])
+                    .unwrap();
             }
             let before = schema(&store);
             assert!(store.migrate().is_err());
@@ -805,7 +969,10 @@ mod atomic_migration_regressions {
         assert_eq!(schema(&store), before);
         assert_eq!(store.generation().unwrap(), 0);
         let foreign = raw_store();
-        foreign.conn.execute_batch("CREATE TABLE unrelated(x);").unwrap();
+        foreign
+            .conn
+            .execute_batch("CREATE TABLE unrelated(x);")
+            .unwrap();
         let before = schema(&foreign);
         assert!(foreign.migrate().is_err());
         assert_eq!(schema(&foreign), before);
@@ -816,9 +983,14 @@ mod atomic_migration_regressions {
         let store = raw_store();
         // A supported older schema with a conflicting index name. Earlier DDL
         // can succeed, but the entire migration must roll back on the conflict.
-        store.conn.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        store
+            .conn
+            .execute_batch(
+                "CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             INSERT INTO meta VALUES('schema_version','1'),('generation','0');
-            CREATE TABLE ix_functions_unit(x);").unwrap();
+            CREATE TABLE ix_functions_unit(x);",
+            )
+            .unwrap();
         let before = schema(&store);
         assert!(store.migrate().is_err());
         assert_eq!(schema(&store), before);
@@ -826,15 +998,17 @@ mod atomic_migration_regressions {
     }
 }
 
-
 #[cfg(test)]
 mod wal_startup_regressions {
     use super::*;
 
     fn directory() -> std::path::PathBuf {
         static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!("atto-wal-startup-{}-{}", std::process::id(),
-            ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let dir = std::env::temp_dir().join(format!(
+            "atto-wal-startup-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         std::fs::create_dir(&dir).unwrap();
         dir
     }
@@ -844,12 +1018,17 @@ mod wal_startup_regressions {
         let dir = directory();
         let path = dir.join("index.sqlite");
         let conn = Connection::open(&path).unwrap();
-        conn.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-            INSERT INTO meta VALUES('schema_version','2'),('generation','0');").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+            INSERT INTO meta VALUES('schema_version','2'),('generation','0');",
+        )
+        .unwrap();
         drop(conn);
         assert!(Store::open(&path).is_err());
         let conn = Connection::open(&path).unwrap();
-        let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(mode, "delete");
         drop(conn);
         std::fs::remove_dir_all(dir).unwrap();
@@ -859,7 +1038,9 @@ mod wal_startup_regressions {
     fn non_wal_result_is_not_accepted() {
         let conn = Connection::open_in_memory().unwrap();
         assert!(Store::enable_wal(&conn).is_err());
-        let timeout: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        let timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(timeout, 5000);
     }
 
@@ -877,20 +1058,27 @@ mod wal_startup_regressions {
                     barrier.wait();
                     let store = Store::open(path).unwrap();
                     assert_eq!(store.generation().unwrap(), 0);
-                    let mode: String = store.conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+                    let mode: String = store
+                        .conn
+                        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                        .unwrap();
                     assert_eq!(mode, "wal");
                 }));
             }
-            for handle in handles { handle.join().unwrap(); }
+            for handle in handles {
+                handle.join().unwrap();
+            }
         });
         let store = Store::open(&path).unwrap();
-        let integrity: String = store.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        let integrity: String = store
+            .conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(integrity, "ok");
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
-
 
 #[cfg(test)]
 mod managed_schema_catalog_regressions {
@@ -899,22 +1087,44 @@ mod managed_schema_catalog_regressions {
     #[test]
     fn canonical_schema_allows_unrelated_extension_tables() {
         let store = Store::open_memory().unwrap();
-        store.conn.execute_batch("CREATE TABLE extension_data(x TEXT);").unwrap();
+        store
+            .conn
+            .execute_batch("CREATE TABLE extension_data(x TEXT);")
+            .unwrap();
         store.migrate().unwrap();
         assert_eq!(store.generation().unwrap(), 0);
     }
 
     #[test]
     fn incompatible_managed_definition_rolls_back_additive_ddl() {
-        let store = Store { conn: Connection::open_in_memory().unwrap() };
+        let store = Store {
+            conn: Connection::open_in_memory().unwrap(),
+        };
         // Use the canonical metadata definition, but omit required UNIQUE
         // from units.path. The later DDL is otherwise valid.
-        store.conn.execute_batch(DDL.split("CREATE TABLE IF NOT EXISTS unit_fact_receipts").next().unwrap()
-            .replace("path TEXT NOT NULL UNIQUE", "path TEXT NOT NULL").as_str()).unwrap();
-        store.conn.execute_batch("INSERT INTO meta VALUES('schema_version','1'),('generation','0');").unwrap();
-        let before: i64 = store.conn.query_row("SELECT COUNT(*) FROM main.sqlite_schema", [], |r| r.get(0)).unwrap();
+        store
+            .conn
+            .execute_batch(
+                DDL.split("CREATE TABLE IF NOT EXISTS unit_fact_receipts")
+                    .next()
+                    .unwrap()
+                    .replace("path TEXT NOT NULL UNIQUE", "path TEXT NOT NULL")
+                    .as_str(),
+            )
+            .unwrap();
+        store
+            .conn
+            .execute_batch("INSERT INTO meta VALUES('schema_version','1'),('generation','0');")
+            .unwrap();
+        let before: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM main.sqlite_schema", [], |r| r.get(0))
+            .unwrap();
         assert!(store.migrate().is_err());
-        let after: i64 = store.conn.query_row("SELECT COUNT(*) FROM main.sqlite_schema", [], |r| r.get(0)).unwrap();
+        let after: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM main.sqlite_schema", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(before, after);
         assert_eq!(store.generation().unwrap(), 0);
     }
@@ -929,14 +1139,18 @@ mod managed_schema_catalog_regressions {
             let store = Store::open_memory().unwrap();
             store.conn.execute_batch(sql).unwrap();
             assert!(store.migrate().is_err());
-            let exists: bool = store.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='extra')", [], |r| r.get(0)
-            ).unwrap();
+            let exists: bool = store
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='extra')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
             assert!(exists);
         }
     }
 }
-
 
 #[cfg(test)]
 mod readonly_admission_regressions {
@@ -944,8 +1158,11 @@ mod readonly_admission_regressions {
 
     fn directory() -> std::path::PathBuf {
         static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!("atto-readonly-admission-{}-{}", std::process::id(),
-            ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let dir = std::env::temp_dir().join(format!(
+            "atto-readonly-admission-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         std::fs::create_dir(&dir).unwrap();
         dir
     }
@@ -957,7 +1174,10 @@ mod readonly_admission_regressions {
         drop(Store::open(&path).unwrap());
         let store = Store::open_readonly(&path).unwrap();
         assert_eq!(store.generation().unwrap(), 0);
-        assert!(store.conn.execute("UPDATE meta SET value='1' WHERE key='generation'", []).is_err());
+        assert!(store
+            .conn
+            .execute("UPDATE meta SET value='1' WHERE key='generation'", [])
+            .is_err());
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -971,12 +1191,16 @@ mod readonly_admission_regressions {
             "UPDATE meta SET value='01' WHERE key='generation'",
             "DROP INDEX ix_functions_unit",
             "CREATE TRIGGER extra AFTER INSERT ON units BEGIN DELETE FROM units; END",
-        ].iter().enumerate() {
+        ]
+        .iter()
+        .enumerate()
+        {
             let path = dir.join(format!("{i}.sqlite"));
             drop(Store::open(&path).unwrap());
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(sql).unwrap();
-            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .unwrap();
             drop(conn);
             let before = std::fs::read(&path).unwrap();
             assert!(Store::open_readonly(&path).is_err(), "{sql}");
