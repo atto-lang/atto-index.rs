@@ -11,12 +11,15 @@ static GATE: OnceLock<Result<Option<Gate>>> = OnceLock::new();
 
 #[derive(Default)]
 struct State {
+    cap: usize,
+    feedback: Feedback,
     active: usize,
     waiting: VecDeque<u64>,
     next: u64,
 }
 
 struct Gate {
+    adaptive: bool,
     limit: usize,
     state: Mutex<State>,
     changed: Condvar,
@@ -36,7 +39,11 @@ impl Gate {
     fn new(limit: usize) -> Self {
         Self {
             limit,
-            state: Mutex::default(),
+            adaptive: false,
+            state: Mutex::new(State {
+                cap: limit,
+                ..State::default()
+            }),
             changed: Condvar::new(),
         }
     }
@@ -47,7 +54,7 @@ impl Gate {
             .state
             .lock()
             .map_err(|_| "scan admission unavailable")?;
-        if state.active < self.limit && state.waiting.is_empty() {
+        if state.active < state.cap && state.waiting.is_empty() {
             state.active += 1;
             return Ok(Permit(self));
         }
@@ -64,7 +71,7 @@ impl Gate {
                 self.changed.notify_all();
                 return Err("analytical queue timeout".into());
             }
-            if state.waiting.front() == Some(&ticket) && state.active < self.limit {
+            if state.waiting.front() == Some(&ticket) && state.active < state.cap {
                 state.waiting.pop_front();
                 state.active += 1;
                 // A second slot may have opened before the head woke up.
@@ -91,7 +98,7 @@ fn parse(raw: Option<std::ffi::OsString>) -> Result<Option<Gate>> {
 }
 
 pub(crate) fn admit() -> Result<Option<Permit<'static>>> {
-    match GATE.get_or_init(|| parse(std::env::var_os("ATTO_INDEX_SCAN_LIMIT"))) {
+    match configured() {
         Ok(Some(gate)) => gate.enter(WAIT).map(Some),
         Ok(None) => Ok(None),
         Err(message) => Err(message.clone()),
@@ -204,5 +211,225 @@ mod dispatch_tests {
         call("atto_index_status", json!({})).unwrap();
         call("atto_query", json!({"query":"FROM index.manifest"})).unwrap();
         assert!(store.conn.is_autocommit());
+    }
+}
+
+const WINDOW: usize = 32;
+
+#[derive(Default)]
+struct Feedback {
+    samples: [Duration; WINDOW],
+    used: usize,
+    sampling: bool,
+    clean: u8,
+    windows: u64,
+    p95: Duration,
+    last_p95: Duration,
+    pending: Option<u32>,
+}
+
+impl Feedback {
+    // Only one writer samples SQLite at a time. Other writers proceed normally.
+    fn record(&mut self, elapsed: Duration) -> bool {
+        if self.sampling {
+            return false;
+        }
+        self.samples[self.used] = elapsed;
+        self.used += 1;
+        if self.used < WINDOW {
+            return false;
+        }
+        self.samples.sort_unstable();
+        self.p95 = self.samples[(WINDOW * 95).div_ceil(100) - 1];
+        self.used = 0;
+        self.sampling = true;
+        true
+    }
+
+    fn finish(&mut self, pending: Option<u32>, current: usize, ceiling: usize) -> usize {
+        self.sampling = false;
+        self.pending = pending;
+        self.last_p95 = self.p95;
+        self.windows = self.windows.saturating_add(1);
+        if self.p95 >= Duration::from_millis(5) || pending.map_or(true, |n| n >= 1024) {
+            self.clean = 0;
+            return (current / 2).max(1);
+        }
+        if self.p95 <= Duration::from_millis(2) && pending == Some(0) {
+            self.clean += 1;
+            if self.clean == 3 {
+                self.clean = 0;
+                return (current + 1).min(ceiling);
+            }
+        } else {
+            self.clean = 0;
+        }
+        current
+    }
+}
+
+/// A process-wide snapshot, with no SQLite operations or queue admission.
+#[derive(Debug, Clone, Copy)]
+pub struct ScanStatus {
+    pub ceiling: usize,
+    pub effective_limit: usize,
+    pub active: usize,
+    pub waiting: usize,
+    pub adaptive: bool,
+    pub completed_windows: u64,
+    pub commit_p95: Option<Duration>,
+    pub pending_frames: Option<u32>,
+}
+
+fn configured() -> &'static Result<Option<Gate>> {
+    GATE.get_or_init(|| {
+        let mut gate = parse(std::env::var_os("ATTO_INDEX_SCAN_LIMIT"))?;
+        match std::env::var_os("ATTO_INDEX_SCAN_ADAPTIVE").as_deref() {
+            None => (),
+            Some(v) if v == "0" => (),
+            Some(v) if v == "1" => {
+                gate.as_mut()
+                    .ok_or("adaptive admission requires ATTO_INDEX_SCAN_LIMIT")?
+                    .adaptive = true
+            }
+            _ => return Err("ATTO_INDEX_SCAN_ADAPTIVE must be 0 or 1".into()),
+        }
+        Ok(gate)
+    })
+}
+
+pub fn scan_status() -> Result<Option<ScanStatus>> {
+    let Some(g) = configured().as_ref().map_err(Clone::clone)? else {
+        return Ok(None);
+    };
+    let s = g.state.lock().map_err(|_| "scan admission unavailable")?;
+    Ok(Some(ScanStatus {
+        ceiling: g.limit,
+        effective_limit: s.cap,
+        active: s.active,
+        waiting: s.waiting.len(),
+        adaptive: g.adaptive,
+        completed_windows: s.feedback.windows,
+        commit_p95: (s.feedback.windows != 0).then_some(s.feedback.last_p95),
+        pending_frames: s.feedback.pending,
+    }))
+}
+
+pub(crate) struct WriteSample {
+    gate: &'static Gate,
+    before: u64,
+}
+
+impl WriteSample {
+    pub(crate) fn begin(tx: &rusqlite::Transaction<'_>) -> Option<Self> {
+        let Ok(Some(gate)) = configured() else {
+            return None;
+        };
+        if !gate.adaptive || tx.path()?.is_empty() {
+            return None;
+        }
+        Some(Self {
+            gate,
+            before: tx.total_changes(),
+        })
+    }
+
+    pub(crate) fn commit(sample: Option<Self>, tx: rusqlite::Transaction<'_>) -> Result<Committed> {
+        let sample = sample.filter(|s| s.before != tx.total_changes());
+        let start = sample.as_ref().map(|_| Instant::now());
+        tx.commit().map_err(crate::err)?;
+        Ok(Committed(
+            sample.zip(start).map(|(s, t)| (s.gate, t.elapsed())),
+        ))
+    }
+}
+
+#[must_use]
+pub(crate) struct Committed(Option<(&'static Gate, Duration)>);
+
+impl Committed {
+    pub(crate) fn observe(self, store: &crate::store::Store) {
+        if let Some((gate, elapsed)) = self.0 {
+            gate.observe(elapsed, || {
+                store.checkpoint_passive().ok().and_then(|c| c.pending())
+            });
+        }
+    }
+}
+
+impl Gate {
+    fn observe(&self, elapsed: Duration, checkpoint: impl FnOnce() -> Option<u32>) {
+        {
+            let Ok(mut s) = self.state.lock() else { return };
+            if !s.feedback.record(elapsed) {
+                return;
+            }
+        }
+        // No queue mutex and no write transaction during checkpoint I/O.
+        let pending = checkpoint();
+        let Ok(mut s) = self.state.lock() else { return };
+        let prev = s.cap;
+        s.cap = s.feedback.finish(pending, prev, self.limit);
+        if s.cap > prev {
+            self.changed.notify_all();
+        }
+    }
+}
+
+#[cfg(test)]
+mod adaptive_tests {
+    use super::*;
+
+    fn window(g: &Gate, slow: usize, pending: Option<u32>) -> usize {
+        let mut checkpoints = 0;
+        for i in 0..WINDOW {
+            g.observe(Duration::from_millis(if i < slow { 5 } else { 2 }), || {
+                checkpoints += 1;
+                // The callback must run without the mutex, and a concurrent
+                // writer skips this window instead of starting a checkpoint.
+                assert!(g.state.try_lock().is_ok());
+                g.observe(Duration::ZERO, || panic!("overlapping sample"));
+                pending
+            });
+        }
+        assert_eq!(checkpoints, 1);
+        g.state.lock().unwrap().cap
+    }
+
+    #[test]
+    fn nearest_rank_and_hysteresis() {
+        let g = Gate::new(8);
+        assert_eq!(window(&g, 1, Some(0)), 8);
+        assert_eq!(window(&g, 2, Some(0)), 4);
+        assert_eq!(window(&g, 0, Some(1023)), 4);
+        assert_eq!(window(&g, 0, Some(1024)), 2);
+        assert_eq!(window(&g, 0, None), 1);
+        assert_eq!(window(&g, 0, None), 1);
+        for _ in 0..2 {
+            assert_eq!(window(&g, 0, Some(0)), 1);
+        }
+        assert_eq!(window(&g, 0, Some(1)), 1);
+        for cap in 1..8 {
+            for _ in 0..2 {
+                assert_eq!(window(&g, 0, Some(0)), cap);
+            }
+            assert_eq!(window(&g, 0, Some(0)), cap + 1);
+        }
+        for _ in 0..4 {
+            assert_eq!(window(&g, 0, Some(0)), 8);
+        }
+    }
+
+    #[test]
+    fn tightening_drains_existing_permits() {
+        let g = Gate::new(2);
+        let a = g.enter(WAIT).unwrap();
+        let b = g.enter(WAIT).unwrap();
+        assert_eq!(window(&g, 0, Some(1024)), 1);
+        assert_eq!(g.state.lock().unwrap().active, 2);
+        drop(a);
+        assert!(g.enter(Duration::ZERO).is_err());
+        drop(b);
+        assert!(g.enter(Duration::ZERO).is_ok());
     }
 }

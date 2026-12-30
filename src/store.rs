@@ -464,6 +464,7 @@ impl Store {
             return Ok(0);
         }
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+        let sample = crate::scan_admission::WriteSample::begin(&tx);
         let raw: String = tx.query_row(
             "SELECT value FROM meta WHERE key='generation'", [], |r| r.get(0)
         ).map_err(err)?;
@@ -479,7 +480,7 @@ impl Store {
             tx.execute("DELETE FROM meta WHERE key='refresh_identity_v1'", []).map_err(err)?;
             Store::bump_generation(&tx)?;
         }
-        tx.commit().map_err(err)?;
+        crate::scan_admission::WriteSample::commit(sample, tx)?.observe(self);
         Ok(n)
     }
 

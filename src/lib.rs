@@ -54,6 +54,7 @@ pub(crate) fn err<E: std::fmt::Display>(e: E) -> String {
 pub mod aql;
 mod query_budget;
 mod scan_admission;
+pub use scan_admission::{scan_status, ScanStatus};
 pub mod wal;
 pub(crate) mod strict_json;
 
