@@ -109,7 +109,12 @@ WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000) IN
             limits.push(s.effective_limit);
             if s.adaptive {
                 assert_eq!(s.completed_windows as usize, limits.len());
-                decisions.push((s.commit_p95.unwrap().as_nanos(), s.pending_frames));
+                decisions.push((
+                    s.commit_p95.unwrap().as_nanos(),
+                    s.pending_frames,
+                    s.last_queue_wait_max.as_millis(),
+                    s.recovered_on_drain,
+                ));
             }
         };
         pin.read_snapshot(|p| {
@@ -151,19 +156,32 @@ WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000) IN
         );
         // Independently replay the public measurements outside the timed region.
         let (mut expected, mut healthy) = (4usize, 0);
-        for (i, &(ns, frames)) in decisions.iter().enumerate() {
-            match frames {
-                Some(0) if ns <= 2_000_000 => {
-                    healthy += 1;
-                    if healthy == 3 {
-                        expected = (expected + 1).min(4);
+        for (i, &(ns, frames, wait_ms, recovered)) in decisions.iter().enumerate() {
+            let accelerate = status().drain_enabled
+                && expected < 4
+                && wait_ms >= 50
+                && ns <= 2_000_000
+                && i > 0
+                && decisions[i - 1].0 <= 2_000_000
+                && matches!((decisions[i-1].1,frames),(Some(old),Some(now)) if old<1024 && now<=512 && now<old);
+            assert_eq!(recovered, accelerate);
+            if accelerate {
+                expected += 1;
+                healthy = 0;
+            } else {
+                match frames {
+                    Some(0) if ns <= 2_000_000 => {
+                        healthy += 1;
+                        if healthy == 3 {
+                            expected = (expected + 1).min(4);
+                            healthy = 0;
+                        }
+                    }
+                    Some(0..=1023) if ns < 5_000_000 => healthy = 0,
+                    _ => {
+                        expected = (expected / 2).max(1);
                         healthy = 0;
                     }
-                }
-                Some(0..=1023) if ns < 5_000_000 => healthy = 0,
-                _ => {
-                    expected = (expected / 2).max(1);
-                    healthy = 0;
                 }
             }
             assert_eq!(
@@ -173,7 +191,7 @@ WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000) IN
                 i + 1
             );
             println!(
-                "window={} commit_p95_ns={ns} pending={frames:?} cap={}",
+                "window={} commit_p95_ns={ns} pending={frames:?} cap={} queue_max_ms={wait_ms} drain_growth={recovered}",
                 i + 1,
                 limits[i]
             );
