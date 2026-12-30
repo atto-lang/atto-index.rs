@@ -322,8 +322,9 @@ pub fn current(store:&Store)->Result<Option<Snapshot>>{
 
 pub fn publish(store:&mut Store,expected:i64,config_sha256:&str,facts_sha256:&str,new:&Manifest,reanalyzed:&BTreeSet<String>)->Result<Publication>{
     let tx=store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let sample = crate::scan_admission::WriteSample::begin(&tx);
     let result=publish_in_tx(&tx,expected,config_sha256,facts_sha256,new,reanalyzed)?;
-    tx.commit().map_err(err)?;
+    crate::scan_admission::WriteSample::commit(sample, tx)?.observe(store);
     Ok(result)
 }
 fn publish_in_tx(tx:&rusqlite::Transaction<'_>,expected:i64,config_sha256:&str,facts_sha256:&str,new:&Manifest,reanalyzed:&BTreeSet<String>)->Result<Publication>{
@@ -421,6 +422,7 @@ pub struct CombinedPublication{
 pub fn apply_combined(store:&mut Store,change:&CombinedRefresh<'_>)->Result<CombinedPublication>{
     if change.identity.is_empty(){return Err("empty refresh identity".into());}
     let tx=store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let sample = crate::scan_admission::WriteSample::begin(&tx);
     let prior:Option<String>=tx.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
     let prior=prior.map(|v|crate::update::hex_sha256(v.as_bytes()));
     if prior.as_deref()!=change.base_config_sha256{return Err("base compiler configuration changed; retry".into());}
@@ -429,7 +431,7 @@ pub fn apply_combined(store:&mut Store,change:&CombinedRefresh<'_>)->Result<Comb
         &tx,change.base_generation,change.units,change.removed,Some(change.identity))?;
     let cfg=crate::update::hex_sha256(change.identity.as_bytes());
     let manifest=publish_in_tx(&tx,generation,&cfg,change.final_facts_sha256,change.manifest,change.reanalyzed)?;
-    tx.commit().map_err(err)?;
+    crate::scan_admission::WriteSample::commit(sample, tx)?.observe(store);
     Ok(CombinedPublication{fact_rows,removed_units,manifest})
 }
 

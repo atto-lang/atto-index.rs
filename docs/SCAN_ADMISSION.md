@@ -1,6 +1,6 @@
 # Analytical read admission
 
-Set `ATTO_INDEX_SCAN_LIMIT=2` before starting a host to try two concurrent database-backed MCP tool calls. Leave the variable unset to preserve existing behavior. The first database call reads the configuration once per process. An invalid limit rejects these calls until the process restarts. The allowed range is 1 through 64.
+Set `ATTO_INDEX_SCAN_LIMIT=2` before starting a host to try two concurrent database-backed MCP tool calls. Leave the variable unset to preserve existing behavior. The first participating operation reads the configuration once per process. An invalid limit rejects these calls until the process restarts. The allowed range is 1 through 64.
 
 The limit covers all database-backed typed MCP calls, including inexpensive lookups. AQL adapters resolve their target before admission. Discovery tools that do no SQLite work bypass the queue. Direct library reads, independent processes and writers do not share this limit. A serial server cannot gain parallelism from this switch.
 
@@ -23,3 +23,36 @@ z3 formal/scan_admission.smt2 | diff -u formal/scan_admission.expected -
 ```
 
 The SMT file checks single mutex-protected transitions, including overflow controls. It assumes the mutex serializes state transitions. Thread scheduling, eventual service and correspondence to compiled Rust are outside the model. Process-exit recovery checks exercise SQLite WAL replay, not power loss or hardware failure.
+
+## Optional feedback and checkpoint sampling
+
+Start the host with both variables to enable feedback. The limit is the ceiling.
+
+```sh
+export ATTO_INDEX_SCAN_LIMIT=4
+export ATTO_INDEX_SCAN_ADAPTIVE=1
+```
+
+Omit the second variable or use `0` for a fixed limit. The configuration is read once, on the first participating operation or status call. An invalid combination rejects gated reads and status calls. It never vetoes publication.
+
+The controller samples successful SQLite commits that changed rows on file-backed connections. The covered APIs are unit replacement, refresh, removal, dependency publication and combined publication. Combined publication counts once. Direct SQL, other processes, in-memory stores, rollbacks and write-free retries do not contribute. The measured interval is the SQLite commit call, including any SQLite-managed checkpoint. It excludes lock acquisition, transaction preparation and the extra passive checkpoint. The publishing caller still incurs that maintenance time.
+
+After 32 samples the completing writer attempts one passive checkpoint, outside the transaction and the queue mutex. Concurrent writers skip sampling while that check is in progress. The window pools commits across stores in the process. WAL feedback describes only the completing writer's database. Use separate processes if workloads require independent limits.
+
+| Observation | Next limit |
+|---|---|
+| Commit p95 at least 5 ms, at least 1,024 pending frames, busy or failed checkpoint | Halve, rounded down, minimum one |
+| Three consecutive windows with p95 at most 2 ms and zero pending frames | Add one, up to the ceiling |
+| Other results | Hold the limit and clear the recovery streak |
+
+These are experimental thresholds. The p95 is the 31st smallest duration in a window of 32. Existing readers finish normally after a reduction. The queue admits no new readers until active usage falls below the new limit. No timer runs without writes. Sampling does not expire an existing snapshot, guarantee a WAL size bound or change the result of a committed write.
+
+`atto_index::scan_status()` returns the ceiling, current limit, active and waiting counts, completed windows, and the last completed window's p95 and pending frames. Missing frame counts mean no measurement, busy or error. Use the window count to distinguish startup. This is a process-local observation, not a durable receipt.
+
+```sh
+cargo test --locked --lib scan_admission
+cargo test --locked --test adaptive_admission
+z3 formal/adaptive_admission.smt2 | diff -u formal/adaptive_admission.expected -
+```
+
+The SMT model covers one control step and a subsequent admission. It allows existing permits above the lowered cap during drain. It does not establish timing, system-wide fairness or a Rust refinement proof.
