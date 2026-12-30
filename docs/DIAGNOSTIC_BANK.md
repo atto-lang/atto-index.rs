@@ -133,3 +133,26 @@ guarantee. Use the CLI for full inspections.
 
 Run tests/diagnostic_editor.py with the built index binary, JS reporter
 script, JS commit, Rust attoc binary and Rust commit in that order.
+
+## V4 source spans
+
+Audit, import and editor accept atto-compiler-diagnostics-v4. Keep the
+v3 envelope, severity rules, typed fields and 128-item limit. Replace
+position and precision on each item with these four required fields.
+
+- phase is lex, parse, resolve, check, lower, codegen, link or driver.
+- category is syntax, types, ownership, actors, concurrency, effects,
+  permissions, modules, memory, backend, resources or internal.
+- primary_span is null or an object containing start_byte and end_byte.
+- related is an array of up to eight objects containing role and span.
+  Roles are origin, declaration, conflict and use. Each span is required.
+
+Spans are half-open UTF-8 byte offsets into the exact original unit.
+Zero-width points are valid. Splitting a Unicode scalar or CRLF is invalid.
+Other units and transformed text must not be projected into these offsets.
+The editor returns declared spans as zero-based UTF-16 ranges. It never
+infers fixes from v4 and does not authenticate a producer or its claims.
+The existing agent-diagnostics interface remains v1/v2 only.
+
+Run tests/diagnostics_v4.py with the index executable, the Rust
+diagnostics_v4_move example and its compiler revision.

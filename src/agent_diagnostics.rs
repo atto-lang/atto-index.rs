@@ -42,6 +42,46 @@ fn hex<'a>(value: &'a Value, lengths: &[usize]) -> Result<&'a str> {
     Ok(s)
 }
 
+// V4 spans are half-open UTF-8 byte ranges in the original unit only.
+fn validate_span(source: &str, span: &Value) -> Result<()> {
+    fields(span, &["start_byte", "end_byte"])?;
+    let offset = |key: &str| span[key].as_u64().filter(|n| *n <= source.len() as u64)
+        .map(|n| n as usize).filter(|n| source.is_char_boundary(*n)
+            && !(source[..*n].ends_with('\r') && source[*n..].starts_with('\n')))
+        .ok_or("invalid span boundary");
+    if offset("start_byte")? > offset("end_byte")? {
+        return Err("reversed span".into());
+    }
+    Ok(())
+}
+
+fn validate_v4(source: &str, item: &Value) -> Result<()> {
+    fields(item, &["code", "severity", "message", "primary_span", "related", "phase",
+        "category", "expected", "actual", "fixes", "rule"])?;
+    if !matches!(item["phase"].as_str(), Some("lex" | "parse" | "resolve" | "check" |
+        "lower" | "codegen" | "link" | "driver")) {
+        return Err("invalid compiler phase".into());
+    }
+    if !matches!(item["category"].as_str(), Some("syntax" | "types" | "ownership" |
+        "actors" | "concurrency" | "effects" | "permissions" | "modules" | "memory" |
+        "backend" | "resources" | "internal")) {
+        return Err("invalid diagnostic category".into());
+    }
+    if !item["primary_span"].is_null() {
+        validate_span(source, &item["primary_span"])?;
+    }
+    let related = item["related"].as_array().filter(|r| r.len() <= 8)
+        .ok_or("invalid related locations")?;
+    for entry in related {
+        fields(entry, &["role", "span"])?;
+        if !matches!(entry["role"].as_str(), Some("origin" | "declaration" | "conflict" | "use")) {
+            return Err("invalid related role".into());
+        }
+        validate_span(source, &entry["span"])?;
+    }
+    Ok(())
+}
+
 /// The caller must obtain expected identity independently of the producer.
 /// Supplied source bytes are hashed here, but compiler execution is not authenticated.
 pub fn inspect(request: &Value) -> Result<Value> {
@@ -76,7 +116,8 @@ pub(crate) fn inspect_report(request: &Value, allow_multi: bool) -> Result<Value
     if source.len() > 64 * 1024 || format!("{:x}", Sha256::digest(source.as_bytes())) != source_digest {
         return Err("source bytes exceed limit or digest mismatch".into());
     }
-    let multi = allow_multi && report["schema"] == "atto-compiler-diagnostics-v3";
+    let spans = allow_multi && report["schema"] == "atto-compiler-diagnostics-v4";
+    let multi = spans || (allow_multi && report["schema"] == "atto-compiler-diagnostics-v3");
     let typed = match report["schema"].as_str() {
         Some("atto-compiler-diagnostics-v1") => false,
         Some("atto-compiler-diagnostics-v2") => true,
@@ -91,7 +132,7 @@ pub(crate) fn inspect_report(request: &Value, allow_multi: bool) -> Result<Value
         let failed = diagnostics.iter().any(|d| matches!(d["severity"].as_str(), Some("error" | "internal_error")));
         let outcome = if failed { "rejected" } else { "accepted" };
         if diagnostics.len() > 128 || report["outcome"] != outcome {
-            return Err("inconsistent v3 outcome or diagnostic limit exceeded".into());
+            return Err("inconsistent multi-report outcome or diagnostic limit exceeded".into());
         }
     } else {
         match (report["outcome"].as_str(), diagnostics.len()) {
@@ -100,7 +141,7 @@ pub(crate) fn inspect_report(request: &Value, allow_multi: bool) -> Result<Value
         }
     }
     for item in diagnostics {
-        fields(item, ITEM)?;
+        if spans { validate_v4(source, item)?; } else { fields(item, ITEM)?; }
         let code = text(&item["code"], 128)?;
         if multi {
             let mut parts = code.split('_');
@@ -138,6 +179,7 @@ pub(crate) fn inspect_report(request: &Value, allow_multi: bool) -> Result<Value
         {
             return Err("unsupported rule association".into());
         }
+        if spans { continue; }
         match item["precision"].as_str() {
             Some("unknown") if item["position"].is_null() => {}
             Some("compiler_reported_start") => {

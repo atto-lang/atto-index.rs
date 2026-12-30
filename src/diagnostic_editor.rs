@@ -58,11 +58,71 @@ fn location(source: &str, item: &Value) -> Option<Value> {
     )
 }
 
+/// Convert already validated byte ranges in one source pass, including
+/// repeated endpoints. Avoid rescanning a 64 KiB unit for each related span.
+fn project_spans(source: &str, items: &[Value]) -> Vec<Value> {
+    let mut points = std::collections::BTreeMap::new();
+    for d in items {
+        for span in std::iter::once(&d["primary_span"])
+            .chain(d["related"].as_array().unwrap().iter().map(|r| &r["span"]))
+        {
+            if !span.is_null() {
+                for key in ["start_byte", "end_byte"] {
+                    points.insert(span[key].as_u64().unwrap() as usize, Value::Null);
+                }
+            }
+        }
+    }
+    let (mut line, mut col, mut cr) = (0usize, 0usize, false);
+    let mut chars = source.char_indices().peekable();
+    for (offset, point) in &mut points {
+        while let Some((_, ch)) = chars.next_if(|(i, _)| *i < *offset) {
+            match ch {
+                '\n' if cr => {}
+                '\n' | '\r' => {
+                    line += 1;
+                    col = 0;
+                }
+                _ => col += ch.len_utf16(),
+            }
+            cr = ch == '\r';
+        }
+        *point = json!({"line":line,"character":col});
+    }
+    let range = |span: &Value| {
+        if span.is_null() {
+            return Value::Null;
+        }
+        let start = span["start_byte"].as_u64().unwrap() as usize;
+        let end = span["end_byte"].as_u64().unwrap() as usize;
+        json!({"byte_start":start,"byte_end":end,"precision":"declared_span","preview":null,
+            "range":{"start":points[&start],"end":points[&end]}})
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let related: Vec<_> = d["related"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| json!({"role":r["role"],"location":range(&r["span"])}))
+                .collect();
+            json!({"index":i,"code":d["code"],"severity":d["severity"],"category":d["category"],
+            "phase":d["phase"],"location":range(&d["primary_span"]),"related":related})
+        })
+        .collect()
+}
+
 pub(crate) fn project(request: &Value) -> Result<Value> {
     let report = agent_diagnostics::inspect_report(request, true)?;
     let source = request["source"].as_str().unwrap();
-    let entries:Vec<_> = report["diagnostics"].as_array().unwrap().iter().enumerate().map(|(i,d)|
-        json!({"index":i,"code":d["code"],"severity":d["severity"],"location":location(source,d)})).collect();
+    let entries: Vec<_> = if report["diagnostic_schema"] == "atto-compiler-diagnostics-v4" {
+        project_spans(source, report["diagnostics"].as_array().unwrap())
+    } else {
+        report["diagnostics"].as_array().unwrap().iter().enumerate().map(|(i,d)|
+        json!({"index":i,"code":d["code"],"severity":d["severity"],"location":location(source,d)})).collect()
+    };
     Ok(
         json!({"unit":report["compiler_identity"]["unit"],"source_sha256":report["source_sha256"],
         "outcome":report["outcome"],"diagnostics":entries,"position_encoding":"utf-16",
