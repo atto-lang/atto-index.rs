@@ -62,6 +62,7 @@ pub fn tools() -> Value {
     const T: &str = "Target: a function qname (`process`), `fn#binding` (`process#payable`), a binding name, `Owner.field`, a `file.atto:LINE` location, or a qualified key from an earlier answer.";
     json!([
         crate::error_query::tool(),
+        {"name":"atto_index_diagnostic_explain","description":"Look up a compiler diagnostic in the pinned catalog. Supply the compiler owner to resolve legacy spellings.","inputSchema":s(&[("code","string","diagnostic code"),("owner","string","catalog owner such as rs or llvm")],&["code"])},
         {"name":"atto_index_agent_scalar_call_footprint","description":"Correlate declared resolved scalar calls and recompute syntactic hazard closure; no proof or edit authority","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["source","expected","receipt"],"additionalProperties":false}},
         {"name":"atto_index_agent_scalar_runtime","description":"Correlate declared scalar guest execution witnesses and separately pinned outcome expectations; no runtime execution or authority","inputSchema":{"type":"object","properties":{"comparison_request":{"type":"object"},"expected":{"type":"object"},"observation":{"type":"object"}},"required":["comparison_request","expected","observation"],"additionalProperties":false}},
         {"name":"atto_index_agent_scalar_rewrite","description":"Correlate declared accepted scalar rewrite comparison with pinned source and receipt identities; no equivalence or apply authority","inputSchema":{"type":"object","properties":{"before_source":{"type":"string"},"after_source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["before_source","after_source","expected","receipt"],"additionalProperties":false}},
@@ -699,6 +700,24 @@ mod admission_tests {
                 assert!(admit_tool(&catalog, "atto_index_status", &json!({})).is_ok());
                 assert!(admit_tool(&catalog, "unregistered_tool", &json!({})).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn diagnostic_lookup_is_owner_scoped_and_database_free() {
+        let name = "atto_index_diagnostic_explain";
+        let catalog = available_tools(false, false);
+        let run = |args: Value| crate::agent_profile::discovery_tool(name, &args).unwrap();
+        for owner in ["rs", "llvm"] {
+            let args = json!({"code":"E_UNBOUND","owner":owner});
+            admit_tool(&catalog, name, &args).unwrap();
+            let result = run(args).unwrap();
+            assert_eq!(result["definition"]["owner"], owner);
+        }
+        assert_eq!(run(json!({"code":"E_UNBOUND"})).unwrap()["status"], "unregistered");
+        for args in [json!({}), json!({"code":"E__BAD"}), json!({"code":"E_TYPE","owner":"unknown"}),
+                     json!({"code":"E_TYPE","path":"history.db"})] {
+            assert!(run(args).is_err());
         }
     }
 
