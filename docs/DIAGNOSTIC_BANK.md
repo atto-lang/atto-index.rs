@@ -24,17 +24,22 @@ Rebuild src/diagnostics.json using the command in atto-common-source
 diagnostics/README.md and update the snapshot digest test after review.
 The input commits for this snapshot are
 
-- atto-common-source fed03896a9c8e4d9b926c2d298c8295acd502837
+- atto-common-source 9b52719c9b6decfb61dad8f4ea08a3a1b9ffcb05
 - atto-source.java 3529f12a1da39540cf844d7b7283d67a8fb7d23f
 - atto-source.rs 96eeba52466491947091227958fe5414c9bcdc7c
 - atto-source.llvm ca59d66da512c0c5f91fec9d54d6faaa24c70b8d
+- atto-source.js cd6b0f36ba2a3cd3dbc9f6f3815c3fea085024ab
+- atto-source.hdl f519a19f43e44b82b0d786cb4044a0125606e0d7
+- atto-source.net 4a685a2d29b9e40089b231e5103a174287a12957
+- atto-source.cranelift 9ac81551523fe31b2bc2a1469409501fc9b9c5c8
+- atto-source.forge 0d1b9fdc52fe064f7c6ca402ce5ff98b6829446e
 
-Backend aliases require exact owner keys (java, rs or llvm). The bank records
+Backend aliases require exact owner keys (see the pinned manifests above). The bank records
 diagnostic metadata only. It cannot infer compiler support or parity.
 
 ## Opt-in multi-diagnostic reports
 
-Only the history importer accepts atto-compiler-diagnostics-v3. Keep the
+Both audit and the history importer accept atto-compiler-diagnostics-v3. Keep the
 v2 fields and provenance rules. Use at most 128 items and pair E_, W_,
 N_, H_ and ICE_ with error, warning, note, hint and internal_error
 respectively. The outcome must be rejected exactly when an error or
@@ -68,3 +73,25 @@ Java and Rust inputs when rebuilding. The LLVM repository's Wasm frontend
 example declares backend llvm and selects wasm32-browser or wasm32-isolated
 as its target. E_UNBOUND resolves to E_LLVM_UNBOUND there and E_RS_UNBOUND
 for atto-source.rs. Use the canonical code when querying history.
+
+## Editor and MCP lookup
+
+Call atto_index_diagnostic_explain with {"code":"E_UNIT_RANGE","owner":"hdl"}.
+The response includes the reported spelling, status and matching definition.
+The optional owner names the compiler catalog, independent of the target.
+Omit it for canonical codes. This lookup requires no workspace database.
+Use the CLI for history and audit. Literal inventories can include references
+in tests or comments and cannot establish executable compiler support.
+
+Rebuild with the pinned sibling checkouts from the atto-index.rs root.
+
+    python3 ../atto-common-source/diagnostics/build.py out \
+      java=../atto-source.java/diagnostics/extensions.json \
+      rs=../atto-source.rs/diagnostics/extensions.json \
+      llvm=../atto-source.llvm/diagnostics/extensions.json \
+      js=../atto-source.js/diagnostics/extensions.json \
+      hdl=../atto-source.hdl/diagnostics/extensions.json \
+      net=../atto-source.net/diagnostics/extensions.json \
+      cranelift=../atto-source.cranelift/diagnostics/extensions.json \
+      forge=../atto-source.forge/diagnostics/extensions.json
+    cmp out/diagnostics.json src/diagnostics.json

@@ -23,6 +23,26 @@ fn lookup(code: &str, backend: Option<&str>) -> Value {
     };
     json!({"reported":code,"status":status,"definition":if status=="registered"{d}else{&Value::Null}})
 }
+/// Database-free catalog lookup. Never accept a client-selected history path.
+pub(crate) fn explain(args: &Value) -> Result<Value> {
+    let obj = args.as_object().ok_or("expected diagnostic arguments")?;
+    if obj.keys().any(|k| !matches!(k.as_str(), "code" | "owner")) {
+        return Err("unknown diagnostic argument".into());
+    }
+    let code = args["code"].as_str().ok_or("expected diagnostic code")?;
+    if code.len() > 128 || !matches!(code.split('_').next(), Some("E" | "W" | "N" | "H" | "ICE"))
+        || !code.contains('_') || code.split('_').any(|part| part.is_empty()
+            || !part.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())) {
+        return Err("invalid diagnostic code".into());
+    }
+    let owner = match obj.get("owner") {
+        None => None,
+        Some(v) => Some(v.as_str().filter(|k| bank()["revisions"].get(*k).is_some())
+            .ok_or("unknown catalog owner")?),
+    };
+    Ok(lookup(code, owner))
+}
+
 const ID: i64 = 0x41544431;
 fn publish(db: &mut Connection, input: &str) -> Result<Value> {
     ingest(db, input, false)
@@ -249,7 +269,7 @@ mod tests {
     fn all_codes_and_aliases() {
         assert_eq!(
             format!("{:x}", Sha256::digest(BANK.as_bytes())),
-            "cdfc5a205ebb2ec80a1012be8cadd0123a15b22cc6b880a69f29475834744e99"
+            "feffd06d977afd345f523af1033d6264a6c83dc5760b65e95be25d1faff043fb"
         );
         for (k, v) in bank()["definitions"].as_object().unwrap() {
             let owner = v["owner"].as_str().unwrap();
