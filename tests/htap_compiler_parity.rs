@@ -130,42 +130,74 @@ fn historical_rust_java_counts_survive_producer_switch() {
     case!("reassign");
 }
 
-// Captured from the JS indexFactsV1 and Forge index_facts::emit host APIs.
-// Source bytes come from tests/parity/triad.py's seven-producer profile.
-// Neither partial stream promises complete call or reference coverage.
+// Position-free partial exporters. Keep every emitted body field and duplicate.
+// Producer-specific coverage gaps remain in the original streams. Declaration
+// parity is checked separately and does not imply full body coverage.
+fn emitted_rows(stream: &str) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in stream.lines() {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        match row["kind"].as_str().unwrap() {
+            "unit" => assert_eq!(row["precision"], "none"),
+            "function" => assert_eq!(row["coverage"], "partial"),
+            _ => rows.push(row.to_string()),
+        }
+    }
+    rows.sort_unstable();
+    rows
+}
+
+// Captured via JS indexFactsV1, Forge index_facts::emit and Cranelift
+// index_declarations_v1::emit on the four seven-producer triad.py inputs.
+fn captures() -> serde_json::Value {
+    serde_json::from_str(include_str!("fixtures/htap_js_forge.json")).unwrap()
+}
+
 #[test]
-fn js_forge_projected_counts_survive_producer_switch() {
-    let data: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/htap_js_forge.json")).unwrap();
+fn js_forge_cranelift_projected_counts_survive_producer_switch() {
+    let data = captures();
     let cases = data["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 4);
-    for (case, (name, refs, calls)) in cases.iter().zip([
-        ("int_order", 2, 1),
-        ("main_arithmetic", 0, 0),
-        ("main_precedence", 0, 0),
-        ("scalar_chain", 3, 0),
+    for (case, (name, refs, calls, flows)) in cases.iter().zip([
+        ("int_order", 2, 1, 3),
+        ("main_arithmetic", 0, 0, 0),
+        ("main_precedence", 0, 0, 0),
+        ("scalar_chain", 3, 0, 2),
     ]) {
         assert_eq!(case["name"], name);
         let source = case["source"].as_str().unwrap();
-        let a = case["js"].as_str().unwrap();
-        let b = case["forge"].as_str().unwrap();
-        assert_eq!(facts::parse(a).unwrap().compiler, "atto-source.js");
-        assert_eq!(facts::parse(b).unwrap().compiler, "atto-source.forge");
-        let counts = raw(a);
-        for (kind, n) in [("binding", refs), ("function", calls)] {
+        let streams = ["js", "forge", "cranelift"].map(|producer| {
+            let stream = case[producer].as_str().unwrap();
+            let unit = facts::parse(stream).unwrap();
+            assert_eq!(unit.compiler, format!("atto-source.{producer}"));
+            for (kind, n) in [("ref", refs), ("call", calls), ("flow", flows)] {
+                assert_eq!(
+                    unit.records.iter().filter(|r| r["kind"] == kind).count(),
+                    n,
+                    "{name}/{producer}/{kind}"
+                );
+            }
+            stream
+        });
+        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+            let (a, b) = (streams[i], streams[j]);
+            assert_eq!(emitted_rows(a), emitted_rows(b), "{name}/{i}/{j}");
             assert_eq!(
-                counts
-                    .iter()
-                    .filter(|((k, _), _)| k == kind)
-                    .map(|(_, v)| *v)
-                    .sum::<i64>(),
-                n
+                parity::compare_declarations(source.as_bytes(), a, b).unwrap()["full_fact_parity"],
+                false
             );
+            pair(source, a, b, false);
         }
-        assert_eq!(
-            parity::compare_declarations(source.as_bytes(), a, b).unwrap()["full_fact_parity"],
-            false
-        );
-        pair(source, a, b, false);
+    }
+}
+
+#[test]
+fn matching_counts_do_not_hide_access_or_flow_changes() {
+    let data = captures();
+    let stream = data["cases"][0]["js"].as_str().unwrap();
+    for (before, after) in [("read", "write"), ("DERIVED_FROM", "RETURNED_FROM")] {
+        let changed = stream.replacen(&format!("\"{before}\""), &format!("\"{after}\""), 1);
+        assert_eq!(raw(stream), raw(&changed));
+        assert_ne!(emitted_rows(stream), emitted_rows(&changed));
     }
 }
