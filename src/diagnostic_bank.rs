@@ -43,7 +43,7 @@ pub(crate) fn explain(args: &Value) -> Result<Value> {
     Ok(lookup(code, owner))
 }
 
-const ID: i64 = 0x41544431;
+pub(crate) const ID: i64 = 0x41544431;
 fn publish(db: &mut Connection, input: &str) -> Result<Value> {
     ingest(db, input, false)
 }
@@ -209,9 +209,15 @@ fn history(db: &Connection, filter: Option<&str>, backend: Option<&str>) -> Resu
     )
 }
 pub fn command(args: &[String]) -> Result<Value> {
-    const USAGE:&str="diagnostics list | explain CODE [BACKEND] | audit < requests.jsonl | import DB < requests.jsonl | history DB [CODE] [--backend NAME]";
+    const USAGE:&str="diagnostics editor < request.json | list | explain CODE [BACKEND] | audit < requests.jsonl | import DB < requests.jsonl | history DB [CODE] [--backend NAME]";
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
+        ["editor"] => {
+            let mut s = String::new();
+            std::io::stdin().lock().take(524289).read_to_string(&mut s).map_err(err)?;
+            if s.len()>524288 {return Err("editor request exceeds 512 KiB".into());}
+            crate::diagnostic_editor::project(&crate::strict_json::parse(&s).map_err(err)?)
+        }
         ["list"] => Ok(bank().clone()),
         ["explain", code] => Ok(lookup(code, None)),
         ["explain", code, owner] => Ok(lookup(code, Some(owner))),

@@ -62,6 +62,7 @@ pub fn tools() -> Value {
     const T: &str = "Target: a function qname (`process`), `fn#binding` (`process#payable`), a binding name, `Owner.field`, a `file.atto:LINE` location, or a qualified key from an earlier answer.";
     json!([
         crate::error_query::tool(),
+        {"name":"atto_index_diagnostic_editor","description":"Project source-bound compiler reports to UTF-16 ranges and advisory edit previews","inputSchema":{"type":"object","properties":{"expected":{"type":"object"},"source":{"type":"string"},"report":{"type":"object"}},"required":["expected","source","report"],"additionalProperties":false}},
         {"name":"atto_index_diagnostic_explain","description":"Look up a compiler diagnostic in the pinned catalog. Supply the compiler owner to resolve legacy spellings.","inputSchema":s(&[("code","string","diagnostic code"),("owner","string","catalog owner such as rs or llvm")],&["code"])},
         {"name":"atto_index_agent_scalar_call_footprint","description":"Correlate declared resolved scalar calls and recompute syntactic hazard closure; no proof or edit authority","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["source","expected","receipt"],"additionalProperties":false}},
         {"name":"atto_index_agent_scalar_runtime","description":"Correlate declared scalar guest execution witnesses and separately pinned outcome expectations; no runtime execution or authority","inputSchema":{"type":"object","properties":{"comparison_request":{"type":"object"},"expected":{"type":"object"},"observation":{"type":"object"}},"required":["comparison_request","expected","observation"],"additionalProperties":false}},
@@ -909,7 +910,16 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
     if (opts.allow_pr || opts.auto_refresh) && opts.root.is_none() {
         return Err("MCP execution options require an explicit root".into());
     }
-    let catalog = available_tools(opts.allow_pr, opts.root.is_some());
+    let mut catalog = available_tools(opts.allow_pr, opts.root.is_some());
+    let history = std::env::var_os("ATTO_INDEX_DIAGNOSTIC_HISTORY")
+        .map(crate::diagnostic_editor::open_history).transpose()?;
+    if history.is_some() {
+        catalog.as_array_mut().unwrap().push(json!({
+            "name":crate::diagnostic_editor::HISTORY,
+            "description":"Latest 25 imported observations by canonical code from operator-configured history",
+            "inputSchema":{"type":"object","properties":{"code":{"type":"string","maxLength":128},"backend":{"type":"string","maxLength":512}},"required":["code"],"additionalProperties":false}
+        }));
+    }
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     let mut input = stdin.lock();
@@ -1011,6 +1021,9 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                         return result;
                     }
                     admit_tool(&catalog, &name, &args)?;
+                    if name == crate::diagnostic_editor::HISTORY {
+                        return crate::diagnostic_editor::recent(history.as_ref().ok_or("history disabled")?, &args);
+                    }
                     if name == "execute_aql" {
                         let query = crate::aql::parse(crate::aql::Service::Index, crate::aql::query_text(&args)?)?;
                         admit_tool(&catalog, &query.name, &query.args)?;
