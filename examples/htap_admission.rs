@@ -14,6 +14,12 @@ fn p95(samples: &mut [Duration]) -> u128 {
 fn main() {
     let status = || scan_status().unwrap().expect("set ATTO_INDEX_SCAN_LIMIT=4");
     assert_eq!(status().ceiling, 4);
+    let recovery: usize = match std::env::args().nth(1) {
+        None => 2,
+        Some(arg) => arg.parse().expect("expected post-pin window count"),
+    };
+    assert!((1..=256).contains(&recovery));
+    let windows = recovery + 2;
     let dir = std::env::temp_dir().join(format!("atto-mixed-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let path = dir.join("db");
@@ -45,6 +51,7 @@ WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000) IN
         let mut reads = vec![];
         let mut retries = 0usize;
         let mut limits = vec![];
+        let mut decisions = Vec::new();
         let start = Instant::now();
         let mut phase = |w: &mut Store| {
             let stores: Vec<_> = (0..8)
@@ -98,7 +105,12 @@ WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000) IN
                     retries += count;
                 }
             });
-            limits.push(status().effective_limit);
+            let s = status();
+            limits.push(s.effective_limit);
+            if s.adaptive {
+                assert_eq!(s.completed_windows as usize, limits.len());
+                decisions.push((s.commit_p95.unwrap().as_nanos(), s.pending_frames));
+            }
         };
         pin.read_snapshot(|p| {
             let size: i64 = w
@@ -115,11 +127,12 @@ WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000) IN
             Ok(())
         })
         .unwrap();
-        phase(&mut w);
-        phase(&mut w);
+        for _ in 0..recovery {
+            phase(&mut w);
+        }
         let elapsed = start.elapsed();
-        assert_eq!(w.generation().unwrap(), 128);
-        assert_eq!(reads.len(), 256);
+        assert_eq!(w.generation().unwrap(), 32 * windows as i64);
+        assert_eq!(reads.len(), 64 * windows);
         assert_eq!(w.checkpoint_passive().unwrap().pending(), Some(0));
         assert_eq!(
             w.conn
@@ -130,12 +143,41 @@ WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000) IN
         assert_eq!((status().active, status().waiting), (0, 0));
         assert_eq!(
             status().completed_windows,
-            if status().adaptive { 4 } else { 0 }
+            if status().adaptive { windows as u64 } else { 0 }
         );
         assert_eq!(
             &limits[..2],
             if status().adaptive { &[2, 1] } else { &[4, 4] }
         );
+        // Independently replay the public measurements outside the timed region.
+        let (mut expected, mut healthy) = (4usize, 0);
+        for (i, &(ns, frames)) in decisions.iter().enumerate() {
+            match frames {
+                Some(0) if ns <= 2_000_000 => {
+                    healthy += 1;
+                    if healthy == 3 {
+                        expected = (expected + 1).min(4);
+                        healthy = 0;
+                    }
+                }
+                Some(0..=1023) if ns < 5_000_000 => healthy = 0,
+                _ => {
+                    expected = (expected / 2).max(1);
+                    healthy = 0;
+                }
+            }
+            assert_eq!(
+                limits[i],
+                expected,
+                "admission decision in window {}",
+                i + 1
+            );
+            println!(
+                "window={} commit_p95_ns={ns} pending={frames:?} cap={}",
+                i + 1,
+                limits[i]
+            );
+        }
         println!(
             "adaptive={} limits={limits:?} retries={retries} writer_p95_us={} reader_p95_us={} elapsed_ms={}",
             status().adaptive,

@@ -103,3 +103,101 @@ Nearest-rank p95 measures whole replacement calls and whole read requests.
 Readers retry only queue timeouts under the same five-second deadline.
 Elapsed time includes thread setup, the padding write and intermediate checks.
 This debug-profile stress test does not measure production grouped counts.
+
+### Measuring recovery in release mode
+
+The default workload releases the pinned reader with only two windows left.
+The adaptive policy requires three consecutive healthy windows for each
+additional slot. Starting at one with a ceiling of four requires at least
+nine windows (288 sampled commits) after pressure clears. A short run can
+measure the cost of the reduced cap but cannot demonstrate recovery.
+
+Use the optional argument to set the number of windows **after** the pin
+is released (1 through 256, default 2). For example, 12 gives 14 total
+windows, 448 unit replacements and 896 scans per process.
+
+```sh
+cargo build --release --locked --example htap_admission
+for mode in 0 1 1 0; do
+  ATTO_INDEX_SCAN_LIMIT=4 ATTO_INDEX_SCAN_ADAPTIVE=$mode target/release/examples/htap_admission 12 || exit 1
+done
+```
+
+The adaptive run prints each window's commit p95 in nanoseconds, passive
+checkpoint backlog and resulting cap after timing ends. A decision at the
+end of a window can affect only subsequent admissions. Commit p95 covers
+SQLite commit alone. The final writer p95 in microseconds includes all
+replacement work. A missing frame count indicates an unavailable sample.
+
+The SMT recovery check uses the number of healthy windows remaining,
+`3 * (ceiling - cap) - clean` below the ceiling and zero at the ceiling.
+It verifies a decrease of one on each healthy window. The Rust regression
+exercises every valid ceiling, cap and clean streak at the 2 ms boundary.
+An uninterrupted series of healthy windows is an assumption. One pending
+frame per window is sufficient to hold the current policy indefinitely.
+
+### Release observations on 2026-12-29
+
+Rust 1.90, locked dependencies, base `529d1e36` with this benchmark
+extension, shared host under contention. The short run used the original
+example. Both runs used fixed, adaptive, adaptive, fixed order.
+
+| Post-pin windows | Policy | Writer p95 in ms | Reader p95 in ms | Queue retries |
+|---|---|---|---|---|
+| 2 | Fixed | 42.448, 113.513 | 226.456, 236.746 | 3, 0 |
+| 2 | Adaptive | 20.756, 27.281 | 699.339, 843.071 | 76, 118 |
+| 12 | Fixed | 50.763, 33.448 | 255.016, 188.046 | 7, 4 |
+| 12 | Adaptive | 35.934, 38.827 | 412.060, 443.748 | 64, 66 |
+
+Each number is a separate run. All eight passed generation, exact sum,
+permit release, final passive checkpoint and integrity checks. The two
+long adaptive runs also checked every cap against an independent replay
+of the reported measurements. Both fell to two slots and then one.
+Of the 24 post-pin windows, 22 had nonzero backlog, 10 met at least one
+pressure condition and only one was healthy. These counts overlap.
+
+The following measurements allow replay of the long adaptive runs.
+
+```text
+window=1 commit_p95_ns=7528923 pending=Some(2447) cap=2
+window=2 commit_p95_ns=19384010 pending=Some(3791) cap=1
+window=3 commit_p95_ns=10334100 pending=Some(210) cap=1
+window=4 commit_p95_ns=838832 pending=Some(588) cap=1
+window=5 commit_p95_ns=2190788 pending=Some(756) cap=1
+window=6 commit_p95_ns=8532586 pending=Some(42) cap=1
+window=7 commit_p95_ns=1989678 pending=Some(630) cap=1
+window=8 commit_p95_ns=691247 pending=Some(714) cap=1
+window=9 commit_p95_ns=1362967 pending=Some(504) cap=1
+window=10 commit_p95_ns=5572668 pending=Some(252) cap=1
+window=11 commit_p95_ns=1414823 pending=Some(0) cap=1
+window=12 commit_p95_ns=5045673 pending=Some(84) cap=1
+window=13 commit_p95_ns=1450860 pending=Some(42) cap=1
+window=14 commit_p95_ns=937344 pending=Some(126) cap=1
+adaptive=true limits=[2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] retries=64 writer_p95_us=35934 reader_p95_us=412060 elapsed_ms=18917
+window=1 commit_p95_ns=7756686 pending=Some(2447) cap=2
+window=2 commit_p95_ns=2940480 pending=Some(3791) cap=1
+window=3 commit_p95_ns=478214 pending=Some(588) cap=1
+window=4 commit_p95_ns=740942 pending=Some(420) cap=1
+window=5 commit_p95_ns=8810489 pending=Some(42) cap=1
+window=6 commit_p95_ns=2561256 pending=Some(0) cap=1
+window=7 commit_p95_ns=1892380 pending=Some(588) cap=1
+window=8 commit_p95_ns=3305105 pending=Some(168) cap=1
+window=9 commit_p95_ns=2621600 pending=Some(630) cap=1
+window=10 commit_p95_ns=12286210 pending=Some(84) cap=1
+window=11 commit_p95_ns=18262495 pending=Some(42) cap=1
+window=12 commit_p95_ns=13200081 pending=Some(84) cap=1
+window=13 commit_p95_ns=5975701 pending=Some(252) cap=1
+window=14 commit_p95_ns=279344 pending=Some(1344) cap=1
+adaptive=true limits=[2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] retries=66 writer_p95_us=38827 reader_p95_us=443748 elapsed_ms=22405
+```
+
+Holding these samples fixed, replay with the same pressure conditions
+and 2 ms recovery threshold. Vary the allowed pending frames across
+0, 128, 256, 512, 768 and 1,023, and require either two or three
+consecutive qualifying windows. None of those 12 combinations restores
+four slots on either trace. Even with 768 frames and two windows,
+both traces reach only two slots after the pin. An offline replay
+cannot predict how admitting additional readers would change later
+measurements. These data do not justify raising the backlog threshold.
+Keep adaptive operation opt-in. Repeat under controlled CPU and storage
+load before choosing a policy based on writer latency.
