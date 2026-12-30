@@ -1,0 +1,31 @@
+name: Function retention SMT refinement
+on:
+  pull_request:
+    paths:
+      - 'formal/retention_key_laws.smt2'
+      - 'src/ingest.rs'
+      - '.github/workflows/function-retention-smt.yml'
+permissions:
+  contents: read
+jobs:
+  retention-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Check exact-head two-phase key refinement laws
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/retention_key_laws.smt2 > "$RUNNER_TEMP/retention-results"
+          printf '%s\n' sat unsat unsat unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/retention-results"
+          cat "$RUNNER_TEMP/retention-results"
+          echo RETENTION_PER_KEY_ONLY_5_PROOFS_5_SAT_CONTROLS

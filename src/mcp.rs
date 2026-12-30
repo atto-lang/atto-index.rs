@@ -30,15 +30,50 @@ pub struct ServeOptions {
 fn s(props: &[(&str, &str, &str)], required: &[&str]) -> Value {
     let mut p = serde_json::Map::new();
     for (name, ty, desc) in props {
-        p.insert((*name).into(), json!({"type": ty, "description": desc}));
+        let mut field = json!({"type": ty, "description": desc});
+        match *name {
+            "depth" | "max_depth" => {
+                field["minimum"] = json!(1);
+                field["maximum"] = json!(64);
+            }
+            "limit" | "max_paths" => {
+                field["minimum"] = json!(1);
+                field["maximum"] = json!(1000);
+            }
+            "max_tokens" => {
+                field["minimum"] = json!(1);
+                field["maximum"] = json!(32000);
+            }
+            "avoid" => {
+                field["maxItems"] = json!(64);
+                field["items"] = json!({"type":"string"});
+            }
+            _ => {}
+        }
+        if *name == "limit" && *desc == "1..100" {
+            field["maximum"] = json!(100);
+        }
+        p.insert((*name).into(), field);
     }
-    json!({"type": "object", "properties": p, "required": required})
+    json!({"type": "object", "properties": p, "required": required, "additionalProperties": false})
 }
 
 pub fn tools() -> Value {
     const T: &str = "Target: a function qname (`process`), `fn#binding` (`process#payable`), a binding name, `Owner.field`, a `file.atto:LINE` location, or a qualified key from an earlier answer.";
     json!([
         crate::error_query::tool(),
+        {"name":"atto_index_diagnostic_explain","description":"Look up a compiler diagnostic in the pinned catalog. Supply the compiler owner to resolve legacy spellings.","inputSchema":s(&[("code","string","diagnostic code"),("owner","string","catalog owner such as rs or llvm")],&["code"])},
+        {"name":"atto_index_agent_scalar_call_footprint","description":"Correlate declared resolved scalar calls and recompute syntactic hazard closure; no proof or edit authority","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["source","expected","receipt"],"additionalProperties":false}},
+        {"name":"atto_index_agent_scalar_runtime","description":"Correlate declared scalar guest execution witnesses and separately pinned outcome expectations; no runtime execution or authority","inputSchema":{"type":"object","properties":{"comparison_request":{"type":"object"},"expected":{"type":"object"},"observation":{"type":"object"}},"required":["comparison_request","expected","observation"],"additionalProperties":false}},
+        {"name":"atto_index_agent_scalar_rewrite","description":"Correlate declared accepted scalar rewrite comparison with pinned source and receipt identities; no equivalence or apply authority","inputSchema":{"type":"object","properties":{"before_source":{"type":"string"},"after_source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["before_source","after_source","expected","receipt"],"additionalProperties":false}},
+        {"name":"atto_index_agent_edit_observation","description":"Correlate externally obtained execution observation and independently expected digests; never executes a compiler or authenticates a receipt","inputSchema":{"type":"object","properties":{"recheck_request":{"type":"object"},"expected":{"type":"object"},"observation":{"type":"object"}},"required":["recheck_request","expected","observation"],"additionalProperties":false}},
+        {"name":"atto_index_agent_edit_recheck","description":"Correlate a declared two-compile receipt against a recomputed byte-bound repair; not authenticated execution or apply authority","inputSchema":{"type":"object","properties":{"preview_request":{"type":"object"},"expected_plan_sha256":{"type":"string","minLength":64,"maxLength":64},"receipt":{"type":"object"}},"required":["preview_request","expected_plan_sha256","receipt"],"additionalProperties":false}},
+        {"name":"atto_index_agent_edit_preview","description":"Preview caller-proposed byte-bound repair in memory; never writes source or certifies semantics","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"object"},"edits":{"type":"array","minItems":1,"maxItems":64}},"required":["diagnostic","edits"],"additionalProperties":false}},
+        {"name":"atto_index_agent_return_clauses","description":"Inspect bounded source-bound declared return-clause facts; no compiler execution, authentication, coverage, or edit authority","inputSchema":{"type":"object","properties":{"expected":{"type":"object"},"source":{"type":"string","maxLength":65536},"report":{"type":"object"}},"required":["expected","source","report"],"additionalProperties":false}},
+        {"name":"atto_index_agent_diagnostics","description":"Check original source bytes and declared compiler diagnostics, including rejection; no rule attribution, fixes or compliance certification","inputSchema":{"type":"object","properties":{"expected":{"type":"object"},"source":{"type":"string"},"report":{"type":"object"}},"required":["expected","source","report"],"additionalProperties":false}},
+        {"name":"atto_index_agent_evidence","description":"Correlate pinned agent rule receipts and coverage assertions against an existing declared static snapshot; never certifies compliance","inputSchema":{"type":"object","properties":{"entries":{"type":"array"},"expected":{"type":"object"},"rule_receipts":{"type":"array"},"test_evidence":{"type":["object","null"]}},"required":["entries","expected","rule_receipts","test_evidence"],"additionalProperties":false}},
+        {"name":"atto_index_agent_profile","description":"Read-only strict Atto Agent Profile v1 catalog; no compliance or test claim","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+        {"name":"atto_index_agent_validate","description":"Validate extracted [agent] entries as a duplicate-preserving array of [key, boolean] pairs; no workspace qualification","inputSchema":{"type":"object","properties":{"entries":{"type":"array","minItems":10,"maxItems":10,"items":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[{"type":"string"},{"type":"boolean"}],"items":false}}},"required":["entries"],"additionalProperties":false}},
         {"name":"execute_aql","description":"Execute bounded typed AQL v0; no SQL","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":8192}},"required":["query"],"additionalProperties":false}},
         {"name":"atto_index_resolve","description":format!("Resolve a name or source location to indexed entities (functions, bindings, fields); for a location also returns the enclosing function, its branch conditions and bindings used on that line. {T}"),
          "inputSchema": s(&[("target","string","entity or location"),("limit","integer","max matches (default 20)")], &["target"])},
@@ -74,7 +109,18 @@ pub fn tools() -> Value {
         {"name":"atto_index_coverage_maps","description":"List coverage maps in the operator-attached runtime database and compare declared static manifests.","inputSchema":s(&[("after","string","map ID cursor"),("limit","integer","1..100")],&[])},
         {"name":"atto_index_coverage_gaps","description":"Find unhit or unasserted critical sites for an exact map with matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
         {"name":"atto_index_coverage_links","description":"Inspect declared site identities, including covered sites, against an exact matching static manifest.","inputSchema":s(&[("map_id","string","exact map ID"),("after","integer","ordinal cursor, default -1"),("limit","integer","1..100")],&["map_id"])},
+        {"name":"atto_index_fault_localization","description":"Rank exact-map runtime sites by Ochiai statistical association with failing tests; includes failed diagnostic receipts, never causation or release qualification.","inputSchema":s(&[("map_id","string","exact map ID"),("limit","integer","1..100")],&["map_id"])},
+        {"name":"atto_index_site_test_evidence","description":"Per-run hits, outcomes and eligible assertion evidence for an exact semantic site; null count is not proof of non-execution.","inputSchema":s(&[("map_id","string","exact map ID"),("semantic_id","string","exact semantic site ID"),("after","string","run ID cursor"),("limit","integer","1..100")],&["map_id","semantic_id"])},
+        {"name":"atto_index_differential_slice","description":"Compare two complete same-map run receipts on a shared backward static slice; preserve unknown and unobserved sites. No causal or temporal inference.","inputSchema":s(&[("map_id","string","exact map ID"),("left_run","string","left run ID"),("right_run","string","right run ID"),("semantic_id","string","exact seed site ID"),("depth","integer","1..8"),("limit","integer","1..50")],&["map_id","left_run","right_run","semantic_id"])},
+        {"name":"atto_index_coverage_slice","description":"Backward static slice from exact region/error site; annotate co-located compiler keys with exact-run coverage, retaining unknown dependencies.","inputSchema":s(&[("map_id","string","exact map ID"),("run_id","string","exact complete run ID"),("semantic_id","string","exact seed site ID"),("depth","integer","1..8"),("limit","integer","1..50")],&["map_id","run_id","semantic_id"])},
+        {"name":"atto_index_investigate_failure_auto","description":"Automatically rank observed mapped seeds for an exact failed run and return bounded deduplicated static investigation context; diagnostic association only.","inputSchema":s(&[("map_id","string","exact map ID"),("run_id","string","failed run ID"),("max_seeds","integer","1..5"),("depth","integer","1..8"),("limit","integer","1..50"),("max_bytes","integer","4096..262144 serialized JSON bytes")],&["map_id","run_id"])},
+        {"name":"atto_index_investigate_failure","description":"Seeded failure investigation: failed exact run, observed region/error site, static backward slice, runtime annotations and raw seed assertions; not a causal trace.","inputSchema":s(&[("map_id","string","exact map ID"),("run_id","string","failed run ID"),("semantic_id","string","observed seed site ID"),("depth","integer","1..8"),("limit","integer","1..50")],&["map_id","run_id","semantic_id"])},
+        {"name":"atto_index_contract_inventory","description":"Review pinned test/site/contract obligations; optionally require scoped content-bound receipts. Diagnostic only.","inputSchema":{"type":"object","additionalProperties":false,"required":["map_id","snapshot_id","static_manifest_sha256","obligations"],"properties":{"map_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"snapshot_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"static_manifest_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"obligations":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["semantic_id","test_id","contract_id"],"properties":{"semantic_id":{"type":"string","minLength":1,"maxLength":512},"test_id":{"type":"string","minLength":1,"maxLength":512},"contract_id":{"type":"string","minLength":1,"maxLength":512}}}},"content_binding":{"type":"object","additionalProperties":false,"required":["source_tree","artifact_sha256","inventory_sha256","tests"],"properties":{"source_tree":{"type":"string","pattern":"^([0-9a-f]{40}|[0-9a-f]{64})$"},"artifact_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"inventory_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"tests":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["test_id","test_sha256"],"properties":{"test_id":{"type":"string","pattern":"^[A-Za-z0-9_.:/-]{1,512}$"},"test_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}}}}}}},
+        {"name":"atto_index_contract_evidence","description":"Check a specific declared test/site/contract receipt; distinguishes missing, duplicate, invalid, not observed and observed without the named assertion. Not a proof.","inputSchema":s(&[("map_id","string","exact map ID"),("semantic_id","string","exact site ID"),("test_id","string","expected test ID"),("contract_id","string","expected contract ID")],&["map_id","semantic_id","test_id","contract_id"])},
+        {"name":"atto_index_compare_runs","description":"Compare exact same-map complete loss-free unsaturated run receipts; returns differing site counters, not temporal divergence or causal paths.","inputSchema":s(&[("map_id","string","exact map ID"),("left_run","string","left run ID"),("right_run","string","right run ID"),("after","integer","ordinal cursor"),("limit","integer","1..100")],&["map_id","left_run","right_run"])},
         {"name":"atto_query","description":"Read-only AQL preview","inputSchema":s(&[("query","string","AQL query")],&["query"])},
+        {"name":"atto_index_escape_explain","description":"Explain a current snapshot-bound escape boundary for a stable allocation ID. Returns a retention path, partial-coverage UNKNOWN or no known path; never authorizes placement.",
+         "inputSchema":s(&[("owner","string","qualified indexed function key"),("allocation_id","string","64 lowercase hex stable allocation ID"),("boundary","string","return | longer_lived_store | suspension | actor_task | foreign | unknown | deferred")],&["owner","allocation_id","boundary"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
     ])
@@ -92,16 +138,24 @@ fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("missing string argument '{k}'"))
 }
 
+/// Dispatch one synchronous request with a shared queue and execution deadline.
+/// A host may cancel from another thread using a clone of the control.
+pub fn call_tool_controlled(
+    store: &Store,
+    root: Option<&std::path::Path>,
+    name: &str,
+    a: &Value,
+    control: &crate::QueryControl,
+) -> Result<Value> {
+    crate::query_budget::controlled(&store.conn, control, || call_tool(store, root, name, a))
+}
+
 pub fn call_tool(
     store: &Store,
     root: Option<&std::path::Path>,
     name: &str,
     a: &Value,
 ) -> Result<Value> {
-    // Error flow owns its read transaction and must not nest it.
-    if name == crate::error_query::TOOL {
-        return crate::error_query::query(store,a);
-    }
     if name == "execute_aql" {
         let q=crate::aql::parse(crate::aql::Service::Index,crate::aql::query_text(a)?)?;
         return call_tool(store,root,&q.name,&q.args);
@@ -112,11 +166,36 @@ pub fn call_tool(
         }
         return crate::web_queries::query(store, text(a, "query")?);
     }
-    // Coverage helpers already own their complete multi-database read transaction.
-    if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links") {
-        return call_tool_snapshot(store,root,name,a);
+
+    // Adapters recurse into one typed leaf. Discovery does no SQLite work.
+    if let Some(result) = crate::agent_profile::discovery_tool(name, a) {
+        return result;
     }
-    store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
+    let _permit = crate::scan_admission::admit()?;
+    crate::query_budget::check()?;
+    // Error flow owns its read transaction and must not nest it.
+    if name == crate::error_query::TOOL {
+        return crate::error_query::query(store, a);
+    }
+    if name == "atto_index_agent_evidence" {
+        return crate::agent_evidence::assess(store, a);
+    }
+    // All public typed dispatch lanes share one leaf budget owner. AQL
+    // adapters above resolve to a typed leaf before entering either scope.
+    crate::query::with_materialization_budget(|| {
+        store.with_query_budget(|| {
+            // Error inventory reads own their snapshot, like coverage.
+            if name == crate::error_query::TOOL {
+                return crate::error_query::query(store, a);
+            }
+            // Coverage helpers own their complete multi-database read transaction.
+            if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links"|"atto_index_escape_explain"|"atto_index_fault_localization"|"atto_index_site_test_evidence"|"atto_index_compare_runs"|"atto_index_contract_inventory"|"atto_index_contract_evidence"|"atto_index_coverage_slice"|"atto_index_investigate_failure"|"atto_index_investigate_failure_auto"|"atto_index_differential_slice") {
+                return call_tool_snapshot(store,root,name,a);
+            }
+            store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
+        })
+    })
+
 }
 fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Value)->Result<Value>{
     let ix = Index::new(&store.conn);
@@ -185,6 +264,65 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
             a.get("task").and_then(Value::as_str).unwrap_or("general"),
             num(a, "max_tokens", 6000),
         ),
+        "atto_index_investigate_failure_auto" => {
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            if obj.keys().any(|k|!["map_id","run_id","max_seeds","depth","limit","max_bytes"].contains(&k.as_str())){return Err("unknown automatic investigation argument".into());}
+            let bounded=|key:&str,default:u32,lo:u64,hi:u64|->Result<u32>{
+                match obj.get(key){None=>Ok(default),Some(v)=>v.as_u64().filter(|n|(*n>=lo)&&(*n<=hi)).map(|n|n as u32).ok_or_else(||format!("invalid {key}"))}
+            };
+            crate::coverage::investigate_failure_auto(store,text(a,"map_id")?,text(a,"run_id")?,
+                bounded("max_seeds",3,1,5)?,bounded("depth",4,1,8)?,bounded("limit",30,1,50)?,bounded("max_bytes",48000,4096,262144)?)
+        }
+        "atto_index_differential_slice" => {
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            if obj.keys().any(|k|!["map_id","left_run","right_run","semantic_id","depth","limit"].contains(&k.as_str())){
+                return Err("unknown differential slice argument".into());
+            }
+            let depth=match obj.get("depth"){None=>4,Some(v)=>v.as_u64().filter(|n|(1..=8).contains(n)).ok_or("invalid slice depth")? as u32};
+            let limit=match obj.get("limit"){None=>30,Some(v)=>v.as_u64().filter(|n|(1..=50).contains(n)).ok_or("invalid slice limit")? as u32};
+            crate::coverage::differential_slice(store,text(a,"map_id")?,text(a,"left_run")?,text(a,"right_run")?,text(a,"semantic_id")?,depth,limit)
+        }
+        "atto_index_coverage_slice" | "atto_index_investigate_failure" => {
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            if obj.keys().any(|k|!["map_id","run_id","semantic_id","depth","limit"].contains(&k.as_str())) {
+                return Err("unknown coverage slice argument".into());
+            }
+            let depth=match obj.get("depth"){None=>4,Some(v)=>v.as_u64().filter(|n|(1..=8).contains(n)).ok_or("invalid slice depth")? as u32};
+            let limit=match obj.get("limit"){None=>30,Some(v)=>v.as_u64().filter(|n|(1..=50).contains(n)).ok_or("invalid slice limit")? as u32};
+            crate::coverage::coverage_slice(store,text(a,"map_id")?,text(a,"run_id")?,text(a,"semantic_id")?,
+                depth,limit,name=="atto_index_investigate_failure")
+        }
+        "atto_index_contract_inventory" => crate::coverage::contract_inventory(store,a),
+        "atto_index_contract_evidence" => {
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            if obj.len()!=4||obj.keys().any(|k|!["map_id","semantic_id","test_id","contract_id"].contains(&k.as_str())){
+                return Err("invalid contract evidence arguments".into());
+            }
+            crate::coverage::contract_evidence(store,text(a,"map_id")?,text(a,"semantic_id")?,text(a,"test_id")?,text(a,"contract_id")?)
+        }
+        "atto_index_compare_runs" => {
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            if obj.keys().any(|k| !["map_id","left_run","right_run","after","limit"].contains(&k.as_str())) {
+                return Err("unknown run comparison argument".into());
+            }
+            let after=match obj.get("after"){None=>-1,Some(v)=>v.as_i64().ok_or("invalid ordinal cursor")?};
+            let limit=match obj.get("limit"){None=>30,Some(v)=>v.as_u64().filter(|n|(1..=100).contains(n)).ok_or("invalid limit")? as u32};
+            crate::coverage::compare_runs(store,text(a,"map_id")?,text(a,"left_run")?,text(a,"right_run")?,after,limit)
+        }
+        "atto_index_fault_localization" | "atto_index_site_test_evidence" => {
+            let site=name=="atto_index_site_test_evidence";
+            let obj=a.as_object().ok_or("arguments must be object")?;
+            let allowed=if site { &["map_id","semantic_id","after","limit"][..] } else { &["map_id","limit"][..] };
+            if obj.keys().any(|k| !allowed.contains(&k.as_str())) { return Err("unknown diagnostic argument".into()); }
+            let limit=match obj.get("limit") {
+                None=>30,
+                Some(v)=>v.as_u64().filter(|n|(1..=100).contains(n)).ok_or("invalid diagnostic limit")? as u32,
+            };
+            if site {
+                let after=match obj.get("after"){None=>"",Some(v)=>v.as_str().ok_or("invalid run cursor")?};
+                crate::coverage::site_test_evidence(store,text(a,"map_id")?,text(a,"semantic_id")?,after,limit)
+            } else { crate::coverage::fault_localization(store,text(a,"map_id")?,limit) }
+        }
         "atto_index_coverage_manifest" => crate::coverage::manifest_report(store),
         "atto_index_coverage_maps" => {
             let (after, limit) = coverage_args(a, false)?;
@@ -202,6 +340,47 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
                 after.as_i64().unwrap_or(-1),
                 limit,
             )
+        }
+        "atto_index_escape_explain" => {
+            let obj=a.as_object().ok_or("escape arguments must be an object")?;
+            if obj.len()!=3 || obj.keys().any(|k|!["owner","allocation_id","boundary"].contains(&k.as_str())) {
+                return Err("escape query requires exactly owner, allocation_id and boundary".into());
+            }
+            let owner=text(a,"owner")?;
+            if owner.is_empty() || owner.len()>1024 || owner.chars().any(char::is_control) {
+                return Err("invalid escape owner".into());
+            }
+            let id_text=text(a,"allocation_id")?;
+            if id_text.len()!=64 || !id_text.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)) {
+                return Err("allocation_id must be 64 lowercase hex characters".into());
+            }
+            let mut id=[0u8;32];
+            for (i,byte) in id.iter_mut().enumerate() {
+                *byte=u8::from_str_radix(&id_text[2*i..2*i+2],16).map_err(crate::err)?;
+            }
+            let boundary=match text(a,"boundary")? {
+                "return"=>crate::escape_reference::Boundary::Return,
+                "longer_lived_store"=>crate::escape_reference::Boundary::LongerLivedStore,
+                "suspension"=>crate::escape_reference::Boundary::Suspension,
+                "actor_task"=>crate::escape_reference::Boundary::ActorOrTask,
+                "foreign"=>crate::escape_reference::Boundary::ForeignOrOpaque,
+                "unknown"=>crate::escape_reference::Boundary::Unknown,
+                "deferred"=>crate::escape_reference::Boundary::Deferred,
+                _=>return Err("unknown escape boundary".into()),
+            };
+            let explanation=crate::escape_store::explain(store,owner,id,boundary)?;
+            Ok(match explanation {
+                crate::escape_store::StableExplanation::RetentionPath(path)=>json!({
+                    "status":"MAY_ESCAPE","boundary":text(a,"boundary")?,"path":path.iter().map(|id|id.iter().map(|b|format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>(),
+                    "evidence":"ASSERTED_GRAPH","placement_authorized":false
+                }),
+                crate::escape_store::StableExplanation::PartialCoverage=>json!({
+                    "status":"UNKNOWN","reason":"partial graph coverage","placement_authorized":false
+                }),
+                crate::escape_store::StableExplanation::NoKnownPath{partial}=>json!({
+                    "status":"NO_KNOWN_PATH","partial":partial,"placement_authorized":false
+                }),
+            })
         }
         "atto_index_status" => {
             let mut v = ix.status()?;
@@ -241,6 +420,41 @@ fn coverage_args(a: &Value, gaps: bool) -> Result<(Value, u32)> {
     }
     Ok((after, limit))
 }
+// Limit the complete JSON-RPC wire frame, including escaped text, duplicate
+// structured content, error messages, request ID, envelope and newline.
+const MAX_REPLY_BYTES: usize = 256 * 1024;
+
+struct ReplyBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for ReplyBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "MCP response exceeds wire budget",
+            ));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_bounded(value: &Value, limit: usize) -> std::io::Result<Vec<u8>> {
+    let mut buf = ReplyBuffer {
+        bytes: Vec::new(),
+        limit,
+    };
+    serde_json::to_writer(&mut buf, value).map_err(std::io::Error::other)?;
+    Ok(buf.bytes)
+}
+
 fn reply(
     out: &mut impl Write,
     id: &Value,
@@ -250,14 +464,456 @@ fn reply(
         Ok(r) => json!({"jsonrpc":"2.0","id":id,"result":r}),
         Err((code, m)) => json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":m}}),
     };
-    writeln!(out, "{msg}")?;
+    let bytes = match encode_bounded(&msg, MAX_REPLY_BYTES - 1) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            let bounded_error = json!({
+                "jsonrpc":"2.0","id":id,
+                "error":{"code":-32000,"message":"response exceeds 256 KiB wire budget; reduce query budget"}
+            });
+            match encode_bounded(&bounded_error, MAX_REPLY_BYTES - 1) {
+                Ok(bytes) => bytes,
+                Err(_) => encode_bounded(
+                    &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"response exceeds wire budget"}}),
+                    MAX_REPLY_BYTES - 1,
+                )?,
+            }
+        }
+    };
+    // Never emit a partial JSON frame merely because serialization exceeded
+    // the budget. Transport I/O failures still terminate the session.
+    out.write_all(&bytes)?;
+    out.write_all(b"\n")?;
     out.flush()
 }
 
+fn tool_response(result: Result<Value>) -> Value {
+    match result {
+        Ok(value) => match encode_bounded(&value, MAX_REPLY_BYTES) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => json!({
+                    "content":[{"type":"text","text":text}],
+                    "structuredContent":value,"isError":false
+                }),
+                Err(_) => json!({"content":[{"type":"text","text":"response encoding failed"}],"isError":true}),
+            },
+            Err(_) => json!({"content":[{"type":"text","text":"response exceeds 256 KiB; reduce query budget"}],"isError":true}),
+        },
+        Err(error) => json!({"content":[{"type":"text","text":error}],"isError":true}),
+    }
+}
+
+const HIST_SUSPECTS: &str = "atto_index_hist_suspects";
+const HIST_SEAMS: &str = "atto_index_hist_seams";
+
+fn hist_tools() -> Vec<Value> {
+    vec![
+        json!({"name": HIST_SUSPECTS,
+            "description": "Which commits could have introduced a defect near file:LINE? Reads the git-only history store (.atto/index/history.sqlite): seams (edges of each first-parent hunk, including deletion points blame cannot see) carried forward to the indexed HEAD, ranked by proximity with explained reasons (basis, certainty, score terms). Candidates narrow a bisect; they are not verdicts. Same-entity and upstream channels are not available yet.",
+            "inputSchema": s(&[("loc","string","file:LINE at the indexed HEAD"),("radius","integer","seam distance in lines (default 5)"),("since","string","only commits after this ref"),("limit","integer","max suspects (default 20)")], &["loc"])}),
+        json!({"name": HIST_SEAMS,
+            "description": "Seams currently anchored in a file or line range (PATH or PATH:A-B), with the commit and hunk that made each.",
+            "inputSchema": s(&[("range","string","PATH or PATH:A-B"),("limit","integer","max seams (default 200)")], &["range"])}),
+    ]
+}
+
+/// Git-reading history tools share the `--allow-pr` trust opt-in.
+fn hist_call(opts: &ServeOptions, name: &str, a: &Value) -> Result<Value> {
+    let root = opts
+        .root
+        .as_ref()
+        .ok_or("history tools need serve --root")?;
+    if !opts.allow_pr {
+        return Err("history tools are disabled (start the server with --allow-pr)".into());
+    }
+    let db = crate::history::default_db(root);
+    if opts.auto_refresh {
+        crate::history::update(&crate::history::UpdateOptions::new(root))?;
+    }
+    let optional_text = |k: &str| -> Result<Option<&str>> {
+        match a.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.as_str())),
+            Some(_) => Err(format!("'{k}' must be a string")),
+        }
+    };
+    if name == HIST_SUSPECTS {
+        crate::history::suspects_in_repo(&crate::history::SuspectsRequest {
+            repo: root,
+            db: &db,
+            loc: text(a, "loc")?,
+            radius: i64::try_from(num(a, "radius", crate::history::DEFAULT_RADIUS as usize))
+                .unwrap_or(i64::MAX),
+            limit: num(a, "limit", crate::history::DEFAULT_SUSPECTS_LIMIT),
+            since: optional_text("since")?,
+        })
+    } else {
+        crate::history::seams_in_repo(
+            root,
+            &db,
+            text(a, "range")?,
+            num(a, "limit", crate::history::DEFAULT_SEAMS_LIMIT),
+        )
+    }
+}
+
+
+#[cfg(test)]
+mod reply_budget_tests {
+    use super::*;
+
+    #[test]
+    fn encoder_admits_exact_bound_only() {
+        for size in 0..=128 {
+            let value = json!("x".repeat(size));
+            assert_eq!(encode_bounded(&value, size + 2).unwrap().len(), size + 2);
+            assert!(encode_bounded(&value, size + 1).is_err());
+        }
+    }
+
+    #[test]
+    fn complete_reply_is_bounded_and_valid_json() {
+        for (value, expect_wire_error) in [
+            (json!({"source":"x".repeat(MAX_REPLY_BYTES / 3)}), false),
+            (json!({"source":"\\\n\"".repeat(MAX_REPLY_BYTES / 8)}), true),
+            (json!({"source":"é".repeat(MAX_REPLY_BYTES)}), false),
+        ] {
+            let mut out = Vec::new();
+            let id = json!(42);
+            reply(&mut out, &id, Ok(tool_response(Ok(value)))).unwrap();
+            assert!(out.len() <= MAX_REPLY_BYTES);
+            assert_eq!(out.last(), Some(&b'\n'));
+            assert_eq!(out.iter().filter(|&&b| b == b'\n').count(), 1);
+            let parsed: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(parsed["id"], id);
+            assert_eq!(parsed.get("error").is_some(), expect_wire_error);
+            if !expect_wire_error {
+                assert!(parsed["result"]["isError"].is_boolean());
+            }
+        }
+    }
+
+    #[test]
+    fn rejected_frame_does_not_poison_next_response() {
+        let mut out = Vec::new();
+        reply(&mut out, &json!(1), Ok(json!("x".repeat(MAX_REPLY_BYTES)))).unwrap();
+        reply(&mut out, &json!(2), Ok(json!({"ok":true}))).unwrap();
+        let frames: Vec<Value> = out
+            .split(|&b| b == b'\n')
+            .filter(|frame| !frame.is_empty())
+            .map(|frame| serde_json::from_slice(frame).unwrap())
+            .collect();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["id"], 1);
+        assert_eq!(frames[0]["error"]["code"], -32000);
+        assert_eq!(frames[1]["id"], 2);
+        assert_eq!(frames[1]["result"]["ok"], true);
+    }
+
+    #[test]
+    fn oversized_error_is_replaced_without_truncation() {
+        let mut out = Vec::new();
+        reply(&mut out, &json!("request"), Err((-32603, "x".repeat(MAX_REPLY_BYTES)))).unwrap();
+        assert!(out.len() <= MAX_REPLY_BYTES);
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed["id"], "request");
+        assert_eq!(parsed["error"]["code"], -32000);
+    }
+
+    #[test]
+    fn normal_tool_response_preserves_structured_and_text_content() {
+        let value = json!({"answer":42});
+        let response = tool_response(Ok(value.clone()));
+        assert_eq!(response["structuredContent"], value);
+        assert_eq!(response["isError"], false);
+        let text: Value = serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(text, value);
+    }
+}
+
+// One operator capability decision governs both discovery and invocation.
+fn available_tools(allow_pr: bool, has_root: bool) -> Value {
+    let mut catalog = tools();
+    if allow_pr && has_root {
+        if let Some(entries) = catalog.as_array_mut() {
+            entries.push(pr_tool());
+            entries.extend(hist_tools());
+        }
+    }
+    catalog
+}
+
+// Validate the current catalog's flat argument schemas before opening a
+// database or performing opt-in refresh. Nested future schemas require
+// their own validation; this is not a general JSON Schema implementation.
+fn admit_tool(catalog: &Value, name: &str, args: &Value) -> Result<()> {
+    if (name == HIST_SUSPECTS || name == HIST_SEAMS)
+        && !catalog
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(|entry| entry["name"].as_str() == Some(name)))
+    {
+        return Err("history tools are disabled (start the server with --allow-pr)".into());
+    }
+    let entry = catalog
+        .as_array()
+        .and_then(|entries| entries.iter().find(|entry| entry["name"].as_str() == Some(name)))
+        .ok_or("unknown or disabled MCP tool")?;
+    // Error-flow uses operation-specific nested site keys. Admit before
+    // any opt-in refresh or database access.
+    if name == crate::error_query::TOOL {
+        return crate::error_query::admit_args(args);
+    }
+    let schema = &entry["inputSchema"];
+    let properties = schema["properties"].as_object().ok_or("invalid tool schema")?;
+    let args = args.as_object().ok_or("MCP arguments must be an object")?;
+    if let Some(required) = schema["required"].as_array() {
+        for key in required {
+            let key = key.as_str().ok_or("invalid tool schema")?;
+            if !args.contains_key(key) {
+                return Err("missing required MCP argument".into());
+            }
+        }
+    }
+    for (key, value) in args {
+        let field = properties.get(key).ok_or("unknown MCP argument")?;
+        let valid = match field["type"].as_str() {
+            Some("string") => value.as_str().is_some_and(|s| {
+                field["maxLength"].as_u64().is_none_or(|max| s.len() as u64 <= max)
+            }),
+            Some("integer") => value.as_i64().is_some_and(|n| {
+                let min = field["minimum"].as_i64().unwrap_or(-1);
+                let max = field["maximum"].as_i64().unwrap_or(i64::MAX);
+                (min..=max).contains(&n)
+            }),
+            Some("array") => value.as_array().is_some_and(|items| {
+                field["maxItems"].as_u64().is_some_and(|max| items.len() as u64 <= max)
+                    && field["items"]["type"] == "string"
+                    && items.iter().all(Value::is_string)
+            }),
+            _ => false,
+        };
+        if !valid {
+            return Err("invalid MCP argument type or range".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_and_capability_agree() {
+        for allow_pr in [false, true] {
+            for has_root in [false, true] {
+                let catalog = available_tools(allow_pr, has_root);
+                let admitted = admit_tool(&catalog, "atto_index_pr", &json!({"base":"main","head":"feature"})).is_ok();
+                assert_eq!(admitted, allow_pr && has_root);
+                assert!(admit_tool(&catalog, "atto_index_status", &json!({})).is_ok());
+                assert!(admit_tool(&catalog, "unregistered_tool", &json!({})).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn diagnostic_lookup_is_owner_scoped_and_database_free() {
+        let name = "atto_index_diagnostic_explain";
+        let catalog = available_tools(false, false);
+        let run = |args: Value| crate::agent_profile::discovery_tool(name, &args).unwrap();
+        for owner in ["rs", "llvm"] {
+            let args = json!({"code":"E_UNBOUND","owner":owner});
+            admit_tool(&catalog, name, &args).unwrap();
+            let result = run(args).unwrap();
+            assert_eq!(result["definition"]["owner"], owner);
+        }
+        assert_eq!(run(json!({"code":"E_UNBOUND"})).unwrap()["status"], "unregistered");
+        for args in [json!({}), json!({"code":"E__BAD"}), json!({"code":"E_TYPE","owner":"unknown"}),
+                     json!({"code":"E_TYPE","path":"history.db"})] {
+            assert!(run(args).is_err());
+        }
+    }
+
+    #[test]
+    fn error_flow_nested_admission_preserves_current_main_tool() {
+        let catalog = available_tools(false, false);
+        let name = crate::error_query::TOOL;
+        let mut request = json!({
+            "op":"origins","unit":"a.atto","profile":"STRICT","generation":0,
+            "graph_sha256":"0".repeat(64),
+            "site":{"snapshot":"0".repeat(64),"module":0,"declaration":0,"node":0}
+        });
+        assert!(admit_tool(&catalog, name, &request).is_ok());
+        request["site"]["node"] = json!(4096);
+        assert!(admit_tool(&catalog, name, &request).is_err());
+        request["site"]["node"] = json!(0);
+        request["limit"] = json!(101);
+        assert!(admit_tool(&catalog, name, &request).is_err());
+        request["limit"] = json!(1);
+        request["extra"] = json!(true);
+        assert!(admit_tool(&catalog, name, &request).is_err());
+    }
+
+    #[test]
+    fn argument_admission_matches_numeric_domain() {
+        let catalog = available_tools(false, false);
+        for depth in -2..=66 {
+            for limit in [0, 1, 1000, 1001] {
+                let args = json!({"target":"f","depth":depth,"limit":limit});
+                assert_eq!(
+                    admit_tool(&catalog, "atto_index_callers", &args).is_ok(),
+                    (1..=64).contains(&depth) && (1..=1000).contains(&limit)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_arguments_without_store_access() {
+        let catalog = available_tools(false, false);
+        for args in [
+            json!(null),
+            json!([]),
+            json!({}),
+            json!({"target":false}),
+            json!({"target":"f","limit":1.0}),
+            json!({"target":"f","extra":true}),
+        ] {
+            assert!(admit_tool(&catalog, "atto_index_resolve", &args).is_err());
+        }
+        assert!(admit_tool(&catalog, "atto_index_paths", &json!({"to":"f","avoid":["g",false]})).is_err());
+        assert!(admit_tool(&catalog, "atto_index_paths", &json!({"to":"f","avoid":["g"]})).is_ok());
+        for limit in [1, 100, 101, 1000] {
+            assert_eq!(
+                admit_tool(&catalog, "atto_index_coverage_maps", &json!({"limit":limit})).is_ok(),
+                limit <= 100
+            );
+        }
+        assert!(admit_tool(&catalog, "atto_index_coverage_links", &json!({"map_id":"m","after":-1})).is_ok());
+
+    }
+}
+
+// MCP initialization is a one-way session handshake. Notifications cannot
+// invoke tools; only the initialized notification advances a negotiated session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Session {
+    New,
+    Negotiated,
+    Ready,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionAction {
+    Ignore,
+    Initialize,
+    Dispatch,
+    Reject(i64),
+}
+
+impl Session {
+    fn admit(&mut self, method: &str, has_id: bool, valid_initialize: bool) -> SessionAction {
+        if !has_id {
+            if method == "notifications/initialized" && *self == Self::Negotiated {
+                *self = Self::Ready;
+            }
+            return SessionAction::Ignore;
+        }
+        if method == "ping" {
+            return SessionAction::Dispatch;
+        }
+        if method == "initialize" {
+            if *self != Self::New {
+                return SessionAction::Reject(-32600);
+            }
+            if !valid_initialize {
+                return SessionAction::Reject(-32602);
+            }
+            *self = Self::Negotiated;
+            return SessionAction::Initialize;
+        }
+        if method.starts_with("notifications/") {
+            return SessionAction::Reject(-32600);
+        }
+        if *self != Self::Ready {
+            return SessionAction::Reject(-32002);
+        }
+        SessionAction::Dispatch
+    }
+}
+
+fn valid_initialize(params: Option<&Value>) -> bool {
+    let Some(p) = params.and_then(Value::as_object) else {
+        return false;
+    };
+    let nonempty_string = |v: Option<&Value>| {
+        v.and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+    };
+    nonempty_string(p.get("protocolVersion"))
+        && p.get("capabilities").is_some_and(Value::is_object)
+        && p.get("clientInfo").and_then(Value::as_object).is_some_and(|info| {
+            nonempty_string(info.get("name")) && nonempty_string(info.get("version"))
+        })
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    #[test]
+    fn handshake_transitions_are_exhaustively_checked() {
+        use Session::{Negotiated, New, Ready};
+        use SessionAction::{Dispatch, Ignore, Initialize, Reject};
+        for initial in [New, Negotiated, Ready] {
+            for method in ["initialize", "notifications/initialized", "notifications/cancelled",
+                           "ping", "tools/list", "tools/call", "other"] {
+                for has_id in [false, true] {
+                    for valid in [false, true] {
+                        let mut state = initial;
+                        let actual = state.admit(method, has_id, valid);
+                        let expected = match (initial, method, has_id, valid) {
+                            (Negotiated, "notifications/initialized", false, _) => (Ready, Ignore),
+                            (_, _, false, _) => (initial, Ignore),
+                            (_, "ping", true, _) => (initial, Dispatch),
+                            (New, "initialize", true, true) => (Negotiated, Initialize),
+                            (New, "initialize", true, false) => (New, Reject(-32602)),
+                            (_, "initialize" | "notifications/initialized" | "notifications/cancelled", true, _) =>
+                                (initial, Reject(-32600)),
+                            (Ready, _, true, _) => (Ready, Dispatch),
+                            _ => (initial, Reject(-32002)),
+                        };
+                        assert_eq!((state, actual), expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn initialization_requires_client_metadata() {
+        for params in [
+            json!(null), json!({}), json!([]),
+            json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{}}),
+            json!({"protocolVersion":"2025-06-18","capabilities":[],"clientInfo":{"name":"test","version":"1"}}),
+        ] {
+            assert!(!valid_initialize(Some(&params)));
+        }
+        assert!(!valid_initialize(None));
+        assert!(valid_initialize(Some(&json!({
+            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+        }))));
+    }
+}
+
 pub fn serve(opts: ServeOptions) -> Result<()> {
+    if (opts.allow_pr || opts.auto_refresh) && opts.root.is_none() {
+        return Err("MCP execution options require an explicit root".into());
+    }
+    let catalog = available_tools(opts.allow_pr, opts.root.is_some());
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     let mut input = stdin.lock();
+    let mut session = Session::New;
     loop {
         let mut line = Vec::new();
         loop {
@@ -283,7 +939,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let req: Value = match serde_json::from_str(line) {
+        let req: Value = match crate::strict_json::parse(line) {
             Ok(v) => v,
             Err(e) => {
                 reply(
@@ -297,11 +953,38 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         };
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-        if req.get("jsonrpc").and_then(Value::as_str)!=Some("2.0") || method.is_empty() {
-            reply(&mut stdout,&id.unwrap_or(Value::Null),Err((-32600,"invalid request".into()))).map_err(crate::err)?;continue;
+        let valid_id = id.as_ref().is_none_or(|id| id.is_string() || id.is_i64() || id.is_u64());
+        if !req.is_object()
+            || req.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+            || method.is_empty()
+            || !valid_id
+        {
+            reply(&mut stdout, &Value::Null, Err((-32600, "invalid request".into())))
+                .map_err(crate::err)?;
+            continue;
+        }
+        if req.get("params").is_some_and(|p| !p.is_object()) {
+            if let Some(id) = &id {
+                reply(&mut stdout, id, Err((-32602, "invalid MCP parameters".into())))
+                    .map_err(crate::err)?;
+            }
+            continue;
+        }
+        match session.admit(method, id.is_some(), valid_initialize(req.get("params"))) {
+            SessionAction::Ignore => continue,
+            SessionAction::Reject(code) => {
+                let message = match code {
+                    -32002 => "MCP session is not initialized",
+                    -32602 => "invalid initialization parameters",
+                    _ => "invalid MCP session transition",
+                };
+                reply(&mut stdout, &id.unwrap_or(Value::Null), Err((code, message.into())))
+                    .map_err(crate::err)?;
+                continue;
+            }
+            SessionAction::Initialize | SessionAction::Dispatch => {}
         }
         let Some(id) = id else { continue };
-        if !id.is_string() && !id.is_number() {reply(&mut stdout,&Value::Null,Err((-32600,"invalid request ID".into()))).map_err(crate::err)?;continue;}
         let result = match method {
             "initialize" => Ok(json!({
                 "protocolVersion": match req.pointer("/params/protocolVersion").and_then(Value::as_str) {Some("2025-03-26")=>"2025-03-26",_=>"2025-06-18"},
@@ -311,13 +994,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
             })),
             "ping" => Ok(json!({})),
             "tools/list" => {
-                let mut t = tools();
-                if opts.allow_pr && opts.root.is_some() {
-                    if let Some(a) = t.as_array_mut() {
-                        a.push(pr_tool());
-                    }
-                }
-                Ok(json!({"tools": t}))
+                Ok(json!({"tools": catalog}))
             }
             "tools/call" => {
                 let name = req
@@ -330,10 +1007,30 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     .cloned()
                     .unwrap_or(json!({}));
                 let r = (|| -> Result<Value> {
+                    if let Some(result) = crate::agent_profile::discovery_tool(&name, &args) {
+                        return result;
+                    }
+                    admit_tool(&catalog, &name, &args)?;
+                    if name == "execute_aql" {
+                        let query = crate::aql::parse(crate::aql::Service::Index, crate::aql::query_text(&args)?)?;
+                        admit_tool(&catalog, &query.name, &query.args)?;
+                    }
+                    if name == HIST_SUSPECTS || name == HIST_SEAMS {
+                        return hist_call(&opts, &name, &args);
+                    }
                     if name == "atto_index_pr" {
                         return pr_call(&opts, &args);
                     }
-                    if opts.auto_refresh {
+                    if !tools().as_array().is_some_and(|list| {
+                        list.iter().any(|tool| tool["name"].as_str() == Some(name.as_str()))
+                    }) {
+                        return Err("unknown MCP tool".into());
+                    }
+                    if !args.is_object() {
+                        return Err("MCP arguments must be an object".into());
+                    }
+                    // Evidence is pinned to an existing snapshot; never refresh it implicitly.
+                    if opts.auto_refresh && name != "atto_index_agent_evidence" {
                         if let Some(root) = &opts.root {
                             let mut w = Store::open(&opts.db)?;
                             crate::update::update(
@@ -354,15 +1051,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     }
                     call_tool(&store, opts.root.as_deref(), &name, &args)
                 })();
-                Ok(match r {
-                    Ok(v) if v.to_string().len() <= 262144 => {
-                        json!({"content":[{"type":"text","text": v.to_string()}], "structuredContent": v, "isError": false})
-                    }
-                    Ok(_) => {
-                        json!({"content":[{"type":"text","text":"response exceeds 256 KiB; reduce query budget"}],"isError":true})
-                    }
-                    Err(e) => json!({"content":[{"type":"text","text": e}], "isError": true}),
-                })
+                Ok(tool_response(r))
             }
             _ => Err((-32601, format!("method not found: {method}"))),
         };

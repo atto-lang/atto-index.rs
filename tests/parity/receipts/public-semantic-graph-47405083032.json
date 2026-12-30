@@ -1,0 +1,197 @@
+{
+  "schema": "atto-public-semantic-graph-execution-receipt-v1",
+  "scope": "Observed public compiler scalar graph fixture run only; not consumer execution, complete semantic parity, or merge authorization",
+  "carrier": {
+    "repository": "ores-dummy-org-3/atto-ci",
+    "pr": 36,
+    "head": "ee1c80b6f4a7c29f96fc78f02fb24e174442f56b",
+    "workflow_blob": "339aa087ab214d6085c4b84945bc8501b1184947",
+    "run_id": 47405083032,
+    "job_id": 145293379826,
+    "conclusion": "success",
+    "url": "https://github.com/ores-dummy-org-3/atto-ci/actions/runs/47405083032"
+  },
+  "producers": [
+    {
+      "producer": "rs",
+      "repository": "atto-lang/atto-source.rs",
+      "commit": "d26304784999ea13a6a6a07d6057ac4f62dc4d12",
+      "tree": "409fd132cb837c4d174c85c767eb81989d4f77eb"
+    },
+    {
+      "producer": "java",
+      "repository": "atto-lang/atto-source.java",
+      "commit": "473606254a04518d94efcd1714814ce359619743",
+      "tree": "c907ee2cd5780e45ea6a4c021cc1fb89fbbce377"
+    },
+    {
+      "producer": "llvm",
+      "repository": "atto-lang/atto-source.llvm",
+      "commit": "1f8e32907af2fe031ec471d731bc0d36f73a1e19",
+      "tree": "649186e4361c1c1a914421aea7df69dd2362b1c9"
+    },
+    {
+      "producer": "js",
+      "repository": "atto-lang/atto-source.js",
+      "commit": "072b63a6e1f574996adbce3182d4a68c95bc999e",
+      "tree": "1e2f10970e8ca354c6f7fe6aa5cf94313d2c8fdd"
+    },
+    {
+      "producer": "cranelift",
+      "repository": "atto-lang/atto-source.cranelift",
+      "commit": "5232d9692bcc59eb866bc18e938e18c807902806",
+      "tree": "64f2082f351c17e5c5e138c45ce1c3274c45b38b"
+    },
+    {
+      "producer": "forge",
+      "repository": "atto-lang/atto-source.forge",
+      "commit": "1870528dd9e6d61827627df35e17dd768a2a75d4",
+      "tree": "ccd5646324afcd08692d225f4b67b95aaa126d32"
+    },
+    {
+      "producer": "net",
+      "repository": "atto-lang/atto-source.net",
+      "commit": "3ab7ccf4d158d56c81f9f15d2f1065f093c1d24d",
+      "tree": "09eec7d7f7b8fd4c48a08546efc772197aae2233"
+    }
+  ],
+  "fixture_outputs": [
+    {
+      "fixture": "ordered",
+      "producer": "rs",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "fb2f65fa2c92e205a1e494196c362d8351049a14fc8a05e6e6459ec4c0d60ecc"
+    },
+    {
+      "fixture": "ordered",
+      "producer": "java",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "5458ec1a44a72439464ca606aa156a4d4ddc38be7ba18a5ab1ec345d685ad1a5"
+    },
+    {
+      "fixture": "ordered",
+      "producer": "llvm",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "1500b5fbad1724722fc278939b174c962fbde679f29db1cd991783232863c268"
+    },
+    {
+      "fixture": "ordered",
+      "producer": "js",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "9df64a5eff0f190b8fb349741fb59fd72e352a8ec8ae4535113d1bf333e1cd92"
+    },
+    {
+      "fixture": "ordered",
+      "producer": "cranelift",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "de331b646fb115bf0e9696420e185a59bd3e5d3512ad1dce6471dfaefe278fa7"
+    },
+    {
+      "fixture": "ordered",
+      "producer": "forge",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "8ee08e5513e391f3770e3db86f0a26197d8de6d90441d6759619efb06b07a555"
+    },
+    {
+      "fixture": "ordered",
+      "producer": "net",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "d51244309fc0f7f0a091b788b6103b326c3d70e29e471dbc4e43cd04cbc64531"
+    },
+    {
+      "fixture": "reversed",
+      "producer": "rs",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "c4b758f7bbee45e675122fafe2867c6d2e44d39ec1c5997de5dfb0479181adde"
+    },
+    {
+      "fixture": "reversed",
+      "producer": "java",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "797188067db2e5df42e448a10f8dc516f500b8d309d0e58bc54731eeba364c25"
+    },
+    {
+      "fixture": "reversed",
+      "producer": "llvm",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "c61dc87723d8a5faa3024103edaaead4256f80f5d01f89eb9421f9d3acdbd001"
+    },
+    {
+      "fixture": "reversed",
+      "producer": "js",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "6af5d04fc5dd228a2fa692827abcfc3835319550ab8ed7960698a9e5946a755f"
+    },
+    {
+      "fixture": "reversed",
+      "producer": "cranelift",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "b74fa562c4837c4181f1e3d96a374f1b908619fa47c2567c84001dc1b4de8d2e"
+    },
+    {
+      "fixture": "reversed",
+      "producer": "forge",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "9f7cb47d9cb3d50eef1cea56de64b8628ea0d38f0797543152d81971371b2fc5"
+    },
+    {
+      "fixture": "reversed",
+      "producer": "net",
+      "graph_rows": 15,
+      "raw_jsonl_sha256": "4c3570c760efd0030fa123bdd763f1f0b7c787892a7c768307f90c7a92866229"
+    },
+    {
+      "fixture": "constant",
+      "producer": "rs",
+      "graph_rows": 10,
+      "raw_jsonl_sha256": "1261e956110b1ef0861d6dcafebacfacb9c8f7b29014b11fba6544630709f4e5"
+    },
+    {
+      "fixture": "constant",
+      "producer": "java",
+      "graph_rows": 10,
+      "raw_jsonl_sha256": "4420f77b04b5968807d069a968d445fed68a197b24ba33b451706d8ae00b2a2d"
+    },
+    {
+      "fixture": "constant",
+      "producer": "llvm",
+      "graph_rows": 10,
+      "raw_jsonl_sha256": "a62b3fe63515e81559913f9c7f2ba8e93c855b7dc92df3aeda685b55e148b7e3"
+    },
+    {
+      "fixture": "constant",
+      "producer": "js",
+      "graph_rows": 10,
+      "raw_jsonl_sha256": "7db99861da1f452344653dddc8e587442665450a30560249935838d0c962ede1"
+    },
+    {
+      "fixture": "constant",
+      "producer": "cranelift",
+      "graph_rows": 10,
+      "raw_jsonl_sha256": "c6291beb24a1cb08d7a0342aa091369df17e9c3f8ed41bdc70e91893ff2fdf04"
+    },
+    {
+      "fixture": "constant",
+      "producer": "forge",
+      "graph_rows": 10,
+      "raw_jsonl_sha256": "533a58e6f134427b2ca07f36e45083b492c95fb2882d41e2db595ba8c9767c7e"
+    },
+    {
+      "fixture": "constant",
+      "producer": "net",
+      "graph_rows": 10,
+      "raw_jsonl_sha256": "b93d32436abefeebdf8aa5a7e6f4efc4941e33a6f9084e58a488dda0609c58c4"
+    }
+  ],
+  "summary": {
+    "pairs": 63,
+    "required": 63,
+    "failures": [],
+    "oracle_mutation_controls": 80,
+    "targeted_regressions": {
+      "js": 17,
+      "forge": 3,
+      "cranelift": 4
+    }
+  }
+}

@@ -1,4 +1,6 @@
 // Abstract serialized handoff model; not native implementation refinement.
+// Claimed and Returned are separate here to count who took the value. The Rust
+// cell uses one terminal state and reports AlreadyClaimed for both.
 function verify() {
   const actions=["offer","claim","cancel","busy","poison"];
   const table={Local:{offer:["Offered","accepted"],claim:["Local","empty"],cancel:["Local","empty"]},Offered:{offer:["Offered","refused"],claim:["Claimed","taken"],cancel:["Returned","taken"]},Claimed:{offer:["Claimed","refused"],claim:["Claimed","terminal"],cancel:["Claimed","terminal"]},Returned:{offer:["Returned","refused"],claim:["Returned","terminal"],cancel:["Returned","terminal"]}};
