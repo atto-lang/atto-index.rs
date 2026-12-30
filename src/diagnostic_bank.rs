@@ -25,6 +25,10 @@ fn lookup(code: &str, backend: Option<&str>) -> Value {
 }
 const ID: i64 = 0x41544431;
 fn publish(db: &mut Connection, input: &str) -> Result<Value> {
+    ingest(db, input, false)
+}
+
+fn ingest(db: &mut Connection, input: &str, audit: bool) -> Result<Value> {
     if input.is_empty() || input.len() > 4194304 {
         return Err("expected 1..4194304 bytes".into());
     }
@@ -56,6 +60,7 @@ fn publish(db: &mut Connection, input: &str) -> Result<Value> {
     )
     .map_err(err)?;
     let mut count = 0;
+    let mut diagnostics = 0;
     let digest = format!("{:x}", Sha256::digest(BANK.as_bytes()));
     for line in input.lines() {
         if count >= 1024 {
@@ -74,7 +79,29 @@ fn publish(db: &mut Connection, input: &str) -> Result<Value> {
         let mut matches = Vec::new();
         for item in report["diagnostics"].as_array().unwrap() {
             let code = item["code"].as_str().unwrap();
-            let found = lookup(code, Some(&backend));
+            // The Rust source compiler also targets Wasm. Use its extension
+            // namespace while preserving the actual backend in history.
+            let owner = if report["compiler_identity"]["compiler"] == "atto-source.rs"
+                && backend == "wasm"
+            {
+                "rs"
+            } else {
+                &backend
+            };
+            let found = lookup(code, Some(owner));
+            diagnostics += 1;
+            if audit
+                && (found["status"] != "registered"
+                    || found["definition"]["severity"] != item["severity"])
+            {
+                return Err(format!(
+                    "report {} diagnostic {}: {} or severity mismatch ({})",
+                    count + 1,
+                    matches.len() + 1,
+                    found["status"],
+                    serde_json::to_string(code).map_err(err)?
+                ));
+            }
             if found["status"] != "wrong_backend" {
                 keys.insert(
                     found["definition"]["code"]
@@ -113,10 +140,20 @@ fn publish(db: &mut Connection, input: &str) -> Result<Value> {
         }
         count += 1;
     }
+    if audit {
+        if diagnostics == 0 {
+            return Err("no emitted diagnostics to audit".into());
+        }
+        tx.rollback().map_err(err)?;
+        return Ok(
+            json!({"reports_checked":count,"diagnostics_checked":diagnostics,
+            "bank_sha256":digest,"producer_authenticated":false,"scope":"catalog membership and declared severity only"}),
+        );
+    }
     tx.commit().map_err(err)?;
     Ok(json!({"reports_added":count,"producer_authenticated":false}))
 }
-fn history(db: &Connection, filter: Option<&str>) -> Result<Value> {
+fn history(db: &Connection, filter: Option<&str>, backend: Option<&str>) -> Result<Value> {
     if db
         .query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))
         .map_err(err)?
@@ -125,15 +162,17 @@ fn history(db: &Connection, filter: Option<&str>) -> Result<Value> {
         return Err("wrong database".into());
     }
     let indexed:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='diagnostic_codes')",[],|r|r.get(0)).map_err(err)?;
-    let sql=match (filter,indexed){
-        (None,_)=>"SELECT id,report FROM reports WHERE ?1 IS NULL ORDER BY id DESC LIMIT 101",
-        (Some(_),false)=>"SELECT id,report FROM reports WHERE code=?1 ORDER BY id DESC LIMIT 101",
-        (Some(_),true)=>"SELECT id,report FROM reports WHERE id IN
-            (SELECT id FROM reports WHERE code=?1 UNION SELECT report_id FROM diagnostic_codes WHERE code=?1)
-            ORDER BY id DESC LIMIT 101"
+    let sql = if indexed {
+        "SELECT id,report FROM reports WHERE (?2 IS NULL OR backend=?2)
+         AND (?1 IS NULL OR code=?1 OR EXISTS (
+           SELECT 1 FROM diagnostic_codes WHERE report_id=reports.id AND code=?1))
+         ORDER BY id DESC LIMIT 101"
+    } else {
+        "SELECT id,report FROM reports WHERE (?2 IS NULL OR backend=?2)
+         AND (?1 IS NULL OR code=?1) ORDER BY id DESC LIMIT 101"
     };
     let mut q = db.prepare(sql).map_err(err)?;
-    let mut rows = q.query([filter]).map_err(err)?;
+    let mut rows = q.query(params![filter, backend]).map_err(err)?;
     let mut reports = vec![];
     let mut more = false;
     while let Some(r) = rows.next().map_err(err)? {
@@ -150,17 +189,44 @@ fn history(db: &Connection, filter: Option<&str>) -> Result<Value> {
     )
 }
 pub fn command(args: &[String]) -> Result<Value> {
-    match args.first().map(String::as_str){
- Some("list") if args.len()==1=>Ok(bank().clone()),
- Some("explain") if matches!(args.len(),2|3)=>Ok(lookup(&args[1],args.get(2).map(String::as_str))),
- Some("import") if args.len()==2=>{
- let mut s=String::new();
- std::io::stdin().lock().take(4194305).read_to_string(&mut s).map_err(err)?;
- publish(&mut Connection::open(&args[1]).map_err(err)?,&s)
- }
- Some("history") if matches!(args.len(),2|3)=>history(&Connection::open_with_flags(&args[1],OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?,args.get(2).map(String::as_str)),
- _=>Err("diagnostics list | explain CODE [BACKEND] | import DB < requests.jsonl | history DB [CODE]".into())
- }
+    const USAGE:&str="diagnostics list | explain CODE [BACKEND] | audit < requests.jsonl | import DB < requests.jsonl | history DB [CODE] [--backend NAME]";
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["list"] => Ok(bank().clone()),
+        ["explain", code] => Ok(lookup(code, None)),
+        ["explain", code, owner] => Ok(lookup(code, Some(owner))),
+        ["audit"] | ["import", _] => {
+            let mut s = String::new();
+            std::io::stdin()
+                .lock()
+                .take(4194305)
+                .read_to_string(&mut s)
+                .map_err(err)?;
+            if args[0] == "audit" {
+                ingest(&mut Connection::open_in_memory().map_err(err)?, &s, true)
+            } else {
+                publish(&mut Connection::open(args[1]).map_err(err)?, &s)
+            }
+        }
+        ["history", path, rest @ ..] => {
+            let (code, backend) = match rest {
+                [] => (None, None),
+                [code] if !code.starts_with("--") => (Some(*code), None),
+                ["--backend", name] if !name.is_empty() => (None, Some(*name)),
+                [code, "--backend", name] if !code.starts_with("--") && !name.is_empty() => {
+                    (Some(*code), Some(*name))
+                }
+                _ => return Err(USAGE.into()),
+            };
+            history(
+                &Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .map_err(err)?,
+                code,
+                backend,
+            )
+        }
+        _ => Err(USAGE.into()),
+    }
 }
 
 #[cfg(test)]
@@ -209,7 +275,7 @@ mod tests {
         ]
         .join("\n");
         publish(&mut db, &input).unwrap();
-        let h = history(&db, None).unwrap();
+        let h = history(&db, None, None).unwrap();
         assert_eq!(h["history"][0]["inspection"]["outcome"], "accepted");
         assert_eq!(
             h["history"][1]["inspection"]["catalog"]["status"],
@@ -220,7 +286,7 @@ mod tests {
             "E_GUARD"
         );
         assert_eq!(
-            history(&db, Some("E_JAVA_GUARD")).unwrap()["history"]
+            history(&db, Some("E_JAVA_GUARD"), None).unwrap()["history"]
                 .as_array()
                 .unwrap()
                 .len(),
@@ -240,7 +306,7 @@ mod tests {
             assert!(publish(&mut db, &format!("{ok}\n{bad}")).is_err());
         }
         assert_eq!(
-            history(&db, None).unwrap()["history"]
+            history(&db, None, None).unwrap()["history"]
                 .as_array()
                 .unwrap()
                 .len(),
@@ -251,7 +317,7 @@ mod tests {
             .execute_batch("CREATE TABLE units(id INTEGER)")
             .unwrap();
         assert!(publish(&mut unrelated, &ok).is_err());
-        assert!(history(&unrelated, None).is_err());
+        assert!(history(&unrelated, None, None).is_err());
     }
 
     #[test]
@@ -268,7 +334,7 @@ mod tests {
         assert!(agent_diagnostics::inspect(&q).is_err());
         publish(&mut db, &q.to_string()).unwrap();
         for key in ["E_JAVA_GUARD", "W_REDUNDANT_VAL_MUT"] {
-            let h = history(&db, Some(key)).unwrap();
+            let h = history(&db, Some(key), None).unwrap();
             assert_eq!(h["history"].as_array().unwrap().len(), 1);
             assert_eq!(
                 h["history"][0]["inspection"]["catalog_entries"]
@@ -286,5 +352,49 @@ mod tests {
         assert!(publish(&mut db, &q.to_string()).is_err());
         q["report"]["diagnostics"] = json!(vec![warning; 129]);
         assert!(publish(&mut db, &q.to_string()).is_err());
+    }
+
+    #[test]
+    fn strict_audit_and_target_filter() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let known = request(Some("E_MOVED"));
+        assert_eq!(
+            ingest(&mut db, &known, true).unwrap()["diagnostics_checked"],
+            1
+        );
+        for code in [
+            None,
+            Some("E_UNKNOWN_ABC"),
+            Some("E_RS_UNBOUND"),
+            Some("W_REDUNDANT_VAL_MUT"),
+        ] {
+            assert!(ingest(&mut db, &request(code), true).is_err());
+        }
+        let mut rust: Value = serde_json::from_str(&request(Some("E_UNBOUND"))).unwrap();
+        for key in ["expected", "report"] {
+            rust[key]["backend"] = json!("wasm");
+            rust[key]["compiler"] = json!("atto-source.rs");
+        }
+        let input = format!("{}\n{}", known, rust);
+        assert_eq!(ingest(&mut db, &input, true).unwrap()["reports_checked"], 2);
+        publish(&mut db, &input).unwrap();
+        assert_eq!(
+            history(&db, Some("E_RS_UNBOUND"), Some("wasm")).unwrap()["history"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            history(&db, None, Some("java")).unwrap()["history"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            history(&db, Some("E_MOVED"), Some("wasm")).unwrap()["history"],
+            json!([])
+        );
     }
 }

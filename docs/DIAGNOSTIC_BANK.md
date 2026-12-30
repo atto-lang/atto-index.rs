@@ -45,3 +45,19 @@ The catalog_entries array aligns with diagnostics by position. Filtering
 by any canonical code returns the whole report once, retaining duplicates
 in original order. Existing history remains readable before and after the
 first v3 import. Older clients cannot reliably query multi-code history.
+
+## Catalog audit and backend filtering
+
+    atto-index diagnostics audit < requests.jsonl
+    atto-index diagnostics history history.sqlite --backend wasm
+    atto-index diagnostics history history.sqlite E_RS_UNBOUND --backend wasm
+
+Audit validates the same requests as import in a temporary in-memory
+transaction. It fails on unknown codes, wrong owners, mismatched severities
+or a batch with no emitted diagnostics. Supply negative controls in CI.
+A passing audit says nothing about producer authenticity or completeness.
+Import continues to preserve unregistered emissions for investigation.
+
+Reports declaring compiler atto-source.rs and backend wasm resolve aliases
+against the rs extension catalog. The backend filter still selects wasm.
+Earlier history retains the resolution recorded at import time.
