@@ -132,7 +132,7 @@ fn ingest(db: &mut Connection, input: &str, audit: bool) -> Result<Value> {
             }
             matches.push(found);
         }
-        if report["diagnostic_schema"] == "atto-compiler-diagnostics-v3" {
+        if matches!(report["diagnostic_schema"].as_str(), Some("atto-compiler-diagnostics-v3" | "atto-compiler-diagnostics-v4")) {
             report["catalog_entries"] = Value::Array(matches);
         } else if let Some(found) = matches.pop() {
             report["catalog"] = found;
