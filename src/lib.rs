@@ -11,6 +11,8 @@
 //! incrementality) and `docs/QUERIES.md` (CLI / MCP tool surface).
 
 pub mod agent_diagnostics;
+pub mod diagnostic_bank;
+mod diagnostic_editor;
 pub mod agent_edit_plan;
 pub mod agent_evidence;
 pub mod agent_profile;
@@ -19,7 +21,6 @@ pub mod columnar;
 pub mod coverage;
 pub mod dependencies;
 pub mod dependency_store;
-pub mod diagnostic_bank;
 pub mod escape_manifest;
 pub mod escape_reference;
 pub mod escape_store;

@@ -372,6 +372,9 @@ impl Store {
             .execute_batch(include_str!("../schema/error_inventory_v1.sql"))
             .map_err(err)?;
         reference
+            .execute_batch(include_str!("../schema/error_rank_candidate_v1.sql"))
+            .map_err(err)?;
+        reference
             .execute_batch(include_str!("../schema/error_inventory_incarnation_v1.sql"))
             .map_err(err)?;
         reference
@@ -442,6 +445,8 @@ impl Store {
             .map_err(err)?;
         Self::migrate_dependency_schema_in_tx(&tx)?;
         tx.execute_batch(include_str!("../schema/error_inventory_v1.sql"))
+            .map_err(err)?;
+        tx.execute_batch(include_str!("../schema/error_rank_candidate_v1.sql"))
             .map_err(err)?;
         tx.execute_batch(include_str!("../schema/error_inventory_incarnation_v1.sql"))
             .map_err(err)?;

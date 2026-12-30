@@ -16,10 +16,15 @@ struct State {
     active: usize,
     waiting: VecDeque<u64>,
     next: u64,
+    max_wait: Duration,
+    last_wait: Duration,
+    last_store: Option<String>,
+    recovered_on_drain: bool,
 }
 
 struct Gate {
     adaptive: bool,
+    drain: bool,
     limit: usize,
     state: Mutex<State>,
     changed: Condvar,
@@ -40,6 +45,7 @@ impl Gate {
         Self {
             limit,
             adaptive: false,
+            drain: false,
             state: Mutex::new(State {
                 cap: limit,
                 ..State::default()
@@ -72,9 +78,11 @@ impl Gate {
                 state.waiting.retain(|&id| id != ticket);
                 self.changed.notify_all();
                 control?;
+                state.max_wait = state.max_wait.max(start.elapsed());
                 return Err("analytical queue timeout".into());
             }
             if state.waiting.front() == Some(&ticket) && state.active < state.cap {
+                state.max_wait = state.max_wait.max(start.elapsed());
                 state.waiting.pop_front();
                 state.active += 1;
                 // A second slot may have opened before the head woke up.
@@ -279,6 +287,9 @@ pub struct ScanStatus {
     pub active: usize,
     pub waiting: usize,
     pub adaptive: bool,
+    pub drain_enabled: bool,
+    pub last_queue_wait_max: Duration,
+    pub recovered_on_drain: bool,
     pub completed_windows: u64,
     pub commit_p95: Option<Duration>,
     pub pending_frames: Option<u32>,
@@ -290,12 +301,14 @@ fn configured() -> &'static Result<Option<Gate>> {
         match std::env::var_os("ATTO_INDEX_SCAN_ADAPTIVE").as_deref() {
             None => (),
             Some(v) if v == "0" => (),
-            Some(v) if v == "1" => {
-                gate.as_mut()
-                    .ok_or("adaptive admission requires ATTO_INDEX_SCAN_LIMIT")?
-                    .adaptive = true
+            Some(v) if v == "1" || v == "drain" => {
+                let configured = gate
+                    .as_mut()
+                    .ok_or("adaptive admission requires ATTO_INDEX_SCAN_LIMIT")?;
+                configured.adaptive = true;
+                configured.drain = v == "drain";
             }
-            _ => return Err("ATTO_INDEX_SCAN_ADAPTIVE must be 0 or 1".into()),
+            _ => return Err("ATTO_INDEX_SCAN_ADAPTIVE must be 0, 1 or drain".into()),
         }
         Ok(gate)
     })
@@ -312,6 +325,9 @@ pub fn scan_status() -> Result<Option<ScanStatus>> {
         active: s.active,
         waiting: s.waiting.len(),
         adaptive: g.adaptive,
+        drain_enabled: g.drain,
+        last_queue_wait_max: s.last_wait,
+        recovered_on_drain: s.recovered_on_drain,
         completed_windows: s.feedback.windows,
         commit_p95: (s.feedback.windows != 0).then_some(s.feedback.last_p95),
         pending_frames: s.feedback.pending,
@@ -353,15 +369,47 @@ pub(crate) struct Committed(Option<(&'static Gate, Duration)>);
 impl Committed {
     pub(crate) fn observe(self, store: &crate::store::Store) {
         if let Some((gate, elapsed)) = self.0 {
-            gate.observe(elapsed, || {
+            gate.observe(elapsed, store.conn.path(), || {
                 store.checkpoint_passive().ok().and_then(|c| c.pending())
             });
         }
     }
 }
 
+impl State {
+    fn complete_window(&mut self, gate: &Gate, path: Option<&str>, pending: Option<u32>) {
+        let prev = self.cap;
+        self.last_wait = std::mem::take(&mut self.max_wait);
+        // Only a measured decline on the same database path can accelerate
+        // recovery. Never infer a decline from a failed or busy checkpoint.
+        let fast = Duration::from_millis(2);
+        self.recovered_on_drain = gate.drain
+            && prev < gate.limit
+            && self.last_wait >= Duration::from_millis(50)
+            && path.is_some_and(|p| !p.is_empty() && self.last_store.as_deref() == Some(p))
+            && self.feedback.last_p95 <= fast
+            && self.feedback.p95 <= fast
+            && matches!((self.feedback.pending,pending),
+                 (Some(old),Some(now)) if old<1024 && now<=512 && now<old);
+        if gate.drain && self.last_store.as_deref() != path {
+            self.last_store = path.map(str::to_owned);
+            self.feedback.clean = 0;
+        }
+        self.cap = self.feedback.finish(pending, prev, gate.limit);
+        if self.recovered_on_drain {
+            self.cap = prev + 1;
+            self.feedback.clean = 0;
+        }
+    }
+}
+
 impl Gate {
-    fn observe(&self, elapsed: Duration, checkpoint: impl FnOnce() -> Option<u32>) {
+    fn observe(
+        &self,
+        elapsed: Duration,
+        path: Option<&str>,
+        checkpoint: impl FnOnce() -> Option<u32>,
+    ) {
         {
             let Ok(mut s) = self.state.lock() else { return };
             if !s.feedback.record(elapsed) {
@@ -372,7 +420,7 @@ impl Gate {
         let pending = checkpoint();
         let Ok(mut s) = self.state.lock() else { return };
         let prev = s.cap;
-        s.cap = s.feedback.finish(pending, prev, self.limit);
+        s.complete_window(self, path, pending);
         if s.cap > prev {
             self.changed.notify_all();
         }
@@ -386,14 +434,20 @@ mod adaptive_tests {
     fn window(g: &Gate, slow: usize, pending: Option<u32>) -> usize {
         let mut checkpoints = 0;
         for i in 0..WINDOW {
-            g.observe(Duration::from_millis(if i < slow { 5 } else { 2 }), || {
-                checkpoints += 1;
-                // The callback must run without the mutex, and a concurrent
-                // writer skips this window instead of starting a checkpoint.
-                assert!(g.state.try_lock().is_ok());
-                g.observe(Duration::ZERO, || panic!("overlapping sample"));
-                pending
-            });
+            g.observe(
+                Duration::from_millis(if i < slow { 5 } else { 2 }),
+                Some("test"),
+                || {
+                    checkpoints += 1;
+                    // The callback must run without the mutex, and a concurrent
+                    // writer skips this window instead of starting a checkpoint.
+                    assert!(g.state.try_lock().is_ok());
+                    g.observe(Duration::ZERO, Some("test"), || {
+                        panic!("overlapping sample")
+                    });
+                    pending
+                },
+            );
         }
         assert_eq!(checkpoints, 1);
         g.state.lock().unwrap().cap
@@ -420,6 +474,67 @@ mod adaptive_tests {
         }
         for _ in 0..4 {
             assert_eq!(window(&g, 0, Some(0)), 8);
+        }
+    }
+
+    #[test]
+    fn recovery_distance_matches_every_cap_and_streak() {
+        for ceiling in 1..=64 {
+            for cap in 1..=ceiling {
+                for clean in 0..3u8 {
+                    let mut f = Feedback {
+                        clean,
+                        p95: Duration::from_millis(2),
+                        ..Default::default()
+                    };
+                    let remaining =
+                        |c: usize, n: u8| (3usize * (ceiling - c)).saturating_sub(n as usize);
+                    let next = f.finish(Some(0), cap, ceiling);
+                    assert_eq!(
+                        remaining(next, f.clean),
+                        remaining(cap, clean).saturating_sub(1)
+                    );
+                    assert!(next <= ceiling && next >= cap);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn demand_and_two_fast_samples_required_for_drain_recovery() {
+        for (old, now, first, second, wait, same, enabled, grow) in [
+            (Some(513), Some(512), 2, 2, 50, true, true, true),
+            (Some(1), Some(0), 2, 2, 50, true, true, true),
+            (Some(512), Some(512), 2, 2, 50, true, true, false),
+            (Some(1024), Some(0), 2, 2, 50, true, true, false),
+            (Some(514), Some(513), 2, 2, 50, true, true, false),
+            (None, Some(0), 2, 2, 50, true, true, false),
+            (Some(1), None, 2, 2, 50, true, true, false),
+            (Some(8), Some(9), 2, 2, 50, true, true, false),
+            (Some(8), Some(0), 3, 2, 50, true, true, false),
+            (Some(8), Some(0), 2, 3, 50, true, true, false),
+            (Some(8), Some(0), 2, 2, 49, true, true, false),
+            (Some(8), Some(0), 2, 2, 50, false, true, false),
+            (Some(8), Some(0), 2, 2, 50, true, false, false),
+        ] {
+            let mut g = Gate::new(4);
+            g.drain = enabled;
+            let mut s = State {
+                cap: 1,
+                ..Default::default()
+            };
+            s.feedback.p95 = Duration::from_millis(first);
+            s.complete_window(&g, Some("a"), old);
+            s.max_wait = Duration::from_millis(wait);
+            s.feedback.p95 = Duration::from_millis(second);
+            s.complete_window(&g, Some(if same { "a" } else { "b" }), now);
+            assert_eq!(s.recovered_on_drain, grow);
+            assert_eq!(s.cap, 1 + usize::from(grow));
+            assert_eq!(s.max_wait, Duration::ZERO);
+            assert_eq!(s.last_wait, Duration::from_millis(wait));
+            s.complete_window(&g, Some("a"), Some(1024));
+            assert_eq!(s.cap, 1);
+            assert!(!s.recovered_on_drain);
         }
     }
 
