@@ -299,6 +299,14 @@ pub mod occurrence {
             }
             self.sender.offer(ledger)
         }
+
+        /// Cancel an offered transfer, returning the identical sealed ledger.
+        /// The caller must retain responsibility and arrange a new valid
+        /// disposition; cancellation does not unseal or discharge any error.
+        /// It is terminal: later claims and offers report AlreadyClaimed.
+        pub fn cancel(&mut self) -> HandoffClaim<Ledger> {
+            self.sender.cancel()
+        }
     }
     impl Ledger {
         /// Bind exactly once during actor setup, before admission. Receiver
@@ -1008,6 +1016,44 @@ pub mod occurrence {
             .join()
             .unwrap();
             assert!(received.sealed());
+        }
+
+        #[test]
+        fn cancel_returns_original_sealed_ledger_without_discharge() {
+            let path = "b".repeat(64);
+            let mut l = Ledger::new(path.clone(), 1, 2).unwrap();
+            let (mut publisher, receiver) = l.bind_supervisor().unwrap();
+            assert!(matches!(publisher.cancel(), HandoffClaim::Empty));
+            let primary = l.try_issue(&path, origin()).unwrap();
+            let secondary = Obligation {
+                channel: RecoverableEvent::Err,
+                nominal: "d".repeat(64),
+            };
+            let ptr = secondary.nominal.as_ptr();
+            assert!(matches!(
+                l.admit_cleanup_or_contain(&path, &primary, secondary),
+                Admission::Contained
+            ));
+            assert!(publisher.offer(l).is_ok());
+            let HandoffClaim::Acquired(mut held) = publisher.cancel() else {
+                panic!("missing cancelled ledger");
+            };
+            assert!(held.sealed());
+            assert_eq!(held.retained_responsibility(), 2);
+            assert_eq!(held.contained().unwrap().origin().nominal.as_ptr(), ptr);
+            assert_eq!(
+                held.contained().unwrap().primary().unwrap().sequence(),
+                primary.sequence()
+            );
+            assert!(!held.retire(&path, &primary));
+            assert!(matches!(publisher.cancel(), HandoffClaim::AlreadyClaimed));
+            assert!(matches!(receiver.claim(), HandoffClaim::AlreadyClaimed));
+            let refused = match publisher.offer(held) {
+                Err(refused) => refused,
+                Ok(()) => panic!("terminal channel reopened"),
+            };
+            assert_eq!(refused.reason, HandoffRefusal::AlreadyClaimed);
+            assert_eq!(refused.value.retained_responsibility(), 2);
         }
 
         #[test]
