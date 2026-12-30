@@ -424,6 +424,29 @@ mod adaptive_tests {
     }
 
     #[test]
+    fn recovery_distance_matches_every_cap_and_streak() {
+        for ceiling in 1..=64 {
+            for cap in 1..=ceiling {
+                for clean in 0..3u8 {
+                    let mut f = Feedback {
+                        clean,
+                        p95: Duration::from_millis(2),
+                        ..Default::default()
+                    };
+                    let remaining =
+                        |c: usize, n: u8| (3usize * (ceiling - c)).saturating_sub(n as usize);
+                    let next = f.finish(Some(0), cap, ceiling);
+                    assert_eq!(
+                        remaining(next, f.clean),
+                        remaining(cap, clean).saturating_sub(1)
+                    );
+                    assert!(next <= ceiling && next >= cap);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tightening_drains_existing_permits() {
         let g = Gate::new(2);
         let a = g.enter(WAIT).unwrap();

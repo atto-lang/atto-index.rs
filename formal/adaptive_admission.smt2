@@ -57,3 +57,26 @@
 (assert (> newcap cap))
 (check-sat)
 (pop)
+; With consecutive healthy samples and a fixed ceiling, the remaining
+; number of windows until full recovery decreases by exactly one.
+; This does not imply a bound in seconds or guarantee further writes.
+(define-fun remaining ((c Int) (streak Int)) Int
+  (ite (= c ceiling) 0 (- (* 3 (- ceiling c)) streak)))
+(push)
+(assert healthy)
+(assert (< cap ceiling))
+(assert (or (<= (remaining cap clean) 0)
+            (distinct (remaining newcap nextclean) (- (remaining cap clean) 1))))
+(check-sat)
+(pop)
+; After two halvings from four, two healthy windows cannot grow the cap.
+(push)
+(assert (and (= ceiling 4) (= cap 1) (< clean 2) healthy (> newcap cap)))
+(check-sat)
+(pop)
+; A steady low but nonzero backlog can hold the original controller forever.
+(push)
+(assert (and (< cap ceiling) (= clean 0) (= backlog 1) (= p95 1000000)
+             (= newcap cap) (= nextclean clean)))
+(check-sat)
+(pop)
