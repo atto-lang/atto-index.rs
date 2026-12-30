@@ -249,7 +249,7 @@ mod tests {
     fn all_codes_and_aliases() {
         assert_eq!(
             format!("{:x}", Sha256::digest(BANK.as_bytes())),
-            "d039af4eb8ed2a09554319c18fcc22d77c00f321968aa4bcda5413cb6ce475a4"
+            "cdfc5a205ebb2ec80a1012be8cadd0123a15b22cc6b880a69f29475834744e99"
         );
         for (k, v) in bank()["definitions"].as_object().unwrap() {
             let owner = v["owner"].as_str().unwrap();
@@ -257,6 +257,10 @@ mod tests {
             if let Some(old) = v["legacy"].as_str() {
                 assert_eq!(&lookup(old, Some(owner))["definition"], v);
             }
+        }
+        for owner in ["rs", "llvm"] {
+            let canonical = format!("E_{}_UNBOUND", owner.to_uppercase());
+            assert_eq!(lookup("E_UNBOUND", Some(owner))["definition"]["code"], canonical);
         }
         assert_eq!(lookup("E_GUARD", Some("rs"))["status"], "unregistered");
         assert_eq!(

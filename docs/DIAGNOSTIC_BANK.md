@@ -27,8 +27,9 @@ The input commits for this snapshot are
 - atto-common-source fed03896a9c8e4d9b926c2d298c8295acd502837
 - atto-source.java 3529f12a1da39540cf844d7b7283d67a8fb7d23f
 - atto-source.rs 96eeba52466491947091227958fe5414c9bcdc7c
+- atto-source.llvm ca59d66da512c0c5f91fec9d54d6faaa24c70b8d
 
-Backend aliases require exact owner keys (java or rs). The bank records
+Backend aliases require exact owner keys (java, rs or llvm). The bank records
 diagnostic metadata only. It cannot infer compiler support or parity.
 
 ## Opt-in multi-diagnostic reports
@@ -61,3 +62,9 @@ Import continues to preserve unregistered emissions for investigation.
 Reports declaring compiler atto-source.rs and backend wasm resolve aliases
 against the rs extension catalog. The backend filter still selects wasm.
 Earlier history retains the resolution recorded at import time.
+
+Include llvm=../atto-source.llvm/diagnostics/extensions.json alongside the
+Java and Rust inputs when rebuilding. The LLVM repository's Wasm frontend
+example declares backend llvm and selects wasm32-browser or wasm32-isolated
+as its target. E_UNBOUND resolves to E_LLVM_UNBOUND there and E_RS_UNBOUND
+for atto-source.rs. Use the canonical code when querying history.
