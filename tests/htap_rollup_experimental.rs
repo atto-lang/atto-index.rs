@@ -112,3 +112,95 @@ fn experimental_rollup_tracks_real_ingest_refresh_and_removal() {
     check(&s.conn);
     assert_eq!(s.conn.query_row("SELECT count(*) FROM htap_ref_counts", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
 }
+
+#[test]
+fn experimental_counts_recover_across_process_exit() {
+    use atto_index::{facts, ingest};
+    use std::{fs, process};
+    const CHILD: &str = "ATTO_HTAP_CRASH_DIR";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let path = std::path::PathBuf::from(dir).join("index.db");
+        fs::File::create_new(&path).unwrap();
+        let mut s = Store::open(&path).unwrap();
+        s.conn
+            .execute_batch(
+                "PRAGMA recursive_triggers=ON; PRAGMA wal_autocheckpoint=0;
+            PRAGMA cache_size=8; PRAGMA cache_spill=ON;",
+            )
+            .unwrap();
+        let unit = facts::parse(include_str!("fixtures/pay.jsonl")).unwrap();
+        ingest::replace_unit(&mut s, &unit, None, 0, 0).unwrap();
+        let tx = s
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute_batch(SQL).unwrap();
+        tx.commit().unwrap();
+        check(&s.conn);
+        assert_eq!(s.generation().unwrap(), 1);
+        let wal = path.with_extension("db-wal");
+        s.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
+        s.conn
+            .execute_batch(
+                "BEGIN IMMEDIATE;
+            WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<4096)
+            INSERT INTO refs(unit_id,binding,fn,access,line,col)
+            SELECT (SELECT id FROM units),'crash_probe','pay','read',i,1 FROM seq;
+            UPDATE meta SET value='2' WHERE key='generation';",
+            )
+            .unwrap();
+        assert_eq!(s.generation().unwrap(), 2);
+        check(&s.conn);
+        // Force uncommitted frames onto disk before either exit.
+        assert!(fs::metadata(&wal).unwrap().len() > 32);
+        if std::env::var("ATTO_HTAP_COMMIT").unwrap() == "1" {
+            s.conn.execute_batch("COMMIT").unwrap();
+        }
+        // Skip SQLite close and all Rust destructors.
+        process::exit(73);
+    }
+
+    for committed in [false, true] {
+        let dir =
+            std::env::temp_dir().join(format!("atto-htap-exit-{}-{committed}", process::id()));
+        fs::create_dir(&dir).unwrap();
+        let status = process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "experimental_counts_recover_across_process_exit"])
+            .env(CHILD, &dir)
+            .env("ATTO_HTAP_COMMIT", if committed { "1" } else { "0" })
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73));
+        let path = dir.join("index.db");
+        {
+            // Read directly because production opens must reject these triggers.
+            let db = Connection::open(&path).unwrap();
+            let generation: i64 = db
+                .query_row(
+                    "SELECT CAST(value AS INTEGER) FROM meta WHERE key='generation'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(generation, if committed { 2 } else { 1 });
+            let n: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM refs WHERE binding='crash_probe'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, if committed { 4096 } else { 0 });
+            check(&db);
+            assert_eq!(
+                db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "ok"
+            );
+        }
+        assert!(Store::open(&path).is_err());
+        assert!(Store::open_readonly(&path).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

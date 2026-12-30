@@ -67,8 +67,8 @@ def main():
         writer = sqlite3.connect(path)
         writer.execute('PRAGMA foreign_keys=ON')
         require(writer.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',))
-        writer.executescript(schema(ROOT / 'src/vector.rs'))
-        writer.executescript(schema(ROOT / 'src/vector/graph.rs'))
+        writer.executescript(schema(ROOT / 'src/vector_snapshot.rs'))
+        writer.executescript(schema(ROOT / 'src/vector_snapshot/graph.rs'))
         reader = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)
         for fail_at in (1, 2, 3, 4):
             reject(lambda: publish(writer, A, fail_at=fail_at))

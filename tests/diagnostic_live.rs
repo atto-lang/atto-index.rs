@@ -351,6 +351,8 @@ fn contract_delta_follows_cycle_and_old_edges_without_reporting_file_hash_noise(
         json!(["diagnostics"])
     );
     assert_eq!(delta["upstream_callers"], json!(["a.atto::b/0"]));
+    assert_eq!(delta["affected_scopes"], json!([{"package":"org.a","namespace":"other"},{"package":"org.a","namespace":"worker"}]));
+    assert_eq!(delta["unresolved_scope"], false);
     assert_eq!(delta["truncated"], false);
     let mut next = prepare("d\nb", "E_TWO");
     next.unit.records.remove(3);
@@ -359,4 +361,76 @@ fn contract_delta_follows_cycle_and_old_edges_without_reporting_file_hash_noise(
     assert_eq!(delta["declaration_count"], 0);
     assert_eq!(delta["changed_callers"], json!(["a.atto::b/0"]));
     assert_eq!(delta["upstream_callers"], json!(["a.atto::a/0"]));
+}
+
+#[test]
+fn seeded_incremental_refresh_matches_clean_diagnostics() {
+    use atto_index::ingest::{refresh_report, PreparedUnit};
+    use std::collections::BTreeMap;
+    let prepare = |path: &str, revision: u32| {
+        let source = format!("edit {revision}\ncaller");
+        let package = if revision & 1 == 0 { "org.a" } else { "org.b" };
+        let code = if revision & 2 == 0 { "E_A" } else { "E_X" };
+        let mut unit = fixture(path, &source, package, code);
+        if revision & 4 != 0 {
+            unit.records.remove(3);
+        }
+        if revision & 8 != 0 {
+            unit.records[0]["diagnostic_index_v1"]["namespace"] = json!("moved");
+        }
+        PreparedUnit { unit, size: source.len() as i64, source, mtime_ns: 0 }
+    };
+    let mut seed = 0x218cafeu32;
+    let mut current = BTreeMap::<String, u32>::new();
+    let mut incremental = Store::open_memory().unwrap();
+    let mut generation = 0;
+    for step in 0..64 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let path = format!("unit{}.atto", (seed >> 12) % 5);
+        let mut removed = vec![];
+        let mut changed = vec![];
+        if seed >> 30 == 0 && current.remove(&path).is_some() {
+            removed.push(path.clone());
+        } else {
+            current.insert(path.clone(), seed);
+            changed.push(prepare(&path, seed));
+        }
+        generation = refresh_report(&mut incremental, generation, &changed, &removed, Some("same")).unwrap().2;
+        let mut clean = Store::open_memory().unwrap();
+        let all: Vec<_> = current.iter().map(|(p, r)| prepare(p, *r)).collect();
+        refresh_report(&mut clean, 0, &all, &[], Some("same")).unwrap();
+        for args in [
+            json!({"unit":path,"line":1}),
+            json!({"unit":path,"line":2,"transitive":true}),
+            json!({"code":"E_A","transitive":true}),
+            json!({"code":"E_X","package":"org.a","namespace":"worker"}),
+            json!({"code":"E_X","transitive":true}),
+            json!({"code":"E_B"}),
+        ] {
+            let actual = query(&incremental, args.clone());
+            let expected = query(&clean, args.clone());
+            assert_eq!(actual["items"], expected["items"], "step {step}, {args}");
+            assert!(actual["next_offset"].is_null());
+        }
+    }
+}
+
+#[test]
+fn pinned_document_rejects_stale_empty_pages_and_maps_scalar_columns() {
+    let mut s = Store::open_memory().unwrap();
+    let src = "x😀z\r\nb";
+    let mut unit = fixture("a.atto", src, "org.a", "E_A");
+    unit.compiler = "atto-source.rs".into();
+    let sites = unit.records[0]["diagnostic_index_v1"]["sites"].as_array_mut().unwrap();
+    for site in sites { site["col"] = json!(3); }
+    replace_unit(&mut s, &unit, Some(src), src.len() as i64, 0).unwrap();
+    let request = json!({"unit":"a.atto","line":1,"source_sha256":unit.sha256});
+    let hits = query(&s,request.clone());
+    assert_eq!(hits["items"][0]["utf16_position"], json!({"line":0,"character":3}));
+    let mut empty = request;
+    empty["line"] = json!(2);
+    assert_eq!(query(&s, empty.clone())["items"], json!([]));
+    put(&mut s,"a.atto","a\nb","org.a","E_B");
+    assert!(mcp::call_tool(&s,None,diagnostics::TOOL,&empty).is_err());
+    assert!(diagnostics::admit(&json!({"code":"E_A","source_sha256":unit.sha256})).is_err());
 }

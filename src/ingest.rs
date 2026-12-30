@@ -264,12 +264,13 @@ pub fn replace_unit(
         .conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
+    let sample = crate::scan_admission::WriteSample::begin(&tx);
 
     validate_generation(&tx, base)?;
     if same_facts(&tx,unit,source)?{
         retain_existing_local_bundle(&tx,unit)?;
 
-        tx.commit().map_err(err)?;
+        crate::scan_admission::WriteSample::commit(sample, tx)?.observe(store);
         return Ok(IngestStats {
             path: unit.path.clone(),
             rows: 0,
@@ -285,7 +286,7 @@ pub fn replace_unit(
         params![generation.to_string()],
     )
     .map_err(err)?;
-    tx.commit().map_err(err)?;
+    crate::scan_admission::WriteSample::commit(sample, tx)?.observe(store);
     Ok(IngestStats {
         path: unit.path.clone(),
         rows,
@@ -329,8 +330,9 @@ pub fn apply_refresh(
 
 pub fn apply_refresh_with_identity(store:&mut Store,base:i64,units:&[PreparedUnit],removed:&[String],identity:Option<&str>)->Result<(usize,usize,i64)>{
     let tx=store.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let sample = crate::scan_admission::WriteSample::begin(&tx);
     let result=apply_refresh_in_tx(&tx,base,units,removed,identity)?;
-    tx.commit().map_err(err)?;
+    crate::scan_admission::WriteSample::commit(sample, tx)?.observe(store);
     Ok(result)
 }
 /// Report changes from the same transaction as publication. Combined refresh

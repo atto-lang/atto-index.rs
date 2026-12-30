@@ -195,3 +195,22 @@ To compare a real compiler with the index CLI, run
 The test uses temporary files and checks cold and warm refreshes, unrelated
 invalid UTF-8, one edited entry, entry moves, loss of the selected namespace,
 and the matching locations from a forced workspace rebuild.
+
+### Editor queries and affected namespaces
+
+A line query may include `source_sha256`, the lower-case SHA-256 digest
+of the exact UTF-8 document bytes. The query fails if the stored source
+is missing or differs, even for an empty page. On success, Rust sites
+with valid scalar columns return a zero-based `utf16_position` point
+for editor navigation. Missing or unsupported coordinates give null.
+This is a point, with no inferred range or fix. Continue to pin the
+generation when paging. Reverse code lookups can span documents and
+therefore reject a single document pin.
+
+`diagnostic_impact.contract_delta.affected_scopes` groups changed contracts,
+rewired calls and their exact upstream callers by package and namespace
+across the old and new snapshots. Moves include both owners. Results
+are sorted and capped at 128 scopes. Check `affected_scope_count`,
+`truncated` and `unresolved_scope`. These describe available evidence
+within the refreshed units. The closed-unit profile cannot establish
+that a linked consumer in another package can be reused.

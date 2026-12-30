@@ -63,6 +63,8 @@ pub fn tools() -> Value {
     json!([
         crate::error_query::tool(),
         crate::diagnostics::tool(),
+        {"name":"atto_index_diagnostic_editor","description":"Project source-bound compiler reports to UTF-16 ranges and advisory edit previews","inputSchema":{"type":"object","properties":{"expected":{"type":"object"},"source":{"type":"string"},"report":{"type":"object"}},"required":["expected","source","report"],"additionalProperties":false}},
+        {"name":"atto_index_diagnostic_explain","description":"Look up a compiler diagnostic in the pinned catalog. Supply the compiler owner to resolve legacy spellings.","inputSchema":s(&[("code","string","diagnostic code"),("owner","string","catalog owner such as rs or llvm")],&["code"])},
         {"name":"atto_index_agent_scalar_call_footprint","description":"Correlate declared resolved scalar calls and recompute syntactic hazard closure; no proof or edit authority","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["source","expected","receipt"],"additionalProperties":false}},
         {"name":"atto_index_agent_scalar_runtime","description":"Correlate declared scalar guest execution witnesses and separately pinned outcome expectations; no runtime execution or authority","inputSchema":{"type":"object","properties":{"comparison_request":{"type":"object"},"expected":{"type":"object"},"observation":{"type":"object"}},"required":["comparison_request","expected","observation"],"additionalProperties":false}},
         {"name":"atto_index_agent_scalar_rewrite","description":"Correlate declared accepted scalar rewrite comparison with pinned source and receipt identities; no equivalence or apply authority","inputSchema":{"type":"object","properties":{"before_source":{"type":"string"},"after_source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["before_source","after_source","expected","receipt"],"additionalProperties":false}},
@@ -138,22 +140,24 @@ fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("missing string argument '{k}'"))
 }
 
+/// Dispatch one synchronous request with a shared queue and execution deadline.
+/// A host may cancel from another thread using a clone of the control.
+pub fn call_tool_controlled(
+    store: &Store,
+    root: Option<&std::path::Path>,
+    name: &str,
+    a: &Value,
+    control: &crate::QueryControl,
+) -> Result<Value> {
+    crate::query_budget::controlled(&store.conn, control, || call_tool(store, root, name, a))
+}
+
 pub fn call_tool(
     store: &Store,
     root: Option<&std::path::Path>,
     name: &str,
     a: &Value,
 ) -> Result<Value> {
-    // Error flow owns its read transaction and must not nest it.
-    if name == crate::error_query::TOOL {
-        return crate::error_query::query(store, a);
-    }
-    if let Some(result) = crate::agent_profile::discovery_tool(name, a) {
-        return result;
-    }
-    if name == "atto_index_agent_evidence" {
-        return crate::agent_evidence::assess(store, a);
-    }
     if name == "execute_aql" {
         let q=crate::aql::parse(crate::aql::Service::Index,crate::aql::query_text(a)?)?;
         return call_tool(store,root,&q.name,&q.args);
@@ -165,6 +169,19 @@ pub fn call_tool(
         return crate::web_queries::query(store, text(a, "query")?);
     }
 
+    // Adapters recurse into one typed leaf. Discovery does no SQLite work.
+    if let Some(result) = crate::agent_profile::discovery_tool(name, a) {
+        return result;
+    }
+    let _permit = crate::scan_admission::admit()?;
+    crate::query_budget::check()?;
+    // Error flow owns its read transaction and must not nest it.
+    if name == crate::error_query::TOOL {
+        return crate::error_query::query(store, a);
+    }
+    if name == "atto_index_agent_evidence" {
+        return crate::agent_evidence::assess(store, a);
+    }
     // All public typed dispatch lanes share one leaf budget owner. AQL
     // adapters above resolve to a typed leaf before entering either scope.
     crate::query::with_materialization_budget(|| {
@@ -708,6 +725,24 @@ mod admission_tests {
     }
 
     #[test]
+    fn diagnostic_lookup_is_owner_scoped_and_database_free() {
+        let name = "atto_index_diagnostic_explain";
+        let catalog = available_tools(false, false);
+        let run = |args: Value| crate::agent_profile::discovery_tool(name, &args).unwrap();
+        for owner in ["rs", "llvm"] {
+            let args = json!({"code":"E_UNBOUND","owner":owner});
+            admit_tool(&catalog, name, &args).unwrap();
+            let result = run(args).unwrap();
+            assert_eq!(result["definition"]["owner"], owner);
+        }
+        assert_eq!(run(json!({"code":"E_UNBOUND"})).unwrap()["status"], "unregistered");
+        for args in [json!({}), json!({"code":"E__BAD"}), json!({"code":"E_TYPE","owner":"unknown"}),
+                     json!({"code":"E_TYPE","path":"history.db"})] {
+            assert!(run(args).is_err());
+        }
+    }
+
+    #[test]
     fn error_flow_nested_admission_preserves_current_main_tool() {
         let catalog = available_tools(false, false);
         let name = crate::error_query::TOOL;
@@ -882,7 +917,16 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
     if (opts.allow_pr || opts.auto_refresh) && opts.root.is_none() {
         return Err("MCP execution options require an explicit root".into());
     }
-    let catalog = available_tools(opts.allow_pr, opts.root.is_some());
+    let mut catalog = available_tools(opts.allow_pr, opts.root.is_some());
+    let history = std::env::var_os("ATTO_INDEX_DIAGNOSTIC_HISTORY")
+        .map(crate::diagnostic_editor::open_history).transpose()?;
+    if history.is_some() {
+        catalog.as_array_mut().unwrap().push(json!({
+            "name":crate::diagnostic_editor::HISTORY,
+            "description":"Latest 25 imported observations by canonical code from operator-configured history",
+            "inputSchema":{"type":"object","properties":{"code":{"type":"string","maxLength":128},"backend":{"type":"string","maxLength":512}},"required":["code"],"additionalProperties":false}
+        }));
+    }
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     let mut input = stdin.lock();
@@ -984,6 +1028,9 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                         return result;
                     }
                     admit_tool(&catalog, &name, &args)?;
+                    if name == crate::diagnostic_editor::HISTORY {
+                        return crate::diagnostic_editor::recent(history.as_ref().ok_or("history disabled")?, &args);
+                    }
                     if name == "execute_aql" {
                         let query = crate::aql::parse(crate::aql::Service::Index, crate::aql::query_text(&args)?)?;
                         admit_tool(&catalog, &query.name, &query.args)?;

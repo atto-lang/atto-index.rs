@@ -299,10 +299,29 @@ fn contract_delta(
             }
         }
     }
-    json!({"declarations":details,"declaration_count":count,
+    // The same declaration may have moved. Include both owners and distinguish
+    // missing labels from an empty set of affected namespaces.
+    let mut scopes = BTreeSet::new();
+    let mut mapped = BTreeSet::new();
+    let mut unknown = false;
+    for (scope, decl) in before.keys().chain(after.keys()) {
+        if roots.contains(decl) || found.contains(decl) {
+            if scope.package.is_empty() || scope.namespace.is_empty() {
+                unknown = true;
+            } else {
+                mapped.insert(decl);
+                scopes.insert(scope);
+            }
+        }
+    }
+    let affected: Vec<_> = scopes.iter().take(128)
+        .map(|s| json!({"package":s.package,"namespace":s.namespace})).collect();
+    json!({"affected_scopes":affected,"affected_scope_count":scopes.len(),
+        "unresolved_scope":unknown || mapped.len() != roots.len() + found.len(),
+        "declarations":details,"declaration_count":count,
         "changed_callers":rewired.iter().take(128).collect::<Vec<_>>(),
         "upstream_callers":found.iter().take(128).collect::<Vec<_>>(),
-        "truncated":old.truncated||new.truncated||count>128||rewired.len()>128||found.len()>128,
+        "truncated":old.truncated||new.truncated||scopes.len()>128||count>128||rewired.len()>128||found.len()>128,
         "complete":false})
 }
 

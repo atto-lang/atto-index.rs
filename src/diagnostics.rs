@@ -277,6 +277,7 @@ pub fn tool() -> Value {
         "inputSchema":{"type":"object","additionalProperties":false,"properties":{
             "code":{"type":"string"},"unit":{"type":"string"},"line":{"type":"integer","minimum":1},
             "package":{"type":"string"},"namespace":{"type":"string"},"actor":{"type":"string"},"transitive":{"type":"boolean"},
+            "source_sha256":{"type":"string","description":"Require this indexed document revision for a line query and request UTF-16 points"},
             "generation":{"type":"integer","minimum":0},"offset":{"type":"integer","minimum":0},
             "limit":{"type":"integer","minimum":1,"maximum":100}},
             "oneOf":[{"required":["code"]},{"required":["unit","line"]}]}})
@@ -293,6 +294,7 @@ pub fn admit(a: &Value) -> Result<()> {
             "namespace",
             "actor",
             "transitive",
+            "source_sha256",
             "generation",
             "offset",
             "limit",
@@ -307,6 +309,12 @@ pub fn admit(a: &Value) -> Result<()> {
             field(a, "code")?;
         }
         _ => return Err("supply code or unit and line".into()),
+    }
+    if let Some(pin) = a.get("source_sha256") {
+        if a.get("unit").is_none() {
+            return Err("document pin requires unit and line".into());
+        }
+        crate::error_query::digest(pin.as_str().ok_or("invalid document digest")?)?;
     }
     for k in ["package", "namespace", "actor"] {
         if a.get(k).is_some() {
@@ -341,6 +349,17 @@ pub(crate) fn query(store: &Store, a: &Value) -> Result<Value> {
     store.read_snapshot(|s|{
         let generation=s.generation()?;
         if a["generation"].as_i64().is_some_and(|g|g!=generation){return Err("stale generation".into());}
+        // Check even empty pages: an empty stale result must never clear editor warnings.
+        let pin = a["source_sha256"].as_str();
+        let document = if let Some(hash) = pin {
+            let text: String = s.conn.query_row(
+                "SELECT source FROM units WHERE path=?1 AND sha256=?2 AND length(CAST(source AS BLOB))<=16777216",
+                params![path,hash], |r| r.get(0)).map_err(|_|"document changed or unavailable")?;
+            if hex_sha256(text.as_bytes()) != hash {
+                return Err("source bytes disagree with document digest".into());
+            }
+            Some(text)
+        } else { None };
         // Recursion stays inside a unit. Restrict eligible units, never just
         // the seed declarations: callers can live in a different namespace.
         let seed=if code.is_some() && a.get("package").is_some() {
@@ -394,6 +413,32 @@ pub(crate) fn query(store: &Store, a: &Value) -> Result<Value> {
                 "declaration":string(5)?,"package":string(6)?,"namespace":string(7)?,
                 "actor":r.get::<_,Option<String>>(13).map_err(err)?,
                 "compiler":string(9)?,"receipt":string(10)?,"fingerprints":hashes}));
+        }
+        if let Some(text) = document {
+            // Rust positions count Unicode scalar values. Convert only the requested
+            // columns in one pass. Other producers may use different conventions.
+            let line = a["line"].as_u64().unwrap() - 1;
+            let mut wanted: BTreeSet<u64> = items.iter().filter_map(|v| v["col"].as_u64()).collect();
+            let mut points = std::collections::BTreeMap::new();
+            if let Some(row) = text.split('\n').nth(line as usize) {
+                let row = row.strip_suffix('\r').unwrap_or(row);
+                if !text.replace("\r\n", "").contains('\r') && !text.starts_with('\u{feff}') {
+                    let mut utf16 = 0;
+                    for (i, ch) in row.chars().enumerate() {
+                        let column = i as u64 + 1;
+                        if wanted.remove(&column) { points.insert(column, utf16); }
+                        if wanted.is_empty() { break; }
+                        utf16 += ch.len_utf16();
+                    }
+                }
+            }
+            for item in &mut items {
+                let location = if item["compiler"] == "atto-source.rs" {
+                    item["col"].as_u64().and_then(|c| points.get(&c))
+                        .map(|c| json!({"line":line,"character":c}))
+                } else { None };
+                item["utf16_position"] = location.unwrap_or(Value::Null);
+            }
         }
         let out=json!({"generation":generation,"complete":false,"proof_available":false,
             "unknown_remainder":true,"items":items,"next_offset":next});

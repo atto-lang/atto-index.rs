@@ -12,6 +12,8 @@
 
 pub mod agent_profile;
 pub mod agent_diagnostics;
+pub mod diagnostic_bank;
+mod diagnostic_editor;
 pub mod agent_edit_plan;
 pub mod agent_scalar_rewrite;
 pub mod agent_evidence;
@@ -52,6 +54,10 @@ pub(crate) fn err<E: std::fmt::Display>(e: E) -> String {
 
 pub mod aql;
 mod query_budget;
+pub use query_budget::QueryControl;
+mod scan_admission;
+pub use scan_admission::{scan_status, ScanStatus};
+pub mod wal;
 pub(crate) mod strict_json;
 
 mod compiler_watchdog;

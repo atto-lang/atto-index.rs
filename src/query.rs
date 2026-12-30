@@ -60,6 +60,7 @@ impl Drop for ResetMaterialization {
 }
 
 fn scoped_charge(cost: usize) -> Result<()> {
+    crate::query_budget::check()?;
     MATERIALIZATION_SCOPE.with(|scope| match scope.get() {
         MaterializationScope::Inactive => Ok(()),
         MaterializationScope::Exhausted => Err("index request materialization budget exhausted".into()),
