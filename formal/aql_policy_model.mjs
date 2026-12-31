@@ -5,13 +5,29 @@ const dispatch=/\(Service::(Coverage|Index), ("(?:\w+)"(?:\s*\|\s*"\w+")*)\)\s*=
 function check(source) {
   const expected = {
     Coverage: {list_coverage_maps:{after:"Cursor?",limit:"Limit?"},coverage_summary:{map_id:"Digest!"},find_uncovered_sites:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"},find_tests_covering:{map_id:"Digest!",semantic_id:"Text!",after:"Cursor?",limit:"Limit?"}},
-    Index:{atto_index_resolve:{target:"Text!",limit:"Limit?"},atto_index_references:{target:"Text!",limit:"Limit?"},atto_index_callers:{target:"Text!",depth:"Depth?",limit:"Limit?"},atto_index_callees:{target:"Text!",depth:"Depth?",limit:"Limit?"},atto_index_paths:{to:"Text!",from:"Text?",max_paths:"Limit?",max_depth:"Depth?"},atto_index_related:{target:"Text!",direction:"Text?",max_depth:"Depth?",limit:"Limit?"},atto_index_slice:{at:"Text!",direction:"Text?",max_depth:"Depth?",limit:"Limit?"},atto_index_observed_slice:{at:"Text!",direction:"Text?",max_depth:"Depth?",limit:"Limit?"},atto_index_effects:{target:"Text!",depth:"Depth?"},atto_index_explain_non_execution:{at:"Text!"},atto_index_coverage_maps:{after:"Cursor?",limit:"Limit?"},atto_index_coverage_gaps:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"},atto_index_coverage_links:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"}}
+    Index:{
+      atto_index_runs:{run:"Text?",limit:"Limit?"},
+      atto_index_run_diff:{before:"Text?",after:"Text?",limit:"Limit?"},
+      atto_index_run_function:{target:"Text!",run:"Text?"},
+      atto_index_questions:{audience:"Text?"},
+      atto_index_answer:{question:"Text!",target:"Text?",limit:"Limit?"},
+      atto_index_match_log:{message:"Text!",limit:"Limit?"},
+      atto_index_escape_explain:{owner:"Text!",allocation_id:"Digest!",boundary:"EscapeBoundary!"},
+      atto_index_fault_localization:{map_id:"Digest!",limit:"Limit?"},
+      atto_index_site_test_evidence:{map_id:"Digest!",semantic_id:"Text!",after:"Cursor?",limit:"Limit?"},
+      atto_index_investigate_failure_auto:{map_id:"Digest!",run_id:"Text!",max_seeds:"SeedLimit?",depth:"Depth?",limit:"SliceLimit?",max_bytes:"ByteLimit?"},
+      atto_index_differential_slice:{map_id:"Digest!",left_run:"Text!",right_run:"Text!",semantic_id:"Text!",depth:"Depth?",limit:"SliceLimit?"},
+      atto_index_coverage_slice:{map_id:"Digest!",run_id:"Text!",semantic_id:"Text!",depth:"Depth?",limit:"SliceLimit?"},
+      atto_index_investigate_failure:{map_id:"Digest!",run_id:"Text!",semantic_id:"Text!",depth:"Depth?",limit:"SliceLimit?"},
+      atto_index_contract_evidence:{map_id:"Digest!",semantic_id:"Text!",test_id:"Text!",contract_id:"Text!"},
+      atto_index_compare_runs:{map_id:"Digest!",left_run:"Text!",right_run:"Text!",after:"Ordinal?",limit:"Limit?"},
+      atto_index_resolve:{target:"Text!",limit:"Limit?"},atto_index_references:{target:"Text!",limit:"Limit?"},atto_index_callers:{target:"Text!",depth:"Depth?",limit:"Limit?"},atto_index_callees:{target:"Text!",depth:"Depth?",limit:"Limit?"},atto_index_paths:{to:"Text!",from:"Text?",max_paths:"Limit?",max_depth:"Depth?"},atto_index_related:{target:"Text!",direction:"Text?",max_depth:"Depth?",limit:"Limit?"},atto_index_slice:{at:"Text!",direction:"Text?",max_depth:"Depth?",limit:"Limit?"},atto_index_observed_slice:{at:"Text!",direction:"Text?",max_depth:"Depth?",limit:"Limit?"},atto_index_effects:{target:"Text!",depth:"Depth?"},atto_index_explain_non_execution:{at:"Text!"},atto_index_coverage_maps:{after:"Cursor?",limit:"Limit?"},atto_index_coverage_gaps:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"},atto_index_coverage_links:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"}}
   };
   const extracted={Coverage:{},Index:{}};
   for(const m of source.matchAll(dispatch)){
     const fields=Object.create(null);
     // Consume the entire field list and reject duplicate declarations.
-    const tuple=/\("([A-Za-z_][A-Za-z0-9_]*)", (Text|Cursor|Digest|Limit|Depth|Ordinal), (true|false)\)/y;
+    const tuple=/\("([A-Za-z_][A-Za-z0-9_]*)", (Text|Cursor|Digest|Limit|Depth|Ordinal|SeedLimit|ByteLimit|SliceLimit|EscapeBoundary), (true|false)\)/y;
     const list=m[3].replace(/\s+/g," ").trim().replace(/,\s*$/,"");
     let pos=0;
     while(pos<list.length){
@@ -33,9 +49,10 @@ function check(source) {
   }
   const canon=x=>JSON.stringify(Object.fromEntries(Object.entries(x).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>[k,typeof v==="object"?JSON.parse(canon(v)):v])));
   if(canon(extracted)!==canon(expected))throw Error("source dispatch table differs from independent contract");
-  const good={Text:"x",Cursor:"",Digest:"a".repeat(64),Limit:50,Depth:3,Ordinal:-1};
-  const samples=[null,false,true,0,1,8,9,100,101,-1,-2,1.5,1000000,1000001,"","f","a".repeat(64),"A".repeat(64),"\u0000","x".repeat(512),"x".repeat(513),"é".repeat(256),"é".repeat(257),"😀".repeat(128),"😀".repeat(129),[],{}];
-  const valid=(kind,v)=>{if(kind==="Text"||kind==="Cursor")return typeof v==="string"&&Buffer.byteLength(v,"utf8")<=512&&!/[\u0000-\u001f\u007f-\u009f]/.test(v)&&(kind==="Cursor"||v.length>0);if(kind==="Digest")return typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);const [lo,hi]={Limit:[1,100],Depth:[1,8],Ordinal:[-1,1000000]}[kind];return Number.isSafeInteger(v)&&v>=lo&&v<=hi;};
+  const boundaries=["return","longer_lived_store","suspension","actor_task","foreign","unknown","deferred"];
+  const good={EscapeBoundary:"return",SeedLimit:2,ByteLimit:4096,SliceLimit:50,Text:"x",Cursor:"",Digest:"a".repeat(64),Limit:50,Depth:3,Ordinal:-1};
+  const samples=[...boundaries,"RETURN",5,6,50,51,4095,4096,262144,262145,null,false,true,0,1,8,9,100,101,-1,-2,1.5,1000000,1000001,"","f","a".repeat(64),"A".repeat(64),"\u0000","x".repeat(512),"x".repeat(513),"é".repeat(256),"é".repeat(257),"😀".repeat(128),"😀".repeat(129),[],{}];
+  const valid=(kind,v)=>{if(kind==="EscapeBoundary")return boundaries.includes(v);if(kind==="Text"||kind==="Cursor")return typeof v==="string"&&Buffer.byteLength(v,"utf8")<=512&&!/[\u0000-\u001f\u007f-\u009f]/.test(v)&&(kind==="Cursor"||v.length>0);if(kind==="Digest")return typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);const [lo,hi]={SeedLimit:[1,5],ByteLimit:[4096,262144],SliceLimit:[1,50],Limit:[1,100],Depth:[1,8],Ordinal:[-1,1000000]}[kind];return Number.isSafeInteger(v)&&v>=lo&&v<=hi;};
   function accept(service,name,pairs,mut=""){
     const f=extracted[service][name];if(!f)return mut==="unknown";
     const seen=new Set();

@@ -10,37 +10,43 @@
 //! See `docs/FACTS_V1.md` (wire format), `docs/STORE.md` (schema and
 //! incrementality) and `docs/QUERIES.md` (CLI / MCP tool surface).
 
-pub mod agent_profile;
 pub mod agent_diagnostics;
 pub mod diagnostic_bank;
 mod diagnostic_editor;
 pub mod agent_edit_plan;
-pub mod agent_scalar_rewrite;
 pub mod agent_evidence;
+pub mod agent_profile;
+pub mod agent_scalar_rewrite;
+pub mod code_map;
+pub mod code_scan;
 pub mod columnar;
 pub mod coverage;
 pub mod dependencies;
 pub mod scalar_impact;
 pub mod dependency_store;
-pub mod escape_reference;
 pub mod escape_manifest;
+pub mod escape_reference;
 pub mod escape_store;
 pub mod facts;
 pub mod history;
+pub mod introduced;
 pub mod incremental_reachability;
 pub mod ingest;
-pub mod mcp;
-pub mod parity;
-/// Candidate finite ontology interchange decoder; no fact authority.
-pub mod ontology_finite;
-pub mod observed;
-pub mod pr;
 pub mod jev;
 pub mod local_aql;
+pub mod mcp;
+pub mod observed;
+/// Candidate finite ontology interchange decoder; no fact authority.
+pub mod ontology_finite;
+pub mod parity;
+pub mod pr;
 pub mod process;
-pub mod proof_reference;
 pub mod proof_receipts;
+pub mod proof_reference;
 pub mod query;
+pub mod questions;
+pub mod runs;
+pub mod signals;
 pub mod store;
 pub mod update;
 pub mod vector;
@@ -58,8 +64,8 @@ mod query_budget;
 pub use query_budget::QueryControl;
 mod scan_admission;
 pub use scan_admission::{scan_status, ScanStatus};
-pub mod wal;
 pub(crate) mod strict_json;
+pub mod wal;
 
 mod compiler_watchdog;
 
@@ -71,6 +77,7 @@ pub mod error_call_sidecar;
 
 pub mod error_inventory_store;
 
+mod checked_census;
 pub mod error_query;
 
 // Host-only reference; never promotes a partial error inventory to a proof.
@@ -81,7 +88,6 @@ pub mod error_obligation_sidecar;
 
 /// Structural nominal matching only; no compiler proof or discharge authority.
 pub mod nominal_snapshot_reference;
-
 
 /// Bounded structural claim/discharge reference; no proof authority.
 pub mod nominal_claim_ledger;
@@ -95,12 +101,11 @@ pub mod nominal_occurrence_ledger;
 /// Structural claim ledger; does not certify actual handler or recovery correspondence.
 pub mod nominal_claim_reference;
 
-
-pub mod vector_snapshot;
 pub mod vector_entities;
-pub mod vector_retrieval;
-pub mod vector_git;
 pub mod vector_facts;
+pub mod vector_git;
+pub mod vector_retrieval;
+pub mod vector_snapshot;
 
 /// Host-only hybrid retrieval and decision ranking; no proof authority.
 pub mod hybrid_rank;
@@ -113,8 +118,6 @@ pub mod diagnostic_scope;
 
 /// Candidate persistent diagnostic edge index.
 pub mod diagnostic_edges;
-
-
 
 #[cfg(test)]
 mod htap_grouped_tests;
