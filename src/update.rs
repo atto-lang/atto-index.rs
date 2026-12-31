@@ -472,6 +472,7 @@ fn update_inner(
         &gone,
         Some(&refresh_identity),
     )?;
+    let signals_backfilled = crate::signals::backfill(store)?;
     Ok(json!({
         "root": root.display().to_string(),
         "compiler_version": identity.compiler_version,
@@ -483,6 +484,7 @@ fn update_inner(
         "failed": [],
         "units_reindexed": reindexed,
         "generation": generation,
+        "signals_backfilled": signals_backfilled,
         "elapsed_ms": t0.elapsed().as_millis() as u64,
     }))
 }
