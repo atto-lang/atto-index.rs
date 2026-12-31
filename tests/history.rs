@@ -601,6 +601,7 @@ fn cli_and_gated_mcp_tools() {
             .collect();
         assert_eq!(names.contains(&"atto_index_hist_suspects"), allow);
         assert_eq!(names.contains(&"atto_index_hist_seams"), allow);
+        assert_eq!(names.contains(&"atto_index_hist_resolutions"), allow);
         let call = ask(&mut stdin, &mut out, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
             "name":"atto_index_hist_suspects","arguments":{"loc":"p.atto:3","radius":0}}}),
         );

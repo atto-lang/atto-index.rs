@@ -125,7 +125,7 @@ Static and runtime databases are physically separate; the proofs database and co
 - [docs/PR_SNAPSHOT_V1.md](docs/PR_SNAPSHOT_V1.md): local Git snapshot reference and identity limits
 - [docs/PR_BINDING_V1.md](docs/PR_BINDING_V1.md): binding static and runtime evidence to an exact Git candidate
 - [docs/DECLARATION_PARITY.md](docs/DECLARATION_PARITY.md): scoped declaration parity (LLVM pilot)
-- [docs/CHANGE_HISTORY_RFC.md](docs/CHANGE_HISTORY_RFC.md): proposal extending SEMANTIC_HISTORY_V1 with diff seams, merge-resolution records and statistical/embedding associations (H0 in draft #212; the rest not implemented)
+- [docs/CHANGE_HISTORY_RFC.md](docs/CHANGE_HISTORY_RFC.md): proposal extending SEMANTIC_HISTORY_V1 with diff seams, merge-resolution records and statistical/embedding associations (H0 and the git-only part of H2 are implemented)
 
 ## Implementation status
 
@@ -169,20 +169,24 @@ ATTOC=/path/to/attoc atto-index pr --base main --head feature [--repo DIR] [--ru
 atto-index pr --pr 42 [--remote origin]     # uses the local gh and git logins only
 ```
 
-## Change history (H0, experimental)
+## Change history (H0 and part of H2, experimental)
 
-Milestone H0 of the change-history RFC ([draft #201](https://github.com/atto-lang/atto-index.rs/pull/201)) answers "which commits could have introduced a defect near this line?" from git alone. No compiler facts are used yet.
+Milestone H0 of the change-history RFC ([docs/CHANGE_HISTORY_RFC.md](docs/CHANGE_HISTORY_RFC.md)) answers "which commits could have introduced a defect near this line?" from git alone. No compiler facts are used yet.
 
 ```sh
-atto-index hist update [--repo DIR] [--rev REF] [--max-commits N] [--generated PATTERN]...
+atto-index hist update [--repo DIR] [--rev REF] [--max-commits N] [--max-merges N] [--generated PATTERN]...
 atto-index hist suspects src/pay.atto:142 [--radius N] [--since REF] [--limit K]
 atto-index hist seams src/pay.atto[:A-B] [--limit K]
+atto-index hist resolutions [--merge SHA] [--path PATH] [--outcome rewritten] [--limit K]
+atto-index hist record-resolution     # during a conflicted merge or rebase, before committing or continuing
 ```
 
 - `hist update` walks first-parent history into an append-only `.atto/index/history.sqlite` (separate from `static.sqlite`, rebuildable from git). Each commit's `-U0` hunks against its first parent are recorded with their seams: the unchanged line above, the one below, or the `deletion_point` a pure deletion collapsed onto, which `git blame` cannot see. Whitespace-only hunks and `linguist-generated` or `--generated` paths are flagged and ranked down.
 - Seams are carried forward to the indexed HEAD as anchors. Lines below an edit shift, lines inside a rewritten region become `lost` with `lost_at_sha`, and renames are followed but marked `MAY`.
-- `hist suspects` ranks commits by **proximity only**: seams within `--radius` lines, plus hunks whose region still encloses the line. Each result lists its `reasons` with `basis` (`derived`), `certainty` and the score terms. The ranking weights are placeholders that have not been evaluated, and a suspect is a lead for bisecting, not a verdict. The same-entity and upstream channels need compiler facts (H1). Merge-resolution records are H2.
-- MCP tools `atto_index_hist_suspects` and `atto_index_hist_seams` are listed only with the same trust opt-in as `atto_index_pr` (`serve --mcp --root DIR --allow-pr`).
+- `hist suspects` ranks commits by **proximity**, including recorded conflict resolutions: seams within `--radius` lines, plus hunks whose region still encloses the line. Each result lists its `reasons` with `basis` (`derived`), `certainty` and the score terms. The ranking weights are placeholders that have not been evaluated, and a suspect is a lead for bisecting, not a verdict. The same-entity and upstream channels need compiler facts (H1).
+- `hist resolutions` shows how conflicts were resolved: `ours`, `theirs`, `both`, `base`, `dropped`, `rewritten` or `markers_committed`, plus `edited` for changes git's own merge does not explain. `hist update` rebuilds every reachable two-parent merge with `git merge-tree`, so outcomes are `certainty: MAY`. Repositories that configure a merge driver are skipped.
+- `hist record-resolution` captures a merge, rebase, cherry-pick or revert while it is in progress. A finished rebase leaves no trace of its conflicts, so this is the only way to keep them.
+- MCP tools `atto_index_hist_suspects`, `atto_index_hist_seams` and `atto_index_hist_resolutions` are listed only with the same trust opt-in as `atto_index_pr` (`serve --mcp --root DIR --allow-pr`).
 - Git runs through the bounded runner with validated refs and no shell. Hooks, fsmonitor, external diff and textconv are disabled.
 
 ## Local web console (preview)

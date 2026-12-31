@@ -46,9 +46,11 @@ USAGE
       Produce a separate index of manifest entries and return its database path.
 
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
-  atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--generated PATTERN]...
+  atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--max-merges N] [--generated PATTERN]...
   atto-index hist suspects PATH:LINE [--radius N] [--since REF] [--limit K] [--repo DIR] [--db PATH]
   atto-index hist seams PATH[:A-B] [--limit K] [--repo DIR] [--db PATH]
+  atto-index hist resolutions [--merge SHA] [--path PATH] [--outcome OUTCOME] [--limit K] [--repo DIR] [--db PATH]
+  atto-index hist record-resolution [--repo DIR] [--db PATH]
       Git-only change history (H0): first-parent hunks, seams and carried anchors
       in .atto/index/history.sqlite; proximity-ranked suspect commits for a line.
   atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
@@ -426,7 +428,7 @@ mod mcp_startup_policy_tests {
     }
 }
 
-const HIST_USAGE: &str = "usage: atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--generated PATTERN]...\n       atto-index hist suspects PATH:LINE [--radius N] [--since REF] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist seams PATH[:A-B] [--limit K] [--repo DIR] [--db PATH]";
+const HIST_USAGE: &str = "usage: atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--max-merges N] [--generated PATTERN]...\n       atto-index hist suspects PATH:LINE [--radius N] [--since REF] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist seams PATH[:A-B] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist resolutions [--merge SHA] [--path PATH] [--outcome OUTCOME] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist record-resolution [--repo DIR] [--db PATH]";
 
 type HistFlags = std::collections::BTreeMap<String, Vec<String>>;
 
@@ -474,12 +476,14 @@ fn hist_number<T: std::str::FromStr + PartialOrd>(
 }
 
 fn hist_local(raw: &[String]) -> Result<Value, String> {
-    use atto_index::history;
+    use atto_index::{history, history_merge};
     let sub = raw.get(1).map(String::as_str).unwrap_or("");
     let allowed: &[&str] = match sub {
-        "update" => &["--repo", "--db", "--rev", "--max-commits", "--generated"],
+        "update" => &["--repo", "--db", "--rev", "--max-commits", "--max-merges", "--generated"],
         "suspects" => &["--repo", "--db", "--radius", "--since", "--limit"],
         "seams" => &["--repo", "--db", "--limit"],
+        "resolutions" => &["--repo", "--db", "--merge", "--path", "--outcome", "--limit"],
+        "record-resolution" => &["--repo", "--db"],
         _ => return Err(HIST_USAGE.into()),
     };
     let (pos, flags) = hist_flags(raw, allowed)?;
@@ -504,8 +508,31 @@ fn hist_local(raw: &[String]) -> Result<Value, String> {
                     history::MAX_COMMITS_LIMIT,
                 )?,
                 generated: flags.get("--generated").cloned().unwrap_or_default(),
+                max_merges: hist_number(
+                    &flags,
+                    "--max-merges",
+                    history_merge::DEFAULT_MAX_MERGES,
+                    history::MAX_COMMITS_LIMIT,
+                )?,
             })
         }
+        "resolutions" | "record-resolution" if !pos.is_empty() => Err(HIST_USAGE.into()),
+        "record-resolution" => history_merge::record_resolution(&repo, &db),
+        "resolutions" => history_merge::resolutions_in_repo(
+            &repo,
+            &db,
+            &history_merge::ResolutionsQuery {
+                merge: one("--merge").as_deref(),
+                path: one("--path").as_deref(),
+                outcome: one("--outcome").as_deref(),
+                limit: hist_number(
+                    &flags,
+                    "--limit",
+                    history_merge::DEFAULT_LIMIT,
+                    history_merge::MAX_LIMIT,
+                )?,
+            },
+        ),
         "suspects" => {
             let [loc] = pos.as_slice() else {
                 return Err(HIST_USAGE.into());
