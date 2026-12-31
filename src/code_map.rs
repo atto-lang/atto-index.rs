@@ -16,10 +16,15 @@ use crate::store::Store;
 use crate::{err, Result};
 
 /// Bump when extraction changes; `backfill` rescans units from older versions.
-pub const EXTRACTOR: i64 = 1;
+pub const EXTRACTOR: i64 = 2;
+mod about;
+pub use about::{about, identity};
+
 const MAX_LINE: usize = 240;
 /// Names declared in more places than this carry no usable link by themselves.
 const MAX_HOMONYMS: usize = 6;
+/// Declarations one relation query expands.
+const MAX_TARGETS: usize = 50;
 
 fn is_test(path: &str) -> bool {
     let mut parts = path.rsplit('/');
@@ -233,6 +238,16 @@ fn find_some(ix: &Index<'_>, target: &str) -> Result<Vec<Sym>> {
     let found = find(ix, target)?;
     if found.is_empty() {
         return Err(format!("no declaration matches '{target}'; try atto_index_search with mode symbol"));
+    }
+    Ok(found)
+}
+
+/// As `find_some`, refusing a name too common for a list of its uses to help.
+fn find_few(ix: &Index<'_>, target: &str) -> Result<Vec<Sym>> {
+    let found = find_some(ix, target)?;
+    if found.len() > MAX_TARGETS {
+        let some: Vec<String> = found.iter().take(3).map(Sym::at).collect();
+        return Err(format!("'{target}' is declared in {} places; name one, such as {}", found.len(), some.join(", ")));
     }
     Ok(found)
 }
@@ -826,9 +841,9 @@ pub fn relations(ix: &Index<'_>, relation: Option<&str>, target: Option<&str>, r
     let target = target.ok_or("this relation needs a target")?;
     let (mut edges, mut unresolved) = (Vec::new(), Vec::new());
     match relation {
-        "calls" => edges = calls(ix, &find_some(ix, target)?, reverse)?,
+        "calls" => edges = calls(ix, &find_few(ix, target)?, reverse)?,
         "types" => {
-            for s in find_some(ix, target)? {
+            for s in find_few(ix, target)? {
                 if reverse {
                     edges.extend(users(ix, &s, "type")?.into_iter().map(|(u, line)| edge(&u.qname, &s.qname, format!("{}:{line}", u.path), "source")));
                 } else {
@@ -864,7 +879,7 @@ pub fn relations(ix: &Index<'_>, relation: Option<&str>, target: Option<&str>, r
             }
         }
         "effects" => {
-            let keys: BTreeSet<String> = if reverse { BTreeSet::new() } else { facts_of(ix, &find_some(ix, target)?)? };
+            let keys: BTreeSet<String> = if reverse { BTreeSet::new() } else { facts_of(ix, &find_few(ix, target)?)? };
             let sql = "SELECT c.fn, c.callee, c.call_kind, u.path, c.line FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.call_kind<>'call' ORDER BY u.path, c.line";
             for (f, callee, kind, path, line) in rows(ix.conn, sql, [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?)))? {
                 let effect = if kind == "builtin" { Index::classify_builtin(&callee) } else { kind.as_str() };
@@ -886,7 +901,7 @@ pub fn relations(ix: &Index<'_>, relation: Option<&str>, target: Option<&str>, r
             }
         }
         "tests" => {
-            for s in find_some(ix, target)? {
+            for s in find_few(ix, target)? {
                 if reverse {
                     edges.extend(tests_of(ix, &s)?.into_iter().map(|(u, line)| edge(&u.qname, &s.qname, format!("{}:{line}", u.path), "source")));
                 } else if s.test {
@@ -958,17 +973,26 @@ fn uses_within(ix: &Index<'_>, s: &Sym) -> Result<Vec<(String, i64)>> {
 }
 
 /// Declarations that use the name of `s`. A use in another file counts only
-/// when that file does not declare the name itself.
+/// when that file does not declare the name itself and, for a name declared in
+/// more than `MAX_HOMONYMS` places, when it imports the file `s` is in.
 fn users(ix: &Index<'_>, s: &Sym, kind: &str) -> Result<Vec<(Sym, i64)>> {
     let sql = format!(
         "{}, x.line FROM code_uses_v1 x JOIN code_symbols_v1 s ON s.unit_id=x.unit_id AND s.ordinal=x.ordinal
          JOIN units u ON u.id=s.unit_id JOIN code_scans_v1 c ON c.unit_id=s.unit_id
-         WHERE x.name=?1 AND x.kind=?2 AND (x.unit_id=?3 OR NOT EXISTS(
-           SELECT 1 FROM code_symbols_v1 d WHERE d.unit_id=x.unit_id AND d.name=?1 AND d.kind=?4))
+         WHERE x.name=?1 AND x.kind=?2 AND (x.unit_id=?3 OR (
+           x.unit_id NOT IN (SELECT d.unit_id FROM code_symbols_v1 d WHERE d.name=?1 AND d.kind=?4)
+           AND (?5 OR x.unit_id IN (SELECT l.unit_id FROM code_links_v1 l WHERE l.rel='imports' AND (l.target=?6 OR l.target LIKE '%/'||?6)))))
          ORDER BY c.is_test, u.path, x.line",
         SYM.split_once('\n').map_or(SYM, |x| x.0)
     );
-    let mut out = rows(ix.conn, &sql, params![s.name, kind, s.unit_id, s.kind], |r| Ok((sym(r)?, r.get(13)?)))?;
+    // A name declared all over the place links across files only by import.
+    let homonyms: usize = ix
+        .conn
+        .query_row("SELECT count(*) FROM code_symbols_v1 WHERE name=?1 AND kind=?2", [&s.name, &s.kind], |r| r.get(0))
+        .map_err(err)?;
+    let file = s.path.rsplit('/').next().unwrap_or("");
+    let stem = file.strip_suffix(".atto").unwrap_or(file);
+    let mut out = rows(ix.conn, &sql, params![s.name, kind, s.unit_id, s.kind, homonyms <= MAX_HOMONYMS, stem], |r| Ok((sym(r)?, r.get(13)?)))?;
     out.retain(|(u, _)| !(u.unit_id == s.unit_id && u.ordinal == s.ordinal));
     Ok(out)
 }

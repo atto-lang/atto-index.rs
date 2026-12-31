@@ -136,6 +136,8 @@ pub fn tools() -> Value {
          "inputSchema": s(&[("task","string","the feature or bug in words"),("max_tokens","integer","default 6000")], &["task"])},
         {"name":"atto_index_what_if","description":"What must or may change if a declaration is changed: remove, rename, signature, suspend, variant.",
          "inputSchema": s(&[("target","string","symbol or file.atto:LINE"),("change","string","remove | rename | signature | suspend | variant"),("limit","integer","default 100")], &["target","change"])},
+        {"name":"atto_index_about","description":"Everything known about one declaration: definition, who uses it, what it calls, tests, effects, members, implementations, imports, whether main or an actor reaches it, logs and config when indexed, and (with serve --root --allow-pr) when it first reached the main branch and what last changed it.",
+         "inputSchema": s(&[("target","string","symbol or file.atto:LINE"),("limit","integer","per list, default 20")], &["target"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
     ])
@@ -283,6 +285,7 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
         "atto_index_locate" => crate::code_map::locate(&ix, text(a, "text")?, num(a, "limit", 50)),
         "atto_index_brief" => crate::code_map::brief(&ix, text(a, "task")?, num(a, "max_tokens", 6000)),
         "atto_index_what_if" => crate::code_map::what_if(&ix, text(a, "target")?, text(a, "change")?, num(a, "limit", 100)),
+        "atto_index_about" => crate::code_map::about(&ix, text(a, "target")?, num(a, "limit", 20)),
         "atto_index_actors" => ix.actors(a.get("name").and_then(Value::as_str)),
         "atto_index_impact" => {
             ix.impact(text(a, "target")?, num(a, "depth", 4), num(a, "limit", 200))
@@ -533,6 +536,7 @@ fn tool_response(result: Result<Value>) -> Value {
 
 const HIST_SUSPECTS: &str = "atto_index_hist_suspects";
 const HIST_SEAMS: &str = "atto_index_hist_seams";
+const ABOUT: &str = "atto_index_about";
 
 fn hist_tools() -> Vec<Value> {
     vec![
@@ -1089,7 +1093,17 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     for (alias, path) in &opts.attach {
                         store.attach_readonly(alias, path)?;
                     }
-                    call_tool(&store, opts.root.as_deref(), &name, &args)
+                    let mut reply = call_tool(&store, opts.root.as_deref(), &name, &args)?;
+                    if name == ABOUT {
+                        match &opts.root {
+                            Some(root) if opts.allow_pr => {
+                                let id = crate::code_map::identity(&Index::new(&store.conn), text(&args, "target")?)?;
+                                crate::introduced::attach(root, &mut reply, &id);
+                            }
+                            _ => reply["history"] = json!({"known": false, "why": "reading Git needs serve --root and --allow-pr"}),
+                        }
+                    }
+                    Ok(reply)
                 })();
                 Ok(tool_response(r))
             }

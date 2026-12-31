@@ -28,6 +28,7 @@ pub mod escape_reference;
 pub mod escape_store;
 pub mod facts;
 pub mod history;
+pub mod introduced;
 pub mod incremental_reachability;
 pub mod ingest;
 pub mod jev;

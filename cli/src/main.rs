@@ -76,6 +76,7 @@ USAGE
         fault-localization MAP_ID | site-test-evidence MAP_ID SITE_ID [AFTER]
         search QUERY [text|regex|symbol|signature] | outline [PATH] | map [FOCUS]
         relations [RELATION TARGET [forward|reverse]] | locate TEXT | brief TASK
+        about TARGET [--repo DIR]   (one declaration, with when it reached main)
         what-if TARGET remove|rename|signature|suspend|variant
         status [ROOT] | query SQL | aql QUERY
         vendored [ROOT]   (shared-stdlib copies pinned by vendor/atto-stdlib/lock.json)
@@ -1036,6 +1037,14 @@ fn run() -> Result<Value, String> {
                 ),
                 "locate" => ("atto_index_locate", json!({"text": need(1, "TEXT")?})),
                 "brief" => ("atto_index_brief", json!({"task": need(1, "TASK")?})),
+                "about" => {
+                    let target = need(1, "TARGET")?;
+                    let mut reply = mcp::call_tool(&store, None, "atto_index_about", &json!({"target": target}))?;
+                    let id = atto_index::code_map::identity(&atto_index::query::Index::new(&store.conn), &target)?;
+                    let repo = PathBuf::from(a.get("--repo").unwrap_or("."));
+                    atto_index::introduced::attach(&repo, &mut reply, &id);
+                    return Ok(reply);
+                }
                 "what-if" => ("atto_index_what_if", json!({"target": need(1, "TARGET")?, "change": need(2, "CHANGE")?})),
                 "actors" => ("atto_index_actors", json!({"name": p(1)})),
                 "impact" => ("atto_index_impact", json!({"target": need(1, "TARGET")?})),
