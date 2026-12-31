@@ -528,7 +528,7 @@ fn high_cardinality(name: &str) -> bool {
 }
 
 /// OpenTelemetry SeverityNumber (first value of each range).
-fn severity(level: &str) -> Option<i64> {
+pub(crate) fn severity(level: &str) -> Option<i64> {
     match level.to_ascii_lowercase().as_str() {
         "trace" => Some(1),
         "debug" => Some(5),
@@ -540,7 +540,7 @@ fn severity(level: &str) -> Option<i64> {
     }
 }
 
-fn prefix_severity(template: &str) -> Option<i64> {
+pub(crate) fn prefix_severity(template: &str) -> Option<i64> {
     let t = template.trim_start_matches(['[', '(', ' ']);
     let word: String = t.chars().take_while(|c| c.is_alphabetic()).collect();
     let rest = t[word.len()..].chars().next();

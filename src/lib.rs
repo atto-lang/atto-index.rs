@@ -44,6 +44,7 @@ pub mod proof_receipts;
 pub mod proof_reference;
 pub mod query;
 pub mod questions;
+pub mod runs;
 pub mod signals;
 pub mod store;
 pub mod update;

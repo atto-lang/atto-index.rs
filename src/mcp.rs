@@ -144,6 +144,12 @@ pub fn tools() -> Value {
          "inputSchema": s(&[("question","string","Question id or rank from atto_index_questions"),("target","string","File, directory or function; the log message for which-log"),("limit","integer","Max rows (default 50)")], &["question"])},
         {"name":"atto_index_match_log","description":"Find the source statement that produced a runtime log or error message, ranked, with the conditions under which it runs.",
          "inputSchema": s(&[("message","string","The message as seen at runtime"),("limit","integer","Max matches (default 10)")], &["message"])},
+        {"name":"atto_index_runs","description":"Programs recorded on this machine with `atto-index run -- COMMAND`. Without `run`, lists them newest first. With `run`, shows how it ended, its first error, errors and log messages tied to source lines, and where time went. Values printed at runtime are not stored.",
+         "inputSchema": s(&[("run","string","Run ID, latest, last-good or last-failed; omit to list runs"),("limit","integer","Max rows (default 20 runs, 50 messages)")], &[])},
+        {"name":"atto_index_run_diff","description":"What differs between two recorded runs: errors and messages that are new or gone, changed counts, settings and source files. Use it to compare a failed run with a good one, or to check that a fix worked without adding another error.",
+         "inputSchema": s(&[("before","string","Run ID or last-failed; default is the last good run of the same command"),("after","string","Run ID (default latest)"),("limit","integer","Max rows per list (default 50)")], &[])},
+        {"name":"atto_index_run_function","description":"Did this function show up in the logs of a recorded run? Answers seen, not_seen (which does not prove it never ran) or cant_tell, with the reason.",
+         "inputSchema": s(&[("target","string","Function name or Owner.method"),("run","string","Run ID, latest, last-good or last-failed (default latest)")], &["target"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
     ])
@@ -296,6 +302,10 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
         "atto_index_answer" => crate::questions::answer(&ix, text(a, "question")?,
             a.get("target").and_then(Value::as_str), num(a, "limit", 50)),
         "atto_index_match_log" => crate::questions::match_log(&ix, text(a, "message")?, num(a, "limit", 10)),
+        "atto_index_runs" | "atto_index_run_diff" | "atto_index_run_function" => {
+            let db = store.conn.path().filter(|p| !p.is_empty()).ok_or("runs need an index stored in a file")?;
+            crate::runs::query(&crate::runs::path_beside(std::path::Path::new(db)), name, a)
+        }
         "atto_index_actors" => ix.actors(a.get("name").and_then(Value::as_str)),
         "atto_index_impact" => {
             ix.impact(text(a, "target")?, num(a, "depth", 4), num(a, "limit", 200))
