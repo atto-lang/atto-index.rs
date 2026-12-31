@@ -175,3 +175,17 @@ fn bad_requests_are_refused() {
     let aql = call("execute_aql", json!({"query": "call atto_index_answer\nquestion = \"logs\""})).unwrap();
     assert_eq!(aql["id"], "logs");
 }
+
+#[test]
+fn a_suspension_mark_or_a_credential_does_not_spoil_answers() {
+    let source = "pub ∂ fnc main(): int {\n  http.get(\"https://user:hunter2pw@db.example/x\");\n  http.get(\"https://a.example?api_key=hunter2\");\n  return 0;\n}\n// ends in ∂";
+    let s = store(&[unit("src/main.atto", source, false), unit("src/end.atto", "fnc f(): void { } ∂", false)]);
+    let entry = ask(&s, "entry-points", None);
+    assert_eq!((&entry["finding"], &entry["result"]["rows"][0]["function"]), (&json!("found"), &json!("main")));
+    for question in ["dependencies", "hard-coded-endpoints", "missing-timeouts"] {
+        let answer = ask(&s, question, None);
+        assert_eq!(answer["finding"], "found", "{question}");
+        assert!(!answer.to_string().contains("hunter2"), "{answer}");
+    }
+    assert!(ask(&s, "dependencies", None).to_string().contains("https://db.example/x"));
+}
