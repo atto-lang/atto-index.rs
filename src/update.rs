@@ -8,6 +8,9 @@
 //!    in parallel (`--jobs`), then published in one workspace transaction.
 //! 5. Units whose file disappeared are deleted (cascade).
 //!
+//! A unit also counts as changed when a file it imports was edited, added or
+//! removed, because its calls were resolved against that file.
+//!
 //! Nothing outside the changed units is rewritten.
 
 use rusqlite::OptionalExtension;
@@ -54,6 +57,8 @@ fn declined_unit(
         outcome: "rejected".into(),
         diagnostic: Some(json!({"code": DECLINED_CODE, "message": message})),
         lines: source.lines().count() as i64,
+        // No facts were published, so the compiler reported no imports.
+        dependencies: Vec::new(),
         records: Vec::new(),
     }
 }
@@ -473,7 +478,9 @@ fn update_inner(
             .map_err(err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(err)?
     };
+    let imports = crate::ingest::unit_dependencies(&store.conn)?;
     let mut todo: Vec<(&FileStat, Vec<u8>, String)> = Vec::new();
+    let mut same_source = Vec::new();
     let mut unchanged = 0usize;
     let mut manifest = std::collections::BTreeMap::new();
     for f in files.iter().filter(|f| selected(f)) {
@@ -489,13 +496,26 @@ fn update_inner(
                     && version == &identity.compiler_version
                     && revision == &identity.compiler_git_sha
                 {
-                    unchanged += 1;
+                    same_source.push((f, sha));
                     continue;
                 }
             }
         }
         todo.push((f, bytes, sha));
     }
+    // Imports can only be compared once every file has been hashed.
+    for (f, sha) in same_source {
+        if imports.get(&f.rel).is_none_or(|files| imports_match(files, &manifest)) {
+            unchanged += 1;
+            continue;
+        }
+        let bytes = read_bounded(&f.abs, SOURCE_LIMIT)?;
+        if hex_sha256(&bytes) != sha {
+            return Err("workspace changed during refresh; retry".into());
+        }
+        todo.push((f, bytes, sha));
+    }
+    todo.sort_by(|a, b| a.0.rel.cmp(&b.0.rel));
     // Compile changed units in parallel; ingest serially (one writer).
     let jobs = opts.jobs.clamp(1, MAX_JOBS);
     let results: Vec<Compiled> = {
@@ -569,7 +589,15 @@ fn update_inner(
                 continue;
             }
         };
-        let unit = read_facts(&facts)?;
+        let mut unit = read_facts(&facts)?;
+        for d in &mut unit.dependencies {
+            // The compiler must have read what this refresh hashed. A file it
+            // could not use still pins the content it could not use.
+            let Some(sha) = manifest.get(&d.unit) else { continue };
+            if d.sha256.get_or_insert_with(|| sha.clone()) != sha {
+                return Err("workspace changed during refresh; retry".into());
+            }
+        }
         if unit.path != f.rel
             || unit.sha256 != *sha
             || unit.compiler != identity.compiler
@@ -657,7 +685,17 @@ fn update_inner(
     }))
 }
 
-/// Units whose on-disk content hash no longer matches the index, plus missing and unindexed files.
+/// Whether every file a unit imports still has the content it was checked
+/// against. A file outside the workspace scan never matches: it has no hash to
+/// compare, so its importers are always checked again.
+fn imports_match(
+    files: &std::collections::BTreeMap<String, Option<String>>,
+    on_disk: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    files.iter().all(|(path, sha)| on_disk.get(path) == sha.as_ref())
+}
+
+/// Units whose on-disk content, or that of a file they import, no longer matches the index, plus missing and unindexed files.
 pub fn staleness(store: &Store, root: &Path) -> Result<Value> {
     let files = scan(root)?;
     let known: std::collections::BTreeMap<String, (String, i64, i64, String)> = store
@@ -665,23 +703,28 @@ pub fn staleness(store: &Store, root: &Path) -> Result<Value> {
         .into_iter()
         .map(|(p, s, z, m, v)| (p, (s, z, m, v)))
         .collect();
+    let imports = crate::ingest::unit_dependencies(&store.conn)?;
+    let mut on_disk = std::collections::BTreeMap::new();
+    for f in &files {
+        on_disk.insert(f.rel.clone(), hex_sha256(&read_bounded(&f.abs, SOURCE_LIMIT)?));
+    }
     let mut stale = Vec::new();
     let mut unindexed = Vec::new();
     for f in &files {
         match known.get(&f.rel) {
             None => unindexed.push(f.rel.clone()),
             Some((sha, _, _, _)) => {
-                let bytes = read_bounded(&f.abs, SOURCE_LIMIT)?;
-                if hex_sha256(&bytes) != *sha {
+                if on_disk[&f.rel] != *sha
+                    || imports.get(&f.rel).is_some_and(|i| !imports_match(i, &on_disk))
+                {
                     stale.push(f.rel.clone());
                 }
             }
         }
     }
-    let on_disk: std::collections::BTreeSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
     let missing: Vec<&String> = known
         .keys()
-        .filter(|p| !on_disk.contains(p.as_str()))
+        .filter(|p| !on_disk.contains_key(p.as_str()))
         .collect();
     Ok(
         json!({"fresh": stale.is_empty() && unindexed.is_empty() && missing.is_empty(),

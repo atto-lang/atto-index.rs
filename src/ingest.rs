@@ -48,12 +48,51 @@ fn qualify_list(unit: &str, v: &Value, k: &str) -> String {
     Value::Array(items).to_string()
 }
 
+fn dependencies_json(unit: &Unit) -> Value {
+    unit.dependencies
+        .iter()
+        .map(|d| serde_json::json!({"unit": d.unit, "sha256": d.sha256}))
+        .collect()
+}
+
+/// Imported files each unit was checked against: `importer -> file -> hash`.
+/// A hash is `None` when the file could not be read at the time.
+pub type Dependencies = std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<String>>>;
+
+pub fn unit_dependencies(conn: &rusqlite::Connection) -> Result<Dependencies> {
+    let mut st = conn
+        .prepare("SELECT u.path,d.path,d.sha256 FROM unit_dependencies d JOIN units u ON u.id=d.unit_id")
+        .map_err(err)?;
+    let rows = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(err)?;
+    let mut out = Dependencies::new();
+    for row in rows {
+        let (unit, file, sha256) = row.map_err(err)?;
+        out.entry(unit).or_default().insert(file, sha256);
+    }
+    Ok(out)
+}
+
+fn save_dependencies(tx: &rusqlite::Transaction<'_>, uid: i64, unit: &Unit) -> Result<()> {
+    tx.execute("DELETE FROM unit_dependencies WHERE unit_id=?1", [uid]).map_err(err)?;
+    for d in &unit.dependencies {
+        tx.execute(
+            "INSERT INTO unit_dependencies(unit_id,path,sha256) VALUES(?1,?2,?3)",
+            params![uid, d.unit, d.sha256],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
 // Canonical multiset digest: record ordering is irrelevant, multiplicity is not.
 // This is an integrity receipt, not a compiler proof.
 fn fact_receipt(unit: &Unit) -> Result<String> {
     crate::facts::validate_source_identity(unit)?;
-    // The currently supported profile is closed-unit. Qualified external
-    // keys are not safe until manifests and reverse invalidation are wired.
+    // A unit declares and owns only local keys. Its calls and the lineage
+    // through them may leave the unit, but only into a file whose content the
+    // unit is pinned to: `update` re-checks the unit when that file changes.
     fn local(v: &Value) -> Result<()> {
         if let Some(s) = v.as_str() {
             if s.contains("::") {
@@ -66,14 +105,30 @@ fn fact_receipt(unit: &Unit) -> Result<String> {
         }
         Ok(())
     }
+    let linked = |v: &Value| -> Result<()> {
+        let Some((file, key)) = v.as_str().and_then(|s| s.split_once("::")) else {
+            return Ok(());
+        };
+        if key.is_empty()
+            || key.contains("::")
+            || !unit.dependencies.iter().any(|d| d.unit == file && d.sha256.is_some())
+        {
+            return Err("qualified key requires linked dependency manifest".into());
+        }
+        Ok(())
+    };
     for record in &unit.records {
         crate::facts::validate_semantic_fields(record)?;
         for field in [
-            "id", "fn", "binding", "field", "callee", "src", "dst", "guard", "parent", "reads",
-            "negates",
+            "id", "fn", "binding", "field", "guard", "parent", "reads", "negates",
         ] {
             if let Some(v) = record.get(field) {
                 local(v)?;
+            }
+        }
+        for field in ["callee", "src", "dst"] {
+            if let Some(v) = record.get(field) {
+                linked(v)?;
             }
         }
         if let Some(args) = record.get("args").and_then(Value::as_array) {
@@ -91,13 +146,12 @@ fn fact_receipt(unit: &Unit) -> Result<String> {
         .collect::<serde_json::Result<Vec<_>>>()
         .map_err(err)?;
     records.sort();
-    let bytes = serde_json::to_vec(&serde_json::json!([
-        unit.outcome,
-        unit.diagnostic,
-        unit.lines,
-        records
-    ]))
-    .map_err(err)?;
+    let mut parts = serde_json::json!([unit.outcome, unit.diagnostic, unit.lines, records]);
+    // Appended only when present, so receipts of closed units never change.
+    if let (Some(parts), false) = (parts.as_array_mut(), unit.dependencies.is_empty()) {
+        parts.push(dependencies_json(unit));
+    }
+    let bytes = serde_json::to_vec(&parts).map_err(err)?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 fn same_facts(tx: &rusqlite::Transaction<'_>, unit: &Unit, source: Option<&str>) -> Result<bool> {
@@ -111,12 +165,29 @@ fn same_facts(tx: &rusqlite::Transaction<'_>, unit: &Unit, source: Option<&str>)
         params![unit.path,unit.sha256,unit.compiler,unit.compiler_version,unit.compiler_git_sha,crate::facts::SCHEMA],
         |r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
     if let Some((digest, old_source)) = prior {
+        // Different imported content may honestly change what a unit means.
+        let old = unit_dependencies_of(tx, &unit.path)?;
+        let new = unit.dependencies.iter().map(|d| (d.unit.clone(), d.sha256.clone())).collect();
+        if old != new {
+            return Ok(false);
+        }
         if digest != fact_receipt(unit)? {
             return Err("same source/compiler identity supplied divergent semantic facts".into());
         }
         return Ok(old_source.as_deref() == source);
     }
     Ok(false)
+}
+
+fn unit_dependencies_of(
+    tx: &rusqlite::Transaction<'_>,
+    path: &str,
+) -> Result<std::collections::BTreeMap<String, Option<String>>> {
+    let mut st = tx
+        .prepare("SELECT d.path,d.sha256 FROM unit_dependencies d JOIN units u ON u.id=d.unit_id WHERE u.path=?1")
+        .map_err(err)?;
+    let rows = st.query_map([path], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(err)
 }
 
 // Local parsed-fact retention only; this is not the canonical remote wire format.
@@ -127,12 +198,15 @@ fn local_bundle(unit: &Unit) -> Result<Option<Vec<u8>>> {
         return Ok(None);
     }
     const LIMIT: usize = 64 * 1024 * 1024;
-    let header = serde_json::json!({
+    let mut header = serde_json::json!({
         "kind":"unit", "schema":crate::facts::SCHEMA, "unit":unit.path,
         "source_sha256":unit.sha256, "compiler":unit.compiler,
         "compiler_version":unit.compiler_version, "compiler_git_sha":unit.compiler_git_sha,
         "outcome":unit.outcome, "lines":unit.lines
     });
+    if !unit.dependencies.is_empty() {
+        header["dependencies"] = dependencies_json(unit);
+    }
     let mut payload = Vec::new();
     for value in std::iter::once(&header).chain(unit.records.iter()) {
         let line = serde_json::to_vec(value).map_err(err)?;
@@ -483,6 +557,8 @@ const UNIT_PROJECTIONS: &[&str] = &[
     // triggers on code_scans_v1 / code_symbols_v1 deletes.
     "code_scans_v1", "code_symbols_v1", "code_links_v1", "code_uses_v1",
     "op_scans_v1", "op_functions_v1", "op_sites_v1", "op_calls_v1",
+    // Imports this unit was checked against; save_dependencies rewrites them.
+    "unit_dependencies",
 ];
 
 #[test]
@@ -582,6 +658,7 @@ fn retain_function_rows(tx:&rusqlite::Transaction<'_>,p:&PreparedUnit,generation
     tx.execute("UPDATE units SET sha256=?2,size=?3,mtime_ns=?4,lines=?5,source=?6,generation=?7 WHERE id=?1",
         params![uid,unit.sha256,p.size,p.mtime_ns,unit.lines,p.source,generation]).map_err(err)?;
     tx.execute("UPDATE unit_fact_receipts SET fact_sha256=?2 WHERE unit_id=?1",params![uid,digest]).map_err(err)?;
+    save_dependencies(tx,uid,unit)?;
     // Retained embeddings keep their signature but must follow the new source pin.
     tx.execute("UPDATE vectors SET source_sha256=?2,generation=?3 WHERE unit_id=?1",
         params![uid,unit.sha256,generation]).map_err(err)?;
@@ -638,6 +715,7 @@ fn insert_unit(
         params![uid, receipt],
     )
     .map_err(err)?;
+    save_dependencies(tx, uid, unit)?;
     retain_local_bundle(tx, uid, unit)?;
     let diagnostics = crate::diagnostics::ingest(tx, uid, unit, source, &receipt)?;
     if let Some(receipts)=function_receipts(unit)?{save_function_receipts(tx,uid,&receipts)?;}

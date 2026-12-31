@@ -129,7 +129,7 @@ mod tests {
     fn rank_publication_exact_pins_and_immutable_retries() {
         let unit="src/calls.atto";let source="fixture\n";let profile=Profile::Compatibility;
         let mut s=Store::open_memory().unwrap();
-        let facts=Unit{path:unit.into(),sha256:crate::update::hex_sha256(source.as_bytes()),
+        let facts=Unit{path:unit.into(),dependencies:Vec::new(),sha256:crate::update::hex_sha256(source.as_bytes()),
             compiler:"test".into(),compiler_version:"1".into(),compiler_git_sha:None,outcome:"accepted".into(),
             diagnostic:None,lines:1,records:vec![]};
         replace_unit(&mut s,&facts,Some(source),8,0).unwrap();
