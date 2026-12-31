@@ -78,6 +78,15 @@ fn fields(service: Service, name: &str) -> Option<&'static [Field]> {
             ("max_depth", Depth, false),
             ("limit", Limit, false),
         ],
+        (Service::Index, "atto_index_questions") => &[("audience", Text, false)],
+        (Service::Index, "atto_index_answer") => &[
+            ("question", Text, true),
+            ("target", Text, false),
+            ("limit", Limit, false),
+        ],
+        (Service::Index, "atto_index_match_log") => {
+            &[("message", Text, true), ("limit", Limit, false)]
+        }
         (Service::Index, "atto_index_effects") => {
             &[("target", Text, true), ("depth", Depth, false)]
         }

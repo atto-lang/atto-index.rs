@@ -122,6 +122,12 @@ pub fn tools() -> Value {
         {"name":"atto_query","description":"Read-only AQL preview","inputSchema":s(&[("query","string","AQL query")],&["query"])},
         {"name":"atto_index_escape_explain","description":"Explain a current snapshot-bound escape boundary for a stable allocation ID. Returns a retention path, partial-coverage UNKNOWN or no known path; never authorizes placement.",
          "inputSchema":s(&[("owner","string","qualified indexed function key"),("allocation_id","string","64 lowercase hex stable allocation ID"),("boundary","string","return | longer_lived_store | suspension | actor_task | foreign | unknown | deferred")],&["owner","allocation_id","boundary"])},
+        {"name":"atto_index_questions","description":"The 40 questions SREs and coding agents most often ask about a codebase, ranked, with what this index can answer. Start here for logging, tracing, error handling, configuration, dependency and reliability questions.",
+         "inputSchema": s(&[("audience","string","sre or llm; omit for all")], &[])},
+        {"name":"atto_index_answer","description":"Answer one catalog question by id (for example swallowed-errors, missing-timeouts, sensitive-logs, which-log) with file and line evidence, basis, limits and coverage.",
+         "inputSchema": s(&[("question","string","Question id or rank from atto_index_questions"),("target","string","File, directory or function; the log message for which-log"),("limit","integer","Max rows (default 50)")], &["question"])},
+        {"name":"atto_index_match_log","description":"Find the source statement that produced a runtime log or error message, ranked, with the conditions under which it runs.",
+         "inputSchema": s(&[("message","string","The message as seen at runtime"),("limit","integer","Max matches (default 10)")], &["message"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
     ])
@@ -256,6 +262,10 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
         ),
         "atto_index_explain_non_execution" => ix.explain_non_execution(text(a, "at")?),
         "atto_index_effects" => ix.effects(text(a, "target")?, num(a, "depth", 8)),
+        "atto_index_questions" => crate::questions::catalog(a.get("audience").and_then(Value::as_str)),
+        "atto_index_answer" => crate::questions::answer(&ix, text(a, "question")?,
+            a.get("target").and_then(Value::as_str), num(a, "limit", 50)),
+        "atto_index_match_log" => crate::questions::match_log(&ix, text(a, "message")?, num(a, "limit", 10)),
         "atto_index_actors" => ix.actors(a.get("name").and_then(Value::as_str)),
         "atto_index_impact" => {
             ix.impact(text(a, "target")?, num(a, "depth", 4), num(a, "limit", 200))
