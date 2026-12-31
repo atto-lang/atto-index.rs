@@ -13,6 +13,18 @@ pub struct RankParent<'a> {
     pub path: &'a str,
     pub obligations: &'a str,
 }
+impl<'a> RankParent<'a> {
+    fn scope(&self) -> PathScope<'a> {
+        PathScope {
+            unit: self.unit,
+            profile: self.profile,
+            generation: self.generation,
+            expected_graph: self.graph,
+            root: self.root,
+            boundary: self.boundary,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RankCandidate {
@@ -32,11 +44,7 @@ fn hex_digest(s: &str) -> bool {
 
 // Re-decode the full parent chain in the caller's transaction/snapshot.
 fn bound_epoch(db: &Connection, p: &RankParent<'_>) -> Result<(i64, i64)> {
-    let scope = PathScope {
-        unit: p.unit, profile: p.profile, generation: p.generation,
-        expected_graph: p.graph, root: p.root, boundary: p.boundary,
-    };
-    let (binding, path) = obligation_parent(db, scope, p.path)?;
+    let (binding, path) = obligation_parent(db,p.scope(),p.path)?;
     let (parent,digest,wire) = saved_obligations(db,binding.unit_id,p.root,p.boundary)?
         .ok_or("missing parent obligations")?;
     if parent != p.path || digest != p.obligations {
@@ -131,8 +139,8 @@ mod tests {
             include_bytes!("../../tests/fixtures/error-calls-v1.tsv")).unwrap();
         let root=current(&s,unit,profile,generation).unwrap().unwrap().graph.lexical().sites()[0].key.clone();
         let graph=&g.graph_sha256;let boundary=BoundaryKind::Closed;
+        let scope=PathScope{unit,profile,generation,expected_graph:graph,root:&root,boundary};
         let path_wire=format!("atto-path-outcomes-v1\t{graph}\t0\t0\tCLOSED\tPARTIAL\nN\t0\tTHROW\t1\nN\t1\tRETURN\nZ\t2\t1\n");
-        let scope = PathScope { unit, profile, generation, expected_graph: graph, root: &root, boundary };
         let p=publish_path(&mut s,scope,None,path_wire.as_bytes()).unwrap();
         let path=&p.wire_sha256;let nominal="a".repeat(64);
         let wire=format!("atto-path-obligations-v1\t{path}\tPARTIAL\nO\t0\t0\tTHROW\t{nominal}\nN\t0\tISSUE\t0\nN\t1\tRETURN\nZ\t1\t2\n");
