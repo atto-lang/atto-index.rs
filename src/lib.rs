@@ -22,6 +22,7 @@ pub mod code_scan;
 pub mod columnar;
 pub mod coverage;
 pub mod dependencies;
+pub mod scalar_impact;
 pub mod dependency_store;
 pub mod escape_manifest;
 pub mod escape_reference;
