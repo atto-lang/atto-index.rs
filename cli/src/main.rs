@@ -74,6 +74,7 @@ USAGE
         contract-evidence MAP_ID SITE_ID TEST_ID CONTRACT_ID
         compare-runs MAP_ID LEFT_RUN RIGHT_RUN [AFTER]
         fault-localization MAP_ID | site-test-evidence MAP_ID SITE_ID [AFTER]
+        questions [sre|llm] | answer QUESTION [TARGET] [--max N] | which-log MESSAGE
         status [ROOT] | query SQL | aql QUERY
         vendored [ROOT]   (shared-stdlib copies pinned by vendor/atto-stdlib/lock.json)
   Default DB: ROOT/.atto/index/static.sqlite (ROOT = . for queries).
@@ -1024,6 +1025,19 @@ fn run() -> Result<Value, String> {
                     json!({"at": need(1, "FILE:LINE")?, "direction": p(2).unwrap_or_else(|| "backward".into())}),
                 ),
                 "effects" => ("atto_index_effects", json!({"target": need(1, "TARGET")?})),
+                "questions" => (
+                    "atto_index_questions",
+                    p(1).map_or_else(|| json!({}), |a| json!({"audience": a})),
+                ),
+                "answer" => {
+                    let mut args = json!({"question": need(1, "QUESTION")?,
+                        "limit": a.get("--max").and_then(|m| m.parse::<u64>().ok()).unwrap_or(50)});
+                    if let Some(target) = p(2) {
+                        args["target"] = json!(target);
+                    }
+                    ("atto_index_answer", args)
+                }
+                "which-log" => ("atto_index_match_log", json!({"message": need(1, "MESSAGE")?})),
                 "actors" => ("atto_index_actors", json!({"name": p(1)})),
                 "impact" => ("atto_index_impact", json!({"target": need(1, "TARGET")?})),
                 "context" => (
