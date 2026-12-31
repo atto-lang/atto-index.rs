@@ -368,6 +368,8 @@ impl Store {
 
         let reference = Connection::open_in_memory().map_err(err)?;
         reference.execute_batch(DDL).map_err(err)?;
+        reference.execute_batch(crate::diagnostics::DDL).map_err(err)?;
+        reference.execute_batch(crate::package_scopes::DDL).map_err(err)?;
         reference
             .execute_batch(include_str!("../schema/function_retention_indexes_v1.sql"))
             .map_err(err)?;
@@ -395,7 +397,7 @@ impl Store {
         let expected = catalog(&reference)?;
         let managed: BTreeSet<String> = expected
             .iter()
-            .filter(|row| row.0 == "table")
+            .filter(|row| row.0 == "table" || row.0 == "view")
             .map(|row| row.2.to_ascii_lowercase())
             .collect();
         let actual: BTreeSet<_> = catalog(conn)?
@@ -453,6 +455,8 @@ impl Store {
             }
         }
         tx.execute_batch(DDL).map_err(err)?;
+        tx.execute_batch(crate::diagnostics::DDL).map_err(err)?;
+        tx.execute_batch(crate::package_scopes::DDL).map_err(err)?;
         tx.execute_batch(include_str!("../schema/function_retention_indexes_v1.sql"))
             .map_err(err)?;
         Self::migrate_dependency_schema_in_tx(&tx)?;
@@ -1216,6 +1220,9 @@ mod readonly_admission_regressions {
             "DELETE FROM meta WHERE key='generation'",
             "UPDATE meta SET value='01' WHERE key='generation'",
             "DROP INDEX ix_functions_unit",
+            "DROP INDEX diagnostic_exact_callers",
+            "DROP TABLE package_scope_cache_v1",
+            "DROP VIEW diagnostic_resolved_members; CREATE VIEW diagnostic_resolved_members AS SELECT 1 AS decl",
             "CREATE TRIGGER extra AFTER INSERT ON units BEGIN DELETE FROM units; END",
         ]
         .iter()
