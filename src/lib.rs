@@ -106,6 +106,8 @@ pub mod vector_facts;
 pub mod vector_git;
 pub mod vector_retrieval;
 pub mod vector_snapshot;
+/// Explicit typed retrieval-to-decision integration.
+pub mod vector_decision;
 
 /// Host-only hybrid retrieval and decision ranking; no proof authority.
 pub mod hybrid_rank;
