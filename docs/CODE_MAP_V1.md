@@ -33,8 +33,8 @@ import. `relations` refuses a name declared in more than 50 places and asks for
 Checked on 31 December 2026 against seven Atto projects, 3,618 files. The scan
 found 8,113 of 8,131 declarations that a separate line pattern found: all 986 in
 the six projects, and all but 18 in the conformance fixtures, mostly malformed
-or forward declarations. In files the compiler accepts it saw all but 1 of 1,404
-compiler functions (names the compiler generates aside) and all but 24 of 879
+or forward declarations. In files the compiler accepts it saw all but 1 of 1,403
+compiler functions (names the compiler generates aside) and all but 24 of 878
 called names. Text and regex
 search returned the same line counts as ripgrep on 24 of 24 queries. Queries
 took 10 to 31 ms, and `about` with Git 0.1 to 0.9 s.
