@@ -4,7 +4,7 @@ import sqlite3
 from pathlib import Path
 sql=(Path(__file__).resolve().parents[1]/'src'/'coverage_site_candidates.sql').read_text()
 db=sqlite3.connect(':memory:')
-db.executescript('''CREATE TABLE units(id INTEGER PRIMARY KEY,path TEXT); CREATE TABLE functions(unit_id INTEGER,key TEXT,qname TEXT,line INTEGER,col INTEGER,rejected TEXT); CREATE TABLE site_keys(unit_id INTEGER,key TEXT,fn TEXT,line INTEGER,col INTEGER); INSERT INTO units VALUES(1,'src/a.atto'),(2,'src/b.atto'); INSERT INTO functions VALUES(1,'src/a.atto::f/1','f',1,1,NULL),(2,'src/b.atto::f/1','f',1,1,NULL),(1,'src/a.atto::bad/0','bad',1,1,'rejected'); INSERT INTO site_keys VALUES(1,'src/a.atto::f/1/site/0','src/a.atto::f/1',2,3),(1,'src/a.atto::f/1/site/1','src/a.atto::f/1',2,3),(2,'src/b.atto::f/1/site/0','src/b.atto::f/1',2,3),(1,'src/a.atto::bad/0/site/0','src/a.atto::bad/0',2,3),(1,'src/a.atto::orphan/0/site/0','src/a.atto::orphan/0',2,3),(1,'src/a.atto::wrong/0/site/0','src/b.atto::f/1',2,3);''')
+db.executescript('''CREATE TABLE units(id INTEGER PRIMARY KEY,path TEXT,outcome TEXT NOT NULL); CREATE TABLE functions(unit_id INTEGER,key TEXT,qname TEXT,line INTEGER,col INTEGER,rejected TEXT); CREATE TABLE site_keys(unit_id INTEGER,key TEXT,fn TEXT,line INTEGER,col INTEGER); INSERT INTO units VALUES(1,'src/a.atto','accepted'),(2,'src/b.atto','accepted'); INSERT INTO functions VALUES(1,'src/a.atto::f/1','f',1,1,NULL),(2,'src/b.atto::f/1','f',1,1,NULL),(1,'src/a.atto::bad/0','bad',1,1,'rejected'); INSERT INTO site_keys VALUES(1,'src/a.atto::f/1/site/0','src/a.atto::f/1',2,3),(1,'src/a.atto::f/1/site/1','src/a.atto::f/1',2,3),(2,'src/b.atto::f/1/site/0','src/b.atto::f/1',2,3),(1,'src/a.atto::bad/0/site/0','src/a.atto::bad/0',2,3),(1,'src/a.atto::orphan/0/site/0','src/a.atto::orphan/0',2,3),(1,'src/a.atto::wrong/0/site/0','src/b.atto::f/1',2,3);''')
 keys={'src/a.atto::f/1':('function','src/a.atto',1,1),'src/b.atto::f/1':('function','src/b.atto',1,1),'src/a.atto::f/1/site/0':('site','src/a.atto',2,3),'src/a.atto::f/1/site/1':('site','src/a.atto',2,3),'src/b.atto::f/1/site/0':('site','src/b.atto',2,3)}
 all_keys=list(keys)+['src/a.atto::bad/0','src/a.atto::bad/0/site/0','src/a.atto::orphan/0/site/0','src/a.atto::wrong/0/site/0','src/a.atto::f/1/coverage/0','src/a.atto::f/1/g0','unknown']
 rows=[]
@@ -17,3 +17,8 @@ mutants={'function kind':sql.replace(" AND ?5='function'",''),'site kind':sql.re
 print('SQLite cases',len(rows))
 for name,q in mutants.items():
     n=sum(db.execute(q,args).fetchall()!=want for args,want in rows); assert n>0,name; print(name,n)
+
+db.execute("UPDATE units SET outcome='rejected' WHERE id=1")
+for key,line,col,kind in [('src/a.atto::f/1',1,1,'function'),('src/a.atto::f/1/site/0',2,3,'region')]:
+    if db.execute(sql,(key,'src/a.atto',line,col,kind)).fetchall():
+        raise AssertionError('rejected unit correlated')
