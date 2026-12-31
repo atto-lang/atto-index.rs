@@ -2,6 +2,7 @@
 
 #[path = "../../src/local_web.rs"]
 mod local_web;
+mod run_cli;
 #[path = "../../src/vector_cli.rs"]
 mod vector_cli;
 use std::path::PathBuf;
@@ -58,6 +59,11 @@ USAGE
       Scan a columnar file, optionally filtering one column and projecting.
   atto-index serve --mcp [--db PATH] [--root DIR] [--auto-refresh] [--attoc PATH] [--attach NAME=DB]
       Read-only MCP server on stdio.\n  atto index serve [--db PATH] [--port PORT] [--attach runtime=DB]\n      Local web console.\n  atto index aql AQL [--db PATH] [--attach runtime=DB]
+  atto-index run [--root DIR] [--label TEXT] [--run-id ID] [--keep-text] [--keep-runs N] [--max-mb N] -- COMMAND [ARGS...]
+      Run a program, pass its output through and record its log lines and spans
+      against the source that printed them. Values are not stored.
+  atto-index runs [RUN] | run-diff [BEFORE] [AFTER] | run-function FUNCTION [RUN]
+      RUN is an ID, latest, last-good or last-failed.
   atto-index <tool> [ARGS...] [--db PATH] [--json]
       Run one query and print JSON. Tools and their positional args:
         resolve TARGET | describe TARGET | refs TARGET | callers TARGET [DEPTH]
@@ -597,7 +603,14 @@ fn columnar_local(raw: &[String]) -> Result<Value, String> {
 }
 
 fn run() -> Result<Value, String> {
+    // A recorded command may have arguments that are not UTF-8.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "run") {
+        return run_cli::run(std::env::args_os().skip(2).collect());
+    }
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(raw.first().map(String::as_str), Some("runs" | "run-diff" | "run-function")) {
+        return run_cli::ask(&raw);
+    }
     if raw.first().map(String::as_str) == Some("vector") { return vector_cli::run(&raw[1..]); }
     if raw.first().map(String::as_str)==Some("error-flow"){return error_flow_local(&raw);}
     if raw.first().map(String::as_str) == Some("serve")
