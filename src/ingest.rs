@@ -335,6 +335,61 @@ pub fn apply_refresh_with_identity(store:&mut Store,base:i64,units:&[PreparedUni
     crate::scan_admission::WriteSample::commit(sample, tx)?.observe(store);
     Ok(result)
 }
+/// Report changes from the same transaction as publication. Combined refresh
+/// callers retain their existing manifest checks and use the same insert path.
+pub fn refresh_report(
+    store: &mut Store, base: i64, units: &[PreparedUnit], removed: &[String], identity: Option<&str>,
+) -> Result<(usize,usize,i64,Value)> {
+    refresh_with_exports(store,base,units,removed,identity,&crate::package_scopes::Map::new())
+}
+
+pub(crate) fn refresh_with_exports(
+    store: &mut Store, base: i64, units: &[PreparedUnit], removed: &[String], identity: Option<&str>,
+    exports: &crate::package_scopes::Map,
+) -> Result<(usize,usize,i64,Value)> {
+    refresh_cached(store,base,units,removed,identity,exports,&crate::package_scopes::Cache::default())
+}
+
+pub(crate) fn refresh_cached(
+    store:&mut Store, base:i64, units:&[PreparedUnit], removed:&[String], identity:Option<&str>,
+    exports:&crate::package_scopes::Map, cache:&crate::package_scopes::Cache,
+) -> Result<(usize,usize,i64,Value)> {
+    let tx=rusqlite::Transaction::new_unchecked(&store.conn,rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    validate_generation(&tx,base)?;
+    let prior=crate::package_scopes::current(&tx)?;
+    let mut paths:std::collections::BTreeSet<_>=units.iter().map(|u|u.unit.path.as_str()).chain(removed.iter().map(String::as_str)).collect();
+    for path in prior.keys().chain(exports.keys()) {
+        if prior.get(path)!=exports.get(path) { paths.insert(path.as_str()); }
+    }
+    let before=crate::diagnostic_scope::members(&tx,&paths)?;
+    let old_calls=crate::diagnostic_scope::exact_calls(&tx,&paths)?;
+    let old:Option<String>=tx.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
+    let reset=identity.is_none() || old.as_deref()!=identity;
+    let eligible:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM dep_snapshot_v1 WHERE singleton=1 AND fact_generation=?1)",[base],|r|r.get(0)).map_err(err)?;
+    let manifest=eligible && !reset && !before.is_empty() &&
+        crate::dependency_store::current_in_snapshot(store)?.is_some();
+    let (mut rows,deleted,mut generation)=apply_refresh_in_tx(&tx,base,units,removed,identity)?;
+    // Cache-only repairs do not change the semantic generation.
+    let cache_writes=cache.publish(&tx)?;
+    let writes=crate::package_scopes::publish(&tx,&prior,exports,&paths)?;
+    rows+=writes;
+    if writes>0 && generation==base {
+        generation=successor(base)?;
+        tx.execute("UPDATE meta SET value=?1 WHERE key='generation'",[generation.to_string()]).map_err(err)?;
+    }
+    let mut report=if base==generation {
+        serde_json::json!({"scope_count":0,"scopes":[],"complete":false})
+    } else {
+        let after=crate::diagnostic_scope::members(&tx,&paths)?;
+        let new_calls=crate::diagnostic_scope::exact_calls(&tx,&paths)?;
+        crate::diagnostic_scope::impact(&tx,base,&before,&after,&old_calls,&new_calls,reset,manifest)?
+    };
+    report["manifest_cache_writes"]=serde_json::json!(cache_writes);
+    report["export_writes"]=serde_json::json!(writes);
+    tx.commit().map_err(err)?;
+    Ok((rows,deleted,generation,report))
+}
+
 pub(crate) fn apply_refresh_in_tx(tx:&rusqlite::Transaction<'_>,base:i64,units:&[PreparedUnit],removed:&[String],identity:Option<&str>)->Result<(usize,usize,i64)>{
 
     let mut seen = std::collections::BTreeSet::new();
@@ -417,6 +472,32 @@ pub(crate) fn apply_refresh_in_tx(tx:&rusqlite::Transaction<'_>,base:i64,units:&
     .map_err(err)?;
 
     Ok((rows, deleted, generation))
+}
+
+// All cascading children of units except the receipt, which owns diagnostics.
+// The schema assertion below guards against missing new projections.
+const UNIT_PROJECTIONS: &[&str] = &[
+    "functions", "bindings", "refs", "field_refs", "calls", "flows", "guards",
+    "sites", "site_keys", "vectors", "unit_local_fact_bundles", "error_inventory_v1", "function_fact_receipts_v1",
+    // Code map and operational signals (main); their FTS rows are cleared by
+    // triggers on code_scans_v1 / code_symbols_v1 deletes.
+    "code_scans_v1", "code_symbols_v1", "code_links_v1", "code_uses_v1",
+    "op_scans_v1", "op_functions_v1", "op_sites_v1", "op_calls_v1",
+];
+
+#[test]
+fn retained_unit_accounts_for_every_projection() {
+    let store = Store::open_memory().unwrap();
+    let mut stmt = store.conn.prepare(
+        "SELECT s.name FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) f
+         WHERE s.type='table' AND f.[table]='units' ORDER BY s.name"
+    ).unwrap();
+    let actual = stmt.query_map([], |r| r.get::<_,String>(0)).unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    let mut expected = UNIT_PROJECTIONS.to_vec();
+    expected.push("unit_fact_receipts");
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
 }
 
 // Each digest includes all compiler-emitted rows owned by a function,
@@ -506,9 +587,11 @@ fn retain_function_rows(tx:&rusqlite::Transaction<'_>,p:&PreparedUnit,generation
         params![uid,unit.sha256,generation]).map_err(err)?;
     tx.execute("DELETE FROM unit_local_fact_bundles WHERE unit_id=?1",[uid]).map_err(err)?;
     retain_local_bundle(tx,uid,unit)?;
+    // Reconcile against all members, including removed declarations and unchanged callers.
+    let diagnostics = crate::diagnostics::ingest(tx, uid, unit, Some(&p.source), &digest)?;
     crate::code_map::index_unit(tx,uid,&unit.path,Some(&p.source))?;
     crate::signals::index_unit(tx,uid,&unit.path,Some(&p.source))?;
-    Ok(Some(rows))
+    Ok(Some(rows + diagnostics))
 }
 
 fn insert_unit(
@@ -520,26 +603,48 @@ fn insert_unit(
     generation: i64,
 ) -> Result<usize> {
     let u = unit.path.as_str();
-    tx.execute("DELETE FROM units WHERE path=?1", params![u])
-        .map_err(err)?;
-    tx.execute(
+    // Preserve the parent and its diagnostic edges only on accepted-to-accepted
+    // refresh. All other projections still require full unit invalidation.
+    let keep: Option<i64> = if unit.outcome == "accepted"
+        && unit.records.iter().any(|r| r.get("diagnostic_index_v1").is_some())
+    {
+        tx.query_row("SELECT id FROM units WHERE path=?1 AND outcome='accepted'",
+            [u], |r| r.get(0)).optional().map_err(err)?
+    } else { None };
+    if let Some(uid) = keep {
+        tx.execute("DELETE FROM diagnostic_exports WHERE unit_id=?1", [uid]).map_err(err)?;
+        for table in UNIT_PROJECTIONS {
+            tx.prepare_cached(&format!("DELETE FROM {table} WHERE unit_id=?1"))
+                .map_err(err)?.execute([uid]).map_err(err)?;
+        }
+    } else {
+        tx.execute("DELETE FROM units WHERE path=?1", params![u]).map_err(err)?;
+    }
+    let uid: i64 = tx.query_row(
         "INSERT INTO units(path,sha256,size,mtime_ns,compiler,compiler_version,compiler_git_sha,schema,outcome,diagnostic,lines,source,generation)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+         ON CONFLICT(path) DO UPDATE SET sha256=excluded.sha256,size=excluded.size,
+         mtime_ns=excluded.mtime_ns,compiler=excluded.compiler,compiler_version=excluded.compiler_version,
+         compiler_git_sha=excluded.compiler_git_sha,schema=excluded.schema,outcome=excluded.outcome,
+         diagnostic=excluded.diagnostic,lines=excluded.lines,source=excluded.source,generation=excluded.generation
+         RETURNING id",
         params![u, unit.sha256, size, mtime_ns, unit.compiler, unit.compiler_version, unit.compiler_git_sha,
             crate::facts::SCHEMA, unit.outcome, unit.diagnostic.as_ref().map(|d| d.to_string()), unit.lines,
-            source, generation]).map_err(err)?;
-    let uid = tx.last_insert_rowid();
+            source, generation], |r| r.get(0)).map_err(err)?;
+    let receipt = fact_receipt(unit)?;
     tx.execute(
-        "INSERT INTO unit_fact_receipts(unit_id,fact_sha256) VALUES(?1,?2)",
-        params![uid, fact_receipt(unit)?],
+        "INSERT INTO unit_fact_receipts(unit_id,fact_sha256) VALUES(?1,?2)
+         ON CONFLICT(unit_id) DO UPDATE SET fact_sha256=excluded.fact_sha256",
+        params![uid, receipt],
     )
     .map_err(err)?;
     retain_local_bundle(tx, uid, unit)?;
+    let diagnostics = crate::diagnostics::ingest(tx, uid, unit, source, &receipt)?;
     if let Some(receipts)=function_receipts(unit)?{save_function_receipts(tx,uid,&receipts)?;}
     let rows=insert_records(tx,unit,uid,generation)?;
     crate::code_map::index_unit(tx,uid,u,source)?;
     crate::signals::index_unit(tx,uid,u,source)?;
-    Ok(rows)
+    Ok(diagnostics + rows)
 }
 fn insert_records(tx:&rusqlite::Transaction<'_>,unit:&Unit,uid:i64,generation:i64)->Result<usize>{
     let u=unit.path.as_str();

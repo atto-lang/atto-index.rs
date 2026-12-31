@@ -15,6 +15,7 @@ const USAGE: &str = "\
 atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
+  atto-index diagnostics DB REQUEST.json | errors-at DB UNIT LINE | error DB CODE
   atto-index scalar-impact BEFORE_JSON AFTER_JSON CALLERS_JSON   Plan native scalar caller invalidation.
 
   atto-index agent-profile       Print the strict v1 catalog (not compliance).
@@ -40,7 +41,9 @@ USAGE
   atto-index vector related DB REPO_ID COMMIT DIM KIND KEY K
   atto-index vector graph DB REPO_ID COMMIT DIM KIND KEY DEPTH LIMIT
   atto-index vector edges DB REPO_ID COMMIT DIM K
-  atto-index pr dependency-receipt DB STATIC_ID STATIC_MANIFEST CONFIG FACTS DEP_MANIFEST\n  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR [--resolution-commit OID] [--candidate-db NEW_FILE]\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force]
+  atto-index pr dependency-receipt DB STATIC_ID STATIC_MANIFEST CONFIG FACTS DEP_MANIFEST\n  atto-index pr affected-sites STATIC_DB RUNTIME_DB REQUEST_JSON\n  atto-index pr analyze --repo DIR --base OID --head OID --attoc PATH --cache DIR [--resolution-commit OID] [--candidate-db NEW_FILE]\n  atto-index pr snapshot DB\n  atto-index pr --base REF --head REF [--repo DIR] [--attoc PATH]\n  atto-index pr --pr N [--remote NAME] [--repo DIR] [--attoc PATH]\n  atto-index pr delta A_DB B_DB H_DB A_ID B_ID H_ID\n  atto-index pr candidate A_DB B_DB H_DB M_DB A_ID B_ID H_ID M_ID\n  atto-index update [ROOT] [--db PATH] [--attoc PATH] [--jobs N] [--force] [--package-scopes]
+  atto-index update [ROOT] --only-package NAME@VERSION [--only-namespace NAME] [--attoc PATH] [--jobs N] [--force]
+      Produce a separate index of manifest entries and return its database path.
 
       Re-index only changed .atto units under ROOT (default .), delete removed ones.
   atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--generated PATTERN]...
@@ -103,6 +106,8 @@ fn parse(raw: Vec<String>) -> Args {
         "--port",
         "--attoc",
         "--jobs",
+        "--only-package",
+        "--only-namespace",
         "--root",
         "--from",
         "--avoid",
@@ -618,7 +623,18 @@ fn run() -> Result<Value, String> {
         return run_cli::ask(&raw);
     }
     if raw.first().map(String::as_str) == Some("vector") { return vector_cli::run(&raw[1..]); }
-    if raw.first().map(String::as_str)==Some("error-flow"){return error_flow_local(&raw);}
+    if matches!(raw.first().map(String::as_str), Some("diagnostics"|"errors-at"|"error")) {
+        let request = match raw[0].as_str() {
+            "diagnostics" if raw.len()==3 => serde_json::from_slice(&bounded_file(&raw[2],65536)?)
+                .map_err(|e|e.to_string())?,
+            "errors-at" if raw.len()==4 => json!({"unit":raw[2],"line":raw[3].parse::<u32>().map_err(|_|"invalid line")?}),
+            "error" if raw.len()==3 => json!({"code":raw[2]}),
+            _ => return Err("expected diagnostics DB REQUEST.json | errors-at DB UNIT LINE | error DB CODE".into())
+        };
+        atto_index::diagnostics::admit(&request)?;
+        let store=Store::open_readonly(std::path::Path::new(&raw[1]))?;
+        return mcp::call_tool(&store,None,atto_index::diagnostics::TOOL,&request);
+    }
     if raw.first().map(String::as_str) == Some("serve")
         && raw.iter().any(|arg| arg == "--mcp")
     {
@@ -761,7 +777,18 @@ fn run() -> Result<Value, String> {
     if raw.first().map(String::as_str) == Some("pr") {
         validate_git_pr(&raw)?;
     }
+    let targeted = raw.iter().any(|v| v.starts_with("--only-"));
     let a = parse(raw);
+    if targeted && (a.pos.first().map(String::as_str) != Some("update") || a.pos.len() > 2
+        || !a.has("--only-package")
+        || a.flags.iter().any(|(k,v)| match k.as_str() {
+            "--only-package" | "--only-namespace" | "--attoc" | "--jobs" | "--compiler-git-sha" =>
+                v.as_deref().is_none_or(|s| s.is_empty() || s.starts_with("--")) || a.all(k).len() != 1,
+            "--force" | "--package-scopes" => false,
+            _ => true,
+        })) {
+        return Err("targeted update requires one --only-package NAME@VERSION, optional --only-namespace NAME and an automatically selected database".into());
+    }
     let Some(cmd) = a.pos.first().cloned() else {
         print!("{USAGE}");
         return Ok(Value::Null);
@@ -798,20 +825,23 @@ fn run() -> Result<Value, String> {
                     .unwrap_or(4)
                     .clamp(1, update::MAX_JOBS),
             };
-            let mut store = Store::open(&db_for(&root))?;
-            update::update(
-                &mut store,
-                &update::UpdateOptions {
-                    root,
-                    attoc: a
-                        .get("--attoc")
-                        .map(PathBuf::from)
-                        .unwrap_or_else(update::default_attoc),
-                    jobs,
-                    force: a.has("--force"),
-                    compiler_git_sha: a.get("--compiler-git-sha").map(str::to_string),
-                },
-            )
+            let options = update::UpdateOptions {
+                root,
+                attoc: a
+                    .get("--attoc")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(update::default_attoc),
+                jobs,
+                force: a.has("--force"),
+                compiler_git_sha: a.get("--compiler-git-sha").map(str::to_string),
+            };
+            if targeted {
+                return update::update_selected(&options,
+                    a.get("--only-package").ok_or("--only-namespace requires --only-package")?,
+                    a.get("--only-namespace"));
+            }
+            let mut store = Store::open(&db_for(&options.root))?;
+            update::update_with_scopes(&mut store, &options, a.has("--package-scopes"))
         }
         "pr" => {
             let repo = PathBuf::from(a.get("--repo").unwrap_or("."));
