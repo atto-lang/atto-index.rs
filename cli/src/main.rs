@@ -2,6 +2,7 @@
 
 #[path = "../../src/local_web.rs"]
 mod local_web;
+mod run_cli;
 #[path = "../../src/vector_cli.rs"]
 mod vector_cli;
 use std::path::PathBuf;
@@ -58,6 +59,11 @@ USAGE
       Scan a columnar file, optionally filtering one column and projecting.
   atto-index serve --mcp [--db PATH] [--root DIR] [--auto-refresh] [--attoc PATH] [--attach NAME=DB]
       Read-only MCP server on stdio.\n  atto index serve [--db PATH] [--port PORT] [--attach runtime=DB]\n      Local web console.\n  atto index aql AQL [--db PATH] [--attach runtime=DB]
+  atto-index run [--root DIR] [--label TEXT] [--run-id ID] [--keep-text] [--keep-runs N] [--max-mb N] -- COMMAND [ARGS...]
+      Run a program, pass its output through and record its log lines and spans
+      against the source that printed them. Values are not stored.
+  atto-index runs [RUN] | run-diff [BEFORE] [AFTER] | run-function FUNCTION [RUN]
+      RUN is an ID, latest, last-good or last-failed.
   atto-index <tool> [ARGS...] [--db PATH] [--json]
       Run one query and print JSON. Tools and their positional args:
         resolve TARGET | describe TARGET | refs TARGET | callers TARGET [DEPTH]
@@ -74,6 +80,11 @@ USAGE
         contract-evidence MAP_ID SITE_ID TEST_ID CONTRACT_ID
         compare-runs MAP_ID LEFT_RUN RIGHT_RUN [AFTER]
         fault-localization MAP_ID | site-test-evidence MAP_ID SITE_ID [AFTER]
+        search QUERY [text|regex|symbol|signature] | outline [PATH] | map [FOCUS]
+        relations [RELATION TARGET [forward|reverse]] | locate TEXT | brief TASK
+        about TARGET [--repo DIR]   (one declaration, with when it reached main)
+        what-if TARGET remove|rename|signature|suspend|variant
+        questions [sre|llm] | answer QUESTION [TARGET] [--max N] | which-log MESSAGE
         status [ROOT] | query SQL | aql QUERY
         vendored [ROOT]   (shared-stdlib copies pinned by vendor/atto-stdlib/lock.json)
   Default DB: ROOT/.atto/index/static.sqlite (ROOT = . for queries).
@@ -596,7 +607,14 @@ fn columnar_local(raw: &[String]) -> Result<Value, String> {
 }
 
 fn run() -> Result<Value, String> {
+    // A recorded command may have arguments that are not UTF-8.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "run") {
+        return run_cli::run(std::env::args_os().skip(2).collect());
+    }
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(raw.first().map(String::as_str), Some("runs" | "run-diff" | "run-function")) {
+        return run_cli::ask(&raw);
+    }
     if raw.first().map(String::as_str) == Some("vector") { return vector_cli::run(&raw[1..]); }
     if raw.first().map(String::as_str)==Some("error-flow"){return error_flow_local(&raw);}
     if raw.first().map(String::as_str) == Some("serve")
@@ -1024,6 +1042,37 @@ fn run() -> Result<Value, String> {
                     json!({"at": need(1, "FILE:LINE")?, "direction": p(2).unwrap_or_else(|| "backward".into())}),
                 ),
                 "effects" => ("atto_index_effects", json!({"target": need(1, "TARGET")?})),
+                "search" => ("atto_index_search", json!({"query": need(1, "QUERY")?, "mode": p(2).unwrap_or_else(|| "text".into())})),
+                "outline" => ("atto_index_outline", json!({"path": p(1)})),
+                "map" => ("atto_index_map", json!({"focus": p(1)})),
+                "relations" => (
+                    "atto_index_relations",
+                    json!({"relation": p(1), "target": p(2), "direction": p(3).unwrap_or_else(|| "reverse".into())}),
+                ),
+                "locate" => ("atto_index_locate", json!({"text": need(1, "TEXT")?})),
+                "brief" => ("atto_index_brief", json!({"task": need(1, "TASK")?})),
+                "about" => {
+                    let target = need(1, "TARGET")?;
+                    let mut reply = mcp::call_tool(&store, None, "atto_index_about", &json!({"target": target}))?;
+                    let id = atto_index::code_map::identity(&atto_index::query::Index::new(&store.conn), &target)?;
+                    let repo = PathBuf::from(a.get("--repo").unwrap_or("."));
+                    atto_index::introduced::attach(&repo, &mut reply, &id);
+                    return Ok(reply);
+                }
+                "what-if" => ("atto_index_what_if", json!({"target": need(1, "TARGET")?, "change": need(2, "CHANGE")?})),
+                "questions" => (
+                    "atto_index_questions",
+                    p(1).map_or_else(|| json!({}), |a| json!({"audience": a})),
+                ),
+                "answer" => {
+                    let mut args = json!({"question": need(1, "QUESTION")?,
+                        "limit": a.get("--max").and_then(|m| m.parse::<u64>().ok()).unwrap_or(50)});
+                    if let Some(target) = p(2) {
+                        args["target"] = json!(target);
+                    }
+                    ("atto_index_answer", args)
+                }
+                "which-log" => ("atto_index_match_log", json!({"message": need(1, "MESSAGE")?})),
                 "actors" => ("atto_index_actors", json!({"name": p(1)})),
                 "impact" => ("atto_index_impact", json!({"target": need(1, "TARGET")?})),
                 "context" => (
