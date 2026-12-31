@@ -506,6 +506,7 @@ fn retain_function_rows(tx:&rusqlite::Transaction<'_>,p:&PreparedUnit,generation
         params![uid,unit.sha256,generation]).map_err(err)?;
     tx.execute("DELETE FROM unit_local_fact_bundles WHERE unit_id=?1",[uid]).map_err(err)?;
     retain_local_bundle(tx,uid,unit)?;
+    crate::code_map::index_unit(tx,uid,&unit.path,Some(&p.source))?;
     crate::signals::index_unit(tx,uid,&unit.path,Some(&p.source))?;
     Ok(Some(rows))
 }
@@ -536,6 +537,7 @@ fn insert_unit(
     retain_local_bundle(tx, uid, unit)?;
     if let Some(receipts)=function_receipts(unit)?{save_function_receipts(tx,uid,&receipts)?;}
     let rows=insert_records(tx,unit,uid,generation)?;
+    crate::code_map::index_unit(tx,uid,u,source)?;
     crate::signals::index_unit(tx,uid,u,source)?;
     Ok(rows)
 }

@@ -122,6 +122,22 @@ pub fn tools() -> Value {
         {"name":"atto_query","description":"Read-only AQL preview","inputSchema":s(&[("query","string","AQL query")],&["query"])},
         {"name":"atto_index_escape_explain","description":"Explain a current snapshot-bound escape boundary for a stable allocation ID. Returns a retention path, partial-coverage UNKNOWN or no known path; never authorizes placement.",
          "inputSchema":s(&[("owner","string","qualified indexed function key"),("allocation_id","string","64 lowercase hex stable allocation ID"),("boundary","string","return | longer_lived_store | suspension | actor_task | foreign | unknown | deferred")],&["owner","allocation_id","boundary"])},
+        {"name":"atto_index_search","description":"Search every indexed file, including files the compiler rejected. Modes: text, regex (both narrowed by a trigram index, with the enclosing declaration), symbol (words or a name, ranked), signature (a shape such as `(int, _) -> bool`).",
+         "inputSchema": s(&[("query","string","what to find"),("mode","string","text | regex | symbol | signature (default text)"),("path","string","only paths containing this"),("limit","integer","default 50")], &["query"])},
+        {"name":"atto_index_outline","description":"Declarations in a file with line ranges and signatures, or the contents of a directory.",
+         "inputSchema": s(&[("path","string","file or directory; omit for the root"),("limit","integer","default 200")], &[])},
+        {"name":"atto_index_map","description":"The most depended-on declarations in the codebase, or around a focus, inside a token budget.",
+         "inputSchema": s(&[("focus","string","optional symbol, file or directory"),("max_tokens","integer","default 2000")], &[])},
+        {"name":"atto_index_relations","description":"Two-way relations: calls, types, implements, imports, mutates, effects, messages, supervises, tests, diagnostics, deadlocks. Omit relation to list them.",
+         "inputSchema": s(&[("relation","string","relation name"),("target","string","symbol, file, message type or code"),("direction","string","forward | reverse (default reverse)"),("limit","integer","default 100")], &[])},
+        {"name":"atto_index_locate","description":"Paste a stack trace, compiler output or test log: maps each frame to code, checks that neighbouring frames call each other and lists tests to run.",
+         "inputSchema": s(&[("text","string","pasted output"),("limit","integer","max frames (default 50)")], &["text"])},
+        {"name":"atto_index_brief","description":"Where to start on a task described in words: ranked declarations, related code, existing implementations, tests, and task words the code never mentions.",
+         "inputSchema": s(&[("task","string","the feature or bug in words"),("max_tokens","integer","default 6000")], &["task"])},
+        {"name":"atto_index_what_if","description":"What must or may change if a declaration is changed: remove, rename, signature, suspend, variant.",
+         "inputSchema": s(&[("target","string","symbol or file.atto:LINE"),("change","string","remove | rename | signature | suspend | variant"),("limit","integer","default 100")], &["target","change"])},
+        {"name":"atto_index_about","description":"Everything known about one declaration: definition, who uses it, what it calls, tests, effects, members, implementations, imports, whether main or an actor reaches it, logs and config when indexed, and (with serve --root --allow-pr) when it first reached the main branch and what last changed it.",
+         "inputSchema": s(&[("target","string","symbol or file.atto:LINE"),("limit","integer","per list, default 20")], &["target"])},
         {"name":"atto_index_questions","description":"The 40 questions SREs and coding agents most often ask about a codebase, ranked, with what this index can answer. Start here for logging, tracing, error handling, configuration, dependency and reliability questions.",
          "inputSchema": s(&[("audience","string","sre or llm; omit for all")], &[])},
         {"name":"atto_index_answer","description":"Answer one catalog question by id (for example swallowed-errors, missing-timeouts, sensitive-logs, which-log) with file and line evidence, basis, limits and coverage.",
@@ -262,6 +278,20 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
         ),
         "atto_index_explain_non_execution" => ix.explain_non_execution(text(a, "at")?),
         "atto_index_effects" => ix.effects(text(a, "target")?, num(a, "depth", 8)),
+        "atto_index_search" => crate::code_map::search(&ix, &crate::code_map::Search {
+            query: text(a, "query")?,
+            mode: a.get("mode").and_then(Value::as_str).unwrap_or("text"),
+            path: a.get("path").and_then(Value::as_str),
+            limit: num(a, "limit", 50),
+        }),
+        "atto_index_outline" => crate::code_map::outline(&ix, a.get("path").and_then(Value::as_str), num(a, "limit", 200)),
+        "atto_index_map" => crate::code_map::map(&ix, a.get("focus").and_then(Value::as_str), num(a, "max_tokens", 2000)),
+        "atto_index_relations" => crate::code_map::relations(&ix, a.get("relation").and_then(Value::as_str),
+            a.get("target").and_then(Value::as_str), a.get("direction").and_then(Value::as_str) != Some("forward"), num(a, "limit", 100)),
+        "atto_index_locate" => crate::code_map::locate(&ix, text(a, "text")?, num(a, "limit", 50)),
+        "atto_index_brief" => crate::code_map::brief(&ix, text(a, "task")?, num(a, "max_tokens", 6000)),
+        "atto_index_what_if" => crate::code_map::what_if(&ix, text(a, "target")?, text(a, "change")?, num(a, "limit", 100)),
+        "atto_index_about" => crate::code_map::about(&ix, text(a, "target")?, num(a, "limit", 20)),
         "atto_index_questions" => crate::questions::catalog(a.get("audience").and_then(Value::as_str)),
         "atto_index_answer" => crate::questions::answer(&ix, text(a, "question")?,
             a.get("target").and_then(Value::as_str), num(a, "limit", 50)),
@@ -516,6 +546,7 @@ fn tool_response(result: Result<Value>) -> Value {
 
 const HIST_SUSPECTS: &str = "atto_index_hist_suspects";
 const HIST_SEAMS: &str = "atto_index_hist_seams";
+const ABOUT: &str = "atto_index_about";
 
 fn hist_tools() -> Vec<Value> {
     vec![
@@ -1072,7 +1103,17 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     for (alias, path) in &opts.attach {
                         store.attach_readonly(alias, path)?;
                     }
-                    call_tool(&store, opts.root.as_deref(), &name, &args)
+                    let mut reply = call_tool(&store, opts.root.as_deref(), &name, &args)?;
+                    if name == ABOUT {
+                        match &opts.root {
+                            Some(root) if opts.allow_pr => {
+                                let id = crate::code_map::identity(&Index::new(&store.conn), text(&args, "target")?)?;
+                                crate::introduced::attach(root, &mut reply, &id);
+                            }
+                            _ => reply["history"] = json!({"known": false, "why": "reading Git needs serve --root and --allow-pr"}),
+                        }
+                    }
+                    Ok(reply)
                 })();
                 Ok(tool_response(r))
             }

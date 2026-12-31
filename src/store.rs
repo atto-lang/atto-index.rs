@@ -381,6 +381,9 @@ impl Store {
             .execute_batch(include_str!("../schema/checked_census_publication_v2.sql"))
             .map_err(err)?;
         reference
+            .execute_batch(include_str!("../schema/code_map_v1.sql"))
+            .map_err(err)?;
+        reference
             .execute_batch(include_str!("../schema/operational_signals_v1.sql"))
             .map_err(err)?;
         let expected = catalog(&reference)?;
@@ -454,6 +457,8 @@ impl Store {
         tx.execute_batch(include_str!("../schema/error_inventory_incarnation_v1.sql"))
             .map_err(err)?;
         tx.execute_batch(include_str!("../schema/checked_census_publication_v2.sql"))
+            .map_err(err)?;
+        tx.execute_batch(include_str!("../schema/code_map_v1.sql"))
             .map_err(err)?;
         tx.execute_batch(include_str!("../schema/operational_signals_v1.sql"))
             .map_err(err)?;

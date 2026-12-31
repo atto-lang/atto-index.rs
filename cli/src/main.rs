@@ -74,6 +74,10 @@ USAGE
         contract-evidence MAP_ID SITE_ID TEST_ID CONTRACT_ID
         compare-runs MAP_ID LEFT_RUN RIGHT_RUN [AFTER]
         fault-localization MAP_ID | site-test-evidence MAP_ID SITE_ID [AFTER]
+        search QUERY [text|regex|symbol|signature] | outline [PATH] | map [FOCUS]
+        relations [RELATION TARGET [forward|reverse]] | locate TEXT | brief TASK
+        about TARGET [--repo DIR]   (one declaration, with when it reached main)
+        what-if TARGET remove|rename|signature|suspend|variant
         questions [sre|llm] | answer QUESTION [TARGET] [--max N] | which-log MESSAGE
         status [ROOT] | query SQL | aql QUERY
         vendored [ROOT]   (shared-stdlib copies pinned by vendor/atto-stdlib/lock.json)
@@ -1025,6 +1029,24 @@ fn run() -> Result<Value, String> {
                     json!({"at": need(1, "FILE:LINE")?, "direction": p(2).unwrap_or_else(|| "backward".into())}),
                 ),
                 "effects" => ("atto_index_effects", json!({"target": need(1, "TARGET")?})),
+                "search" => ("atto_index_search", json!({"query": need(1, "QUERY")?, "mode": p(2).unwrap_or_else(|| "text".into())})),
+                "outline" => ("atto_index_outline", json!({"path": p(1)})),
+                "map" => ("atto_index_map", json!({"focus": p(1)})),
+                "relations" => (
+                    "atto_index_relations",
+                    json!({"relation": p(1), "target": p(2), "direction": p(3).unwrap_or_else(|| "reverse".into())}),
+                ),
+                "locate" => ("atto_index_locate", json!({"text": need(1, "TEXT")?})),
+                "brief" => ("atto_index_brief", json!({"task": need(1, "TASK")?})),
+                "about" => {
+                    let target = need(1, "TARGET")?;
+                    let mut reply = mcp::call_tool(&store, None, "atto_index_about", &json!({"target": target}))?;
+                    let id = atto_index::code_map::identity(&atto_index::query::Index::new(&store.conn), &target)?;
+                    let repo = PathBuf::from(a.get("--repo").unwrap_or("."));
+                    atto_index::introduced::attach(&repo, &mut reply, &id);
+                    return Ok(reply);
+                }
+                "what-if" => ("atto_index_what_if", json!({"target": need(1, "TARGET")?, "change": need(2, "CHANGE")?})),
                 "questions" => (
                     "atto_index_questions",
                     p(1).map_or_else(|| json!({}), |a| json!({"audience": a})),
