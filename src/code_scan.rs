@@ -208,7 +208,7 @@ fn template_end(b: &[u8], start: usize) -> Option<usize> {
 const MODIFIERS: &[&str] = &[
     "pub", "export", "define", "private", "protected", "internal", "static", "abstract", "async",
     "susp", "shared", "final", "sealed", "open", "extern", "override", "persistent", "state", "gen",
-    "inline", "unsafe", "virtual", "readonly", "mut", "default", "volatile", "nominal", "pure", "durable",
+    "inline", "unsafe", "virtual", "readonly", "mut", "default", "volatile", "nominal", "pure", "durable", "suspends", "serial", "declare", "external",
 ];
 const CONTAINERS: &[(&str, &str)] = &[
     ("class", "class"),
@@ -226,6 +226,11 @@ const CONTAINERS: &[(&str, &str)] = &[
     ("module", "module"),
     ("impl", "impl"),
     ("extension", "impl"),
+    ("record", "struct"),
+    ("architecture", "module"),
+    ("arch", "module"),
+    ("activity", "activity"),
+    ("deployment", "deployment"),
     ("dimension", "dimension"),
     ("unit", "unit"),
 ];
@@ -323,6 +328,13 @@ impl<'a> Scanner<'a> {
                 }
             }
             let t = self.t[i];
+            // A named function inside a body: `n |> fnc fib(int v): int { … }`.
+            if self.scope() == Scope::Code && t.any(&["fnc", "fn"]) && self.ident(i + 1) {
+                if let Some(next) = self.declaration(i) {
+                    (i, start) = (next.max(i + 1), true);
+                    continue;
+                }
+            }
             start = false;
             let ends_line = self.last_on_line(i);
             if t.is("{") {
@@ -448,7 +460,8 @@ impl<'a> Scanner<'a> {
         let mut visibility = "";
         // `pub ∂ fnc main()`: a suspension mark is a modifier too.
         let mark = |k: usize| self.tok(k).is_some_and(|t| t.kind == Kind::Punct && !t.text.is_ascii());
-        while (self.tok(i)?.any(MODIFIERS) || i > first && mark(i)) && (self.ident(i + 1) || mark(i + 1)) {
+        let known = self.keyword_ahead(first).unwrap_or(first);
+        while (i < known || self.tok(i)?.any(MODIFIERS) || i > first && mark(i)) && (self.ident(i + 1) || mark(i + 1)) {
             match self.t[i].text {
                 "pub" | "export" => visibility = "public",
                 "private" | "protected" | "internal" => visibility = "private",
@@ -500,6 +513,21 @@ impl<'a> Scanner<'a> {
         };
         self.push(closer, scope, Some(id));
         Some(decl.stop + 1)
+    }
+
+    /// The `fnc`, `class` or `actor` that words on this line lead up to, so a
+    /// modifier this scanner has never heard of does not hide a declaration.
+    fn keyword_ahead(&self, first: usize) -> Option<usize> {
+        let line = self.tok(first)?.line;
+        (first..self.t.len().min(first + 8))
+            .take_while(|k| self.t[*k].line == line && (self.ident(*k) || !self.t[*k].text.is_ascii()))
+            .take_while(|k| self.t[*k].any(&["fnc", "fn"]) || !self.t[*k].any(CONTROL) && !self.t[*k].any(&["import", "type", "newtype"]))
+            .find(|k| {
+                let t = &self.t[*k];
+                let callable = ["fnc", "fn", "routine", "mtd"];
+                t.any(&callable) && (self.ident(k + 1) || self.is(k + 1, "("))
+                    || CONTAINERS.iter().any(|c| t.word(c.0)) && self.ident(k + 1) && !self.t[k + 1].any(&callable)
+            })
     }
 
     fn header(&self, first: usize, i: usize, key: Tok<'a>) -> Option<Decl> {
@@ -563,6 +591,9 @@ impl<'a> Scanner<'a> {
         }
         if self.is(i + 1, "(") {
             return self.callable(i, "method");
+        }
+        if self.ident(i + 1) && self.is(i + 2, "(") && !self.t[i + 1].any(CONTROL) {
+            return self.callable(i + 1, "method");
         }
         // `u64 x;` in a struct, or `Map<K, V> queues: {};` in a state section.
         let end = self.statement_end(i, false);
@@ -648,6 +679,13 @@ impl<'a> Scanner<'a> {
             }
             if t.is(";") || t.is("}") || t.word("end") {
                 return Some(Decl { kind, name, stop: k, closer: None });
+            }
+            // `fnc run() => void {` puts the return type after `=>`.
+            if t.is("=>") {
+                let open = (k + 1..limit.min(k + 12)).find(|j| self.is(*j, "{") || self.is(*j, ";") || self.is(*j, "("));
+                if let Some(stop) = open.filter(|j| self.is(*j, "{") && *j > k + 1 && !self.t[k + 1].any(CONTROL)) {
+                    return Some(Decl { kind, name, stop, closer: Some("}") });
+                }
             }
             // `lt=a` inside a generic argument list is not a body.
             if t.is("=>") || t.is("=") && angle == 0 {
@@ -1006,6 +1044,16 @@ fnc int <- twice(int value) begin return value * 2; end
 pub int • bare() begin return 42; end
 #[test]
 fnc or(int a): int { return a; }
+brandnew fnc later(): int { return 1 |> fnc inner(int v): int { return v; }; }
+define serial actor Tidy as
+  suspends receive(int n): void { }
+end
+declare actor Out;
+define external mtd (Out w) init(): void { return; }
+gpu fnc launch(int n) => void { return; }
+define activity Pay as
+  charge(int cents) -> int { return cents; }
+end
 fnc twice2 = |int x|: int -> x * 2;
 pub fnc main(): int { return 0; }
 "#,
@@ -1027,8 +1075,16 @@ pub fnc main(): int { return 0; }
             ("function", "twice", 18, 18),
             ("function", "bare", 19, 19),
             ("function", "or", 21, 21),
-            ("function", "twice2", 22, 22),
-            ("function", "main", 23, 23),
+            ("function", "later", 22, 22),
+            ("function", "later.inner", 22, 22),
+            ("actor", "Tidy", 23, 25),
+            ("method", "Tidy.receive", 24, 24),
+            ("actor", "Out", 26, 26),
+            ("function", "init", 27, 27),
+            ("function", "launch", 28, 28),
+            ("method", "Pay.charge", 30, 30),
+            ("function", "twice2", 32, 32),
+            ("function", "main", 33, 33),
         ] {
             assert!(got.contains(&want), "{want:?} not in {got:#?}");
         }

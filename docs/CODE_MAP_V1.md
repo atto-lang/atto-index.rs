@@ -31,12 +31,13 @@ import. `relations` refuses a name declared in more than 50 places and asks for
 `file.atto:LINE`.
 
 Checked on 31 December 2026 against seven Atto projects, 3,618 files. The scan
-found 7,847 of 7,868 declarations that an independent pattern found; the rest
-are in conformance fixtures, mostly malformed or nested on purpose. In files the
-compiler accepts it saw all but 4 of 1,404 compiler functions (names the
-compiler generates aside) and all but 24 of 879 called names. Text and regex
+found 8,113 of 8,131 declarations that a separate line pattern found: all 986 in
+the six projects, and all but 18 in the conformance fixtures, mostly malformed
+or forward declarations. In files the compiler accepts it saw all but 1 of 1,404
+compiler functions (names the compiler generates aside) and all but 24 of 879
+called names. Text and regex
 search returned the same line counts as ripgrep on 24 of 24 queries. Queries
-took 8 to 27 ms, `about` 0.1 to 0.3 s, usually less than a second with Git.
+took 10 to 31 ms, and `about` with Git 0.1 to 0.9 s.
 Whether a name match points at the right declaration was not measured.
 
 The deadlock relation reports cycles to inspect, not proven deadlocks. These
