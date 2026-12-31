@@ -260,6 +260,13 @@ pub fn answer(ix: &Index<'_>, question: &str, target: Option<&str>, limit: usize
             let from = format!("{SITE} SELECT * FROM ({sql}) WHERE ?1 IS NULL OR unit=?1 OR substr(unit,1,length(rtrim(?1,'/'))+1)=rtrim(?1,'/')||'/' OR function=?1 OR function LIKE '%.'||?1");
             let total = ix.all(&format!("SELECT count(*) n FROM ({from})"), &[&target])?;
             let total = total.first().and_then(|r| r.get("n")).and_then(Value::as_i64).unwrap_or(0);
+            if total == 0 && target.is_some() {
+                // A mistyped target must not read as a clean result.
+                let known = ix.all("SELECT 1 FROM units u WHERE u.path=?1 OR substr(u.path,1,length(rtrim(?1,'/'))+1)=rtrim(?1,'/')||'/' UNION ALL SELECT 1 FROM op_functions_v1 WHERE name=?1 OR name LIKE '%.'||?1 LIMIT 1", &[&target])?;
+                if known.is_empty() {
+                    return Err(format!("no indexed file, directory or function named {t:?}"));
+                }
+            }
             let bound = limit as i64;
             let rows: Vec<Value> = ix.all(&format!("{from} LIMIT ?2"), &[&target, &bound])?.into_iter().map(tidy).collect();
             json!({"total": total, "truncated": total > bound, "rows": rows})

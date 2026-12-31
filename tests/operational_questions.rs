@@ -105,7 +105,7 @@ fn answers_point_at_the_right_lines() {
     assert_eq!(raised["result"]["rows"][0]["line"], 4);
     assert_eq!(first("who-catches", Some("fetch"))["disposition"], "empty");
     // A target narrows by function, file or directory.
-    for (target, n) in [("fetch", 1), ("main", 0), ("src", 1), ("src/", 1), ("src/app.atto", 1), ("sr", 0)] {
+    for (target, n) in [("fetch", 1), ("main", 0), ("src", 1), ("src/", 1), ("src/app.atto", 1)] {
         assert_eq!(ask(&s, "dependencies", Some(target))["result"]["total"], n, "{target}");
     }
 }
@@ -162,10 +162,13 @@ fn updates_removals_and_backfill_leave_no_stale_rows() {
 
 #[test]
 fn bad_requests_are_refused() {
-    let s = store(&[]);
+    let s = store(&[unit("src/app.atto", APP, true)]);
     let call = |tool: &str, args: Value| atto_index::mcp::call_tool(&s, None, tool, &args);
     assert!(call("atto_index_answer", json!({"question": "nope"})).is_err());
     assert!(call("atto_index_answer", json!({"question": "callers"})).is_err());
+    for typo in ["sr", "fetchh", "src/ap"] {
+        assert!(call("atto_index_answer", json!({"question": "logs", "target": typo})).is_err(), "{typo}");
+    }
     assert!(call("atto_index_questions", json!({"audience": "cats"})).is_err());
     assert!(call("atto_index_match_log", json!({"message": " "})).is_err());
     assert_eq!(call("atto_index_questions", json!({})).unwrap()["total"], 40);
