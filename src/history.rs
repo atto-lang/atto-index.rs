@@ -23,7 +23,8 @@
 //! scrubbed environment of `pr.rs`, validated refs, no shell, plumbing
 //! commands only, and hooks, fsmonitor, external diff and textconv disabled.
 //! `history.sqlite` is a derived cache: deleting it loses nothing that
-//! `hist update` cannot rebuild from git.
+//! `hist update` cannot rebuild from git, except resolutions captured by
+//! `hist record-resolution` (see [`crate::history_merge`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -64,8 +65,13 @@ pub fn default_db(root: &Path) -> PathBuf {
 
 // ---------------------------------------------------------------- git ----
 
-fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
+fn git_output(
+    repo: &Path,
+    env: &[(&'static str, std::ffi::OsString)],
+    args: &[&str],
+) -> Result<crate::process::Output> {
     let mut cmd = crate::pr::git_command(repo);
+    cmd.envs(env.iter().map(|(k, v)| (k, v)));
     cmd.args([
         "-c",
         if cfg!(windows) {
@@ -88,6 +94,36 @@ fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
         crate::process::STDERR_LIMIT,
     )
     .map_err(|e| format!("git {sub}: {e}"))?;
+    if o.stdout_truncated {
+        return Err(format!(
+            "git {sub} output exceeded {} bytes; history update refused rather than recording a partial diff",
+            crate::process::DEFAULT_STDOUT_LIMIT
+        ));
+    }
+    Ok(o)
+}
+
+/// Exit code and stdout, for commands whose nonzero codes are answers.
+pub(crate) fn git_exec(
+    repo: &Path,
+    env: &[(&'static str, std::ffi::OsString)],
+    args: &[&str],
+) -> Result<(i32, Vec<u8>)> {
+    let o = git_output(repo, env, args)?;
+    Ok((o.code.unwrap_or(-1), o.stdout))
+}
+
+fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    git_bytes_in(repo, &[], args)
+}
+
+fn git_bytes_in(
+    repo: &Path,
+    env: &[(&'static str, std::ffi::OsString)],
+    args: &[&str],
+) -> Result<Vec<u8>> {
+    let sub = args.first().copied().unwrap_or("git");
+    let o = git_output(repo, env, args)?;
     if o.code != Some(0) {
         let stderr = o.stderr_lossy();
         let first = stderr.lines().next().unwrap_or("");
@@ -95,12 +131,6 @@ fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
             "git {sub} failed (exit {}){}{first}",
             o.code.unwrap_or(-1),
             if first.is_empty() { "" } else { ": " }
-        ));
-    }
-    if o.stdout_truncated {
-        return Err(format!(
-            "git {sub} output exceeded {} bytes; history update refused rather than recording a partial diff",
-            crate::process::DEFAULT_STDOUT_LIMIT
         ));
     }
     Ok(o.stdout)
@@ -393,6 +423,18 @@ pub fn parse_diff(out: &[u8]) -> Result<Vec<FilePatch>> {
 }
 
 fn diff(repo: &Path, from: Option<&str>, to: &str, copies: bool) -> Result<Vec<FilePatch>> {
+    diff_with(repo, &[], from, to, copies, None)
+}
+
+/// `diff` with extra environment, optionally limited to one literal path.
+pub(crate) fn diff_with(
+    repo: &Path,
+    env: &[(&'static str, std::ffi::OsString)],
+    from: Option<&str>,
+    to: &str,
+    copies: bool,
+    path: Option<&str>,
+) -> Result<Vec<FilePatch>> {
     let mut args = vec![
         "diff-tree",
         "-r",
@@ -423,7 +465,52 @@ fn diff(repo: &Path, from: Option<&str>, to: &str, copies: bool) -> Result<Vec<F
             args.push(to);
         }
     }
-    parse_diff(&git_bytes(repo, &args)?)
+    let literal = path.map(|p| format!(":(top,literal){p}"));
+    if let Some(p) = &literal {
+        args.push("--");
+        args.push(p);
+    }
+    parse_diff(&git_bytes_in(repo, env, &args)?)
+}
+
+/// Hunks of one path from `from` to `head`. None when `from` is not in
+/// `head`'s history or the path has no line mapping (deleted, binary).
+pub(crate) fn path_hunks(
+    repo: &Path,
+    from: &str,
+    head: &str,
+    path: &str,
+) -> Result<Option<Vec<Hunk>>> {
+    if !commit_exists(repo, from)
+        || git_exec(repo, &[], &["merge-base", "--is-ancestor", from, head])?.0 != 0
+    {
+        return Ok(None);
+    }
+    Ok(match diff_with(repo, &[], Some(from), head, false, Some(path))?.pop() {
+        None => Some(vec![]),
+        Some(p) if p.new_path.is_none() || p.binary || p.unsupported => None,
+        Some(p) => Some(p.hunks),
+    })
+}
+
+/// Hunk positions of a single-file `-U0` patch. Content lines always start
+/// with `+`, `-` or a backslash, so `@@` can only open a header.
+pub(crate) fn hunk_headers(patch: &[u8]) -> Result<Vec<Hunk>> {
+    patch
+        .split(|b| *b == b'\n')
+        .filter(|l| l.starts_with(b"@@ "))
+        .map(|l| {
+            let (old_start, old_len, new_start, new_len) =
+                parse_hunk_header(&String::from_utf8_lossy(l)).ok_or("malformed hunk header")?;
+            Ok(Hunk {
+                old_start,
+                old_len,
+                new_start,
+                new_len,
+                whitespace_only: false,
+            })
+        })
+        .collect()
 }
 
 /// Paths a commit marks `linguist-generated` in its own `.gitattributes`.
@@ -697,6 +784,9 @@ impl HistoryStore {
             }
             if create {
                 self.conn.execute_batch(DDL).map_err(err)?;
+                self.conn
+                    .execute_batch(crate::history_merge::DDL)
+                    .map_err(err)?;
             }
             return Ok(());
         }
@@ -704,6 +794,9 @@ impl HistoryStore {
             return Err("not a history store".into());
         }
         self.conn.execute_batch(DDL).map_err(err)?;
+        self.conn
+            .execute_batch(crate::history_merge::DDL)
+            .map_err(err)?;
         self.conn
             .execute(
                 "INSERT INTO meta(key, value) VALUES ('schema', ?1)",
@@ -722,6 +815,10 @@ impl HistoryStore {
             .map_err(err)
     }
 
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     /// Raw connection for tests and read-only diagnostics.
     pub fn conn(&self) -> &Connection {
         &self.conn
@@ -736,6 +833,8 @@ pub struct UpdateOptions {
     pub rev: String,
     pub max_commits: usize,
     pub generated: Vec<String>,
+    /// Merges to reconstruct in this run, newest first; 0 turns it off.
+    pub max_merges: usize,
 }
 
 impl UpdateOptions {
@@ -746,6 +845,7 @@ impl UpdateOptions {
             rev: "HEAD".into(),
             max_commits: DEFAULT_MAX_COMMITS,
             generated: Vec::new(),
+            max_merges: crate::history_merge::DEFAULT_MAX_MERGES,
         }
     }
 }
@@ -777,7 +877,25 @@ fn seams_of(h: &Hunk) -> Vec<SeamRow> {
     }
 }
 
+/// Ingest new first-parent commits, then reconstruct merges not seen before.
 pub fn update(opts: &UpdateOptions) -> Result<Value> {
+    let mut report = update_commits(opts)?;
+    let head = report["head"].as_str().unwrap_or_default().to_string();
+    let mut store = HistoryStore::open(&opts.db)?;
+    report["merges"] =
+        crate::history_merge::update_merges(&mut store, &opts.repo, &head, opts.max_merges)?;
+    // A shallow boundary looks like a root commit that added every file.
+    let shallow = git_text(&opts.repo, &["rev-parse", "--is-shallow-repository"])?;
+    report["shallow"] = json!(shallow.trim() == "true");
+    if report["shallow"] == true {
+        report["warning"] = json!(
+            "shallow clone: commits before its boundary are missing and the boundary commit is recorded as adding every line; run `git fetch --unshallow`, delete history.sqlite (this drops captured resolutions) and update again"
+        );
+    }
+    Ok(report)
+}
+
+fn update_commits(opts: &UpdateOptions) -> Result<Value> {
     if opts.max_commits == 0 || opts.max_commits > MAX_COMMITS_LIMIT {
         return Err(format!("max commits must be in 1..={MAX_COMMITS_LIMIT}"));
     }
@@ -1049,7 +1167,7 @@ pub fn parse_range(spec: &str) -> Result<(String, Option<(i64, i64)>)> {
     Ok((spec.to_string(), None))
 }
 
-fn check_path(path: &str) -> Result<()> {
+pub(crate) fn check_path(path: &str) -> Result<()> {
     if path.is_empty()
         || path.len() > 4096
         || path.starts_with('/')
@@ -1129,6 +1247,25 @@ fn lost_in_path(store: &HistoryStore, path: &str) -> Result<i64> {
 
 /// Proximity-channel suspects for `path:line` at the indexed HEAD.
 pub fn suspects(store: &HistoryStore, q: &SuspectsQuery) -> Result<Value> {
+    rank(store, q, None)
+}
+
+/// Weight of what a resolution did, on top of its distance (placeholders,
+/// like the weights above). Keeping one side is the least suspicious.
+fn resolution_weight(outcome: &str, outside: bool) -> i64 {
+    match outcome {
+        "edited" | "markers_committed" => 4,
+        "rewritten" | "dropped" => 3,
+        "base" => 2,
+        "both" => 1,
+        _ if outside => 3,
+        _ => 0,
+    }
+}
+
+/// `repo` enables the resolution channel, which maps recorded resolutions to
+/// the indexed HEAD with git.
+fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<Value> {
     if !(0..=MAX_RADIUS).contains(&q.radius) {
         return Err(format!("radius must be in 0..={MAX_RADIUS}"));
     }
@@ -1253,6 +1390,35 @@ pub fn suspects(store: &HistoryStore, q: &SuspectsQuery) -> Result<Value> {
     }
     drop(st);
 
+    let mut resolution_state = "unavailable: needs the repository";
+    if let (Some(repo), Some(h)) = (repo, head.as_deref()) {
+        let (found, partial) =
+            crate::history_merge::near(store, repo, h, &q.path, q.line, q.radius)?;
+        resolution_state = if partial {
+            "partial: only the newest commits with recorded resolutions of this file"
+        } else {
+            "used"
+        };
+        for n in found.into_iter().filter(|n| allowed(&n.sha)) {
+            let mut json = n.json;
+            json["channel"] = json!("resolution");
+            json["distance"] = json!(n.distance);
+            // A side discarded for the whole file is near every line of it.
+            let proximity = n
+                .distance
+                .map_or(0, |d| W_PROXIMITY * (q.radius + 1 - d));
+            let weight = resolution_weight(&n.outcome, n.outside);
+            reasons.push(Reason {
+                sha: n.sha,
+                committed_at: n.committed_at,
+                is_merge: n.is_merge,
+                base: proximity + weight,
+                terms: json!({"proximity": proximity, "resolution": weight}),
+                json,
+            });
+        }
+    }
+
     let mut by: BTreeMap<String, Vec<Reason>> = BTreeMap::new();
     for r in reasons {
         by.entry(r.sha.clone()).or_default().push(r);
@@ -1266,9 +1432,15 @@ pub fn suspects(store: &HistoryStore, q: &SuspectsQuery) -> Result<Value> {
         let mut terms = best.terms.clone();
         terms["additional_reasons"] = json!(extra);
         let mut gaps = Vec::new();
-        if best.is_merge {
+        // Resolution detail only; the proximity hunks stay under `reasons`.
+        let resolution: Vec<Value> = rs
+            .iter()
+            .filter(|r| r.json["channel"] == "resolution")
+            .map(|r| r.json["outcome"].clone())
+            .collect();
+        if best.is_merge && resolution.is_empty() {
             gaps.push(json!(
-                "merge commit: hunks are its first-parent diff; resolution analysis is H2"
+                "merge commit: hunks are its first-parent diff; no recorded resolution near this line"
             ));
         }
         out.push((
@@ -1282,7 +1454,7 @@ pub fn suspects(store: &HistoryStore, q: &SuspectsQuery) -> Result<Value> {
                 "committed_at": best.committed_at,
                 "is_merge": best.is_merge,
                 "reasons": rs.iter().map(|r| r.json.clone()).collect::<Vec<_>>(),
-                "merge_resolution": null,
+                "merge_resolution": if resolution.is_empty() { Value::Null } else { json!(resolution) },
                 "gaps": gaps,
             }),
         ));
@@ -1308,6 +1480,7 @@ pub fn suspects(store: &HistoryStore, q: &SuspectsQuery) -> Result<Value> {
         "indexed_head": head,
         "channels": {
             "proximity": "used",
+            "resolution": resolution_state,
             "same_entity": "unavailable: needs compiler facts (H1)",
             "upstream": "unavailable: needs compiler facts (H1)",
         },
@@ -1415,7 +1588,8 @@ pub fn suspects_in_repo(r: &SuspectsRequest<'_>) -> Result<Value> {
                 .ok_or("history store has no indexed HEAD")?;
             let out = git_text(
                 r.repo,
-                &["rev-list", "--first-parent", &head, "--not", &base],
+                // Not first-parent: resolutions also sit on merged branches.
+                &["rev-list", &head, "--not", &base],
             )?;
             let set: HashSet<String> = out
                 .lines()
@@ -1425,7 +1599,7 @@ pub fn suspects_in_repo(r: &SuspectsRequest<'_>) -> Result<Value> {
             Some((rev.to_string(), set))
         }
     };
-    let mut v = suspects(
+    let mut v = rank(
         &store,
         &SuspectsQuery {
             path,
@@ -1434,6 +1608,7 @@ pub fn suspects_in_repo(r: &SuspectsRequest<'_>) -> Result<Value> {
             limit: r.limit,
             since,
         },
+        Some(r.repo),
     )?;
     annotate_staleness(r.repo, &mut v);
     Ok(v)

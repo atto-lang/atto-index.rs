@@ -560,6 +560,7 @@ fn tool_response(result: Result<Value>) -> Value {
 
 const HIST_SUSPECTS: &str = "atto_index_hist_suspects";
 const HIST_SEAMS: &str = "atto_index_hist_seams";
+const HIST_RESOLUTIONS: &str = "atto_index_hist_resolutions";
 const ABOUT: &str = "atto_index_about";
 
 fn hist_tools() -> Vec<Value> {
@@ -570,6 +571,9 @@ fn hist_tools() -> Vec<Value> {
         json!({"name": HIST_SEAMS,
             "description": "Seams currently anchored in a file or line range (PATH or PATH:A-B), with the commit and hunk that made each.",
             "inputSchema": s(&[("range","string","PATH or PATH:A-B"),("limit","integer","max seams (default 200)")], &["range"])}),
+        json!({"name": HIST_RESOLUTIONS,
+            "description": "How merge, rebase and cherry-pick conflicts were resolved: ours, theirs, both, base, dropped, rewritten, or markers_committed, plus edits a clean merge does not explain (outside_conflict). Merges are reconstructed with git merge-tree, so outcomes are certainty MAY; rebases appear only if captured with `atto-index hist record-resolution`.",
+            "inputSchema": s(&[("merge","string","only this commit"),("path","string","only this file"),("outcome","string","only this outcome"),("limit","integer","max regions (default 50)")], &[])}),
     ]
 }
 
@@ -593,7 +597,18 @@ fn hist_call(opts: &ServeOptions, name: &str, a: &Value) -> Result<Value> {
             Some(_) => Err(format!("'{k}' must be a string")),
         }
     };
-    if name == HIST_SUSPECTS {
+    if name == HIST_RESOLUTIONS {
+        crate::history_merge::resolutions_in_repo(
+            root,
+            &db,
+            &crate::history_merge::ResolutionsQuery {
+                merge: optional_text("merge")?,
+                path: optional_text("path")?,
+                outcome: optional_text("outcome")?,
+                limit: num(a, "limit", crate::history_merge::DEFAULT_LIMIT),
+            },
+        )
+    } else if name == HIST_SUSPECTS {
         crate::history::suspects_in_repo(&crate::history::SuspectsRequest {
             repo: root,
             db: &db,
@@ -703,7 +718,7 @@ fn available_tools(allow_pr: bool, has_root: bool) -> Value {
 // database or performing opt-in refresh. Nested future schemas require
 // their own validation; this is not a general JSON Schema implementation.
 fn admit_tool(catalog: &Value, name: &str, args: &Value) -> Result<()> {
-    if (name == HIST_SUSPECTS || name == HIST_SEAMS)
+    if [HIST_SUSPECTS, HIST_SEAMS, HIST_RESOLUTIONS].contains(&name)
         && !catalog
             .as_array()
             .is_some_and(|entries| entries.iter().any(|entry| entry["name"].as_str() == Some(name)))
@@ -1086,7 +1101,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                         let query = crate::aql::parse(crate::aql::Service::Index, crate::aql::query_text(&args)?)?;
                         admit_tool(&catalog, &query.name, &query.args)?;
                     }
-                    if name == HIST_SUSPECTS || name == HIST_SEAMS {
+                    if [HIST_SUSPECTS, HIST_SEAMS, HIST_RESOLUTIONS].contains(&name.as_str()) {
                         return hist_call(&opts, &name, &args);
                     }
                     if name == "atto_index_pr" {

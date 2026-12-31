@@ -1,6 +1,6 @@
 # Change history, diff boundaries and conflict resolutions (RFC)
 
-**Status: proposal. Milestone H0 is implemented in draft PR #212 (not merged); nothing else in this document is implemented.** [ACCEPTANCE.md](ACCEPTANCE.md) places "semantic history" and "embeddings" beyond 1.0; this RFC describes what they would be, so that 1.0 work does not close doors on them. All tooling proposed here is Rust, under the organization's Rust-first rule.
+**Status: H0 is implemented (#212), and so is the git-only part of H2 (see [What H2 implements](#what-h2-implements)). H1, H3 and H4 are proposals.** [ACCEPTANCE.md](ACCEPTANCE.md) places "semantic history" and "embeddings" beyond 1.0; this RFC describes what they would be, so that 1.0 work does not close doors on them. All tooling proposed here is Rust, under the organization's Rust-first rule.
 
 **Relationship to other work.** This RFC extends [SEMANTIC_HISTORY_V1.md](SEMANTIC_HISTORY_V1.md) (merged in #194), which proposes `atto index hist <path-or-qname>`: walk first-parent history and report the revisions where a function's behavioural fingerprint changed, with a delta class. That note's `hist` is the function-level query here (`hist fn`); this RFC adds line seams, a persistent store, conflict-resolution records and a statistical layer around it, and uses its command name and delta classes. The embedding parts reuse the vector contract and `jev` rank fusion already on main (#206–#208, [VECTORS_JEV.md](VECTORS_JEV.md)) rather than defining a second one, and pick up learned embeddings when the provider work in draft #54 lands.
 
@@ -161,6 +161,20 @@ For a merge commit `M` with parents `P1`, `P2`:
 
 Reconstruction is approximate. The original merge may have used a different Git version, strategy, `-X` options, rename limits or merge drivers. The store records what it used (`git_version`, `options`); when the reconstructed tree's conflict-free files do not agree with `M` in ways a resolution cannot explain, `fidelity` is `unknown` and the outcomes are `unknown`, never guessed. Octopus merges are recorded as `unknown`.
 
+### What H2 implements
+
+`src/history_merge.rs`. It differs from the sketch above in these ways:
+
+- **Every reachable two-parent merge is analyzed**, not only first-parent ones. Conflicts are mostly resolved when main is merged into a branch, and first-parent history never shows those commits.
+- **Two more outcomes.** `edited` is a change outside every conflict that the automatic merge does not explain. `markers_committed` is a conflict committed with its markers. When a whole file equals one parent although git merged it cleanly to something else, the row is `ours` or `theirs` with `outside_conflict = 1`: the other side's change was discarded.
+- **Captures have their own table** (`captures`), because a rebase has no merge commit. The next `hist update` links a capture to its commit: a merge by its parents, a replayed commit by the resolved blobs it introduced.
+- **`fidelity = unknown`** covers octopus merges and merges `merge-tree` cannot redo (unrelated histories, a shallow boundary). It does not try to detect that the original merge used other options, so every outcome is `MAY`.
+- **Merge drivers.** `merge-tree` would run a configured `merge.*.driver`, so repositories that configure one are not analyzed, and the report says so.
+- **No objects are written to the repository**; reconstructed trees go to a scratch object directory.
+- **`hist suspects`** has a `resolution` channel: regions are carried from their commit to the indexed HEAD by one diff per commit, for the newest 50 commits with a recorded resolution of that file. Weights are placeholders like the others.
+
+Still open in H2: following up `pr`'s semantic conflicts (needs compiler facts), divergence history, the rerere import, `patch-id` identity, squash candidates from PR refs, and JSONL export of captures. Until that export exists, deleting `history.sqlite` loses captured resolutions.
+
 ### Rebases, squashes and rewritten history
 
 After a rebase the conflict is gone from history, so it has to be captured when it happens:
@@ -299,9 +313,9 @@ The statistical layer earns a default-on place only by beating the structural ra
 
 | Milestone | Scope | Depends on |
 | --- | --- | --- |
-| H0 | `history.sqlite`, hunks, seams, carried anchors, `suspects` by proximity, `seams` (implemented in draft #212) | git only |
+| H0 | `history.sqlite`, hunks, seams, carried anchors, `suspects` by proximity, `seams` (implemented, #212) | git only |
 | H1 | Entity mapping from the `pr` blob cache, `hist fn`, same-entity and upstream (`slice`) channels | compiler facts |
-| H2 | Merge reconstruction, resolution outcomes, evil-merge edits, semantic-conflict follow-up, `record-resolution`, patch-id identity | H0 |
+| H2 | Merge reconstruction, resolution outcomes, evil-merge edits, `record-resolution` (implemented); semantic-conflict follow-up, patch-id identity (open) | H0 |
 | H3 | Fix labels, SZZ, co-change, the evaluation harness and baseline numbers | H1 |
 | H4 | `hist_vectors` for hunks and resolution regions on main's vector contract; `hist similar`; `jev` fusion in `suspects`; measured against H3 | H3 (learned embeddings later, via #54) |
 
