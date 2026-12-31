@@ -7,5 +7,5 @@ MCP tool: `execute_aql` with `{"query":"call ...\nkey = ..." }`. Use the same CL
 
 ## Service-specific parser contract
 
-Index also admits `atto_index_paths`, `atto_index_related`, `atto_index_slice`, `atto_index_observed_slice`, `atto_index_effects`, and `atto_index_explain_non_execution`. The independent model checks the explicit typed fields, service scope, required arguments, and limits; runtime-dependent direction/selector validation remains with the service.
+Index also admits `atto_index_paths`, `atto_index_related`, `atto_index_slice`, `atto_index_observed_slice`, `atto_index_effects`, `atto_index_questions`, `atto_index_answer`, `atto_index_match_log`, `atto_index_runs`, `atto_index_run_diff`, `atto_index_run_function`, and `atto_index_explain_non_execution`. The independent model checks the explicit typed fields, service scope, required arguments, and limits; runtime-dependent direction/selector validation remains with the service.
 The shared grammar is the same, but each repository's reference table intentionally reflects its own service extensions. Text limits count UTF-8 bytes, not Unicode scalar values or UTF-16 code units. The finite JS model is a parser-table oracle, not proof of SQL execution or backend parity.

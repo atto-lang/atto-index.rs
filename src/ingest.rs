@@ -585,6 +585,8 @@ fn retain_function_rows(tx:&rusqlite::Transaction<'_>,p:&PreparedUnit,generation
     retain_local_bundle(tx,uid,unit)?;
     // Reconcile against all members, including removed declarations and unchanged callers.
     let diagnostics = crate::diagnostics::ingest(tx, uid, unit, Some(&p.source), &digest)?;
+    crate::code_map::index_unit(tx,uid,&unit.path,Some(&p.source))?;
+    crate::signals::index_unit(tx,uid,&unit.path,Some(&p.source))?;
     Ok(Some(rows + diagnostics))
 }
 
@@ -635,7 +637,10 @@ fn insert_unit(
     retain_local_bundle(tx, uid, unit)?;
     let diagnostics = crate::diagnostics::ingest(tx, uid, unit, source, &receipt)?;
     if let Some(receipts)=function_receipts(unit)?{save_function_receipts(tx,uid,&receipts)?;}
-    Ok(diagnostics + insert_records(tx,unit,uid,generation)?)
+    let rows=insert_records(tx,unit,uid,generation)?;
+    crate::code_map::index_unit(tx,uid,u,source)?;
+    crate::signals::index_unit(tx,uid,u,source)?;
+    Ok(diagnostics + rows)
 }
 fn insert_records(tx:&rusqlite::Transaction<'_>,unit:&Unit,uid:i64,generation:i64)->Result<usize>{
     let u=unit.path.as_str();

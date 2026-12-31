@@ -6,6 +6,12 @@ function check(source) {
   const expected = {
     Coverage: {list_coverage_maps:{after:"Cursor?",limit:"Limit?"},coverage_summary:{map_id:"Digest!"},find_uncovered_sites:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"},find_tests_covering:{map_id:"Digest!",semantic_id:"Text!",after:"Cursor?",limit:"Limit?"}},
     Index:{
+      atto_index_runs:{run:"Text?",limit:"Limit?"},
+      atto_index_run_diff:{before:"Text?",after:"Text?",limit:"Limit?"},
+      atto_index_run_function:{target:"Text!",run:"Text?"},
+      atto_index_questions:{audience:"Text?"},
+      atto_index_answer:{question:"Text!",target:"Text?",limit:"Limit?"},
+      atto_index_match_log:{message:"Text!",limit:"Limit?"},
       atto_index_escape_explain:{owner:"Text!",allocation_id:"Digest!",boundary:"EscapeBoundary!"},
       atto_index_fault_localization:{map_id:"Digest!",limit:"Limit?"},
       atto_index_site_test_evidence:{map_id:"Digest!",semantic_id:"Text!",after:"Cursor?",limit:"Limit?"},

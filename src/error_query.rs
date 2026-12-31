@@ -2,7 +2,7 @@
 use crate::{
     error_call_sidecar::{Boundary, CallLink, HandlerCandidate, PathEnd},
     error_inventory_store,
-    error_site_sidecar::{Profile, SiteKey},
+    error_site_sidecar::{Kind, Profile, SiteKey},
     store::Store,
     Result,
 };
@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 const MAX_RESPONSE: usize = 256 * 1024;
 pub const TOOL: &str = "atto_index_error_flow";
 
-const OPS: [&str; 20] = [
+const OPS: [&str; 23] = [
     "snapshot",
     "sites",
     "origins",
@@ -21,8 +21,11 @@ const OPS: [&str; 20] = [
     "origin_calls",
     "destinations",
     "sources",
+    "catch_origins",
     "handlers",
     "witness",
+    "catch_witness",
+    "coverage_gaps",
     "path_snapshot",
     "path_summary",
     "path_witnesses",
@@ -38,13 +41,13 @@ const BASE_FIELDS: [&str; 3] = ["op", "unit", "profile"];
 fn fields_for(op: &str) -> Result<&'static [&'static str]> {
     match op {
         "snapshot" => Ok(&[]),
-        "sites" => Ok(&["generation", "graph_sha256", "offset", "limit"]),
+        "sites" | "coverage_gaps" => Ok(&["generation", "graph_sha256", "offset", "limit"]),
         "origins" | "call_origins" | "selected_call" | "callers" | "origin_calls"
-        | "destinations" | "sources" => {
+        | "destinations" | "sources" | "catch_origins" => {
             Ok(&["generation", "graph_sha256", "site", "offset", "limit"])
         }
         "handlers" => Ok(&["generation", "graph_sha256", "site", "depth", "paths"]),
-        "witness" => Ok(&["generation", "graph_sha256", "site", "origin"]),
+        "witness" | "catch_witness" => Ok(&["generation", "graph_sha256", "site", "origin"]),
         "obligation_snapshot" => Ok(&[
             "generation",
             "graph_sha256",
@@ -112,10 +115,10 @@ fn required_for(op: &str) -> Vec<&'static str> {
     if op != "snapshot" {
         keys.extend(["generation", "graph_sha256"]);
     }
-    if !matches!(op, "snapshot" | "sites") {
+    if !matches!(op, "snapshot" | "sites" | "coverage_gaps") {
         keys.push("site");
     }
-    if op == "witness" {
+    if matches!(op, "witness" | "catch_witness") {
         keys.push("origin");
     }
     if matches!(
@@ -172,7 +175,7 @@ fn schema_branches() -> Vec<Value> {
 }
 
 pub fn tool() -> Value {
-    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); witness requires call site and origin. Path_snapshot discovers a declaration/boundary path digest under the parent graph pin; path_summary, path_witnesses and path_channel_witnesses require that digest. Channel witnesses preserve distinct sets of THROW, RAISE and ERR, not event order or discharge. Path_event_witnesses selects a wire-local event_node discovered in path_snapshot; requires the same wire digest. Sparse_obligation_snapshot discovers the sparse child under path_sha256; sparse_obligation_witnesses requires the child wire_sha256. Obligation_snapshot discovers the dense child under wire_sha256; obligation_findings requires obligation_sha256. Distinct schemas, never interchangeable. Witnesses are shortest structural candidates, not exhaustive paths or feasible traces. Candidates are not actual execution, coverage or recovery proofs.",
+    json!({"name":TOOL,"description":"Query a persisted partial error inventory. Start with snapshot, then pass its generation and graph_sha256 to every other operation. Use sites to discover opaque site keys. origins/callers require a declaration root; call_origins/selected_call require a call site; origin_calls/handlers require explicit failure origins; destinations/sources query lexical candidates (sources requires catch); catch_origins returns conditional ordinary-throw candidates through direct local calls and requires a catch; witness requires call site and origin; catch_witness requires catch site and ordinary throw origin and returns a conditional direct-only chain; coverage_gaps lists unresolved semantic evidence. Path_snapshot discovers a declaration/boundary path digest under the parent graph pin; path_summary, path_witnesses and path_channel_witnesses require that digest. Channel witnesses preserve distinct sets of THROW, RAISE and ERR, not event order or discharge. Path_event_witnesses selects a wire-local event_node discovered in path_snapshot; requires the same wire digest. Sparse_obligation_snapshot discovers the sparse child under path_sha256; sparse_obligation_witnesses requires the child wire_sha256. Obligation_snapshot discovers the dense child under wire_sha256; obligation_findings requires obligation_sha256. Distinct schemas, never interchangeable. Witnesses are shortest structural candidates, not exhaustive paths or feasible traces. Candidates are not actual execution, coverage or recovery proofs.",
       "inputSchema":{"type":"object","additionalProperties":false,
         "properties":{
           "op":{"type":"string","enum":OPS},
@@ -280,7 +283,10 @@ pub(crate) fn admit_args(a: &Value) -> Result<()> {
     let obj = a.as_object().ok_or("error flow arguments must be object")?;
     let op = text(a, "op")?;
     let extras = fields_for(op)?;
-    if obj.keys().any(|k| !BASE_FIELDS.contains(&k.as_str()) && !extras.contains(&k.as_str())) {
+    if obj
+        .keys()
+        .any(|k| !BASE_FIELDS.contains(&k.as_str()) && !extras.contains(&k.as_str()))
+    {
         return Err("unexpected error flow argument".into());
     }
     if required_for(op).iter().any(|k| !obj.contains_key(*k)) {
@@ -292,7 +298,12 @@ pub(crate) fn admit_args(a: &Value) -> Result<()> {
     }
     crate::facts::validate_unit_path(unit)?;
     profile(text(a, "profile")?)?;
-    for field in ["graph_sha256", "path_sha256", "wire_sha256", "obligation_sha256"] {
+    for field in [
+        "graph_sha256",
+        "path_sha256",
+        "wire_sha256",
+        "obligation_sha256",
+    ] {
         if obj.contains_key(field) {
             digest(text(a, field)?)?;
         }
@@ -417,6 +428,36 @@ pub fn query(store: &Store, a: &Value) -> Result<Value> {
             json!({
             "key":key_json(&s.key),"kind":format!("{:?}",s.kind),"function_name":s.function_name,"arity":s.arity})
         })?,
+        "coverage_gaps" => {
+            // Lexical sidecars are partial even when every listed call has
+            // a selected declaration. The absence of a row is not coverage.
+            let gaps: Vec<_> = g
+                .lexical()
+                .sites()
+                .into_iter()
+                .filter_map(|s| {
+                    let reason = match s.kind {
+                        Kind::Throw | Kind::Raise | Kind::Panic => "NOMINAL_ORIGIN_UNVERIFIED",
+                        Kind::Catch => "NOMINAL_HANDLER_AND_ACTIVATION_UNVERIFIED",
+                        Kind::CallGap => "CALL_CONTEXT_OR_OPERAND_UNVERIFIED",
+                        Kind::TrapGap => "TRAP_CONVERSION_AND_OBLIGATION_UNVERIFIED",
+                        Kind::RecoverGap => "RECOVERY_BOUNDARY_UNVERIFIED",
+                        Kind::AwaitGap => "AWAIT_JOIN_OUTCOME_UNVERIFIED",
+                        Kind::TaskGap => "TASK_DOMAIN_AND_OUTCOME_UNVERIFIED",
+                        Kind::DeferGap | Kind::Finally => "CLEANUP_ROUTE_UNVERIFIED",
+                        Kind::Gap => "UNSUPPORTED_SITE",
+                        _ => return None,
+                    };
+                    Some((s.key, reason))
+                })
+                .collect();
+            page(
+                gaps,
+                offset,
+                limit,
+                |(k, reason)| json!({"site":key_json(k),"reason":reason}),
+            )?
+        }
         "origins" => page(
             g.may_origins(&key(a, "site")?, h)?.origins,
             offset,
@@ -461,6 +502,17 @@ pub fn query(store: &Store, a: &Value) -> Result<Value> {
             limit,
             key_json,
         )?,
+        "catch_origins" => {
+            let mut data = page(
+                g.may_origins_for_catch(&key(a, "site")?, h)?.origins,
+                offset,
+                limit,
+                key_json,
+            )?;
+            data["nominal_match"] = json!("UNKNOWN");
+            data["conditional_on_prior_catches_declining"] = json!(true);
+            data
+        }
         "handlers" => {
             let r = g.candidate_handler_paths(
                 &key(a, "site")?,
@@ -476,6 +528,12 @@ pub fn query(store: &Store, a: &Value) -> Result<Value> {
                 }).collect::<Vec<_>>(),"end":end_label(p.end)
             })).collect();
             json!({"paths":paths,"truncated":r.truncated,"conditional_on_prior_catches_declining":true})
+        }
+        "catch_witness" => {
+            let w = g.witness_for_catch(&key(a, "site")?, &key(a, "origin")?, h)?;
+            json!({"origin":key_json(&w.origin),"links":w.links.as_ref().map(|l|l.iter().map(link_json).collect::<Vec<_>>()),
+                "witness_budget_exceeded":w.witness_budget_exceeded,
+                "nominal_match":"UNKNOWN","conditional_on_prior_catches_declining":true})
         }
         "witness" => {
             let w = g.witness_at_call(&key(a, "site")?, &key(a, "origin")?, h)?;
@@ -1068,6 +1126,19 @@ mod tests {
             .unwrap()
             .clone();
         assert_eq!(all.len(), 9);
+        let mut gaps = base.clone();
+        gaps["op"] = json!("coverage_gaps");
+        let result = query(&s, &gaps).unwrap();
+        let items = result["data"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 6);
+        assert_eq!(items[0]["reason"], "CALL_CONTEXT_OR_OPERAND_UNVERIFIED");
+        assert_eq!(
+            items[1]["reason"],
+            "TRAP_CONVERSION_AND_OBLIGATION_UNVERIFIED"
+        );
+        assert_eq!(items[5]["reason"], "AWAIT_JOIN_OUTCOME_UNVERIFIED");
+        assert_eq!(result["unknown_remainder"], true);
+        assert_eq!(result["proof_available"], false);
         for (op, idx, count) in [
             ("origins", 0, 2),
             ("call_origins", 2, 1),
@@ -1192,6 +1263,22 @@ mod tests {
         a["op"] = json!("sources");
         a["site"] = all[4]["key"].clone();
         assert_eq!(query(&s, &a).unwrap()["data"]["items"][0], all[3]["key"]);
+        a["op"] = json!("catch_origins");
+        let r = query(&s, &a).unwrap();
+        assert_eq!(r["data"]["items"][0], all[3]["key"]);
+        assert_eq!(r["data"]["candidate_count"], 1);
+        assert_eq!(r["data"]["nominal_match"], "UNKNOWN");
+        assert_eq!(r["data"]["conditional_on_prior_catches_declining"], true);
+        assert_eq!(r["unknown_remainder"], true);
+        assert_eq!(r["proof_available"], false);
+        assert_eq!(crate::mcp::call_tool(&s, None, TOOL, &a).unwrap(), r);
+        a["op"] = json!("catch_witness");
+        a["origin"] = all[3]["key"].clone();
+        let w = query(&s, &a).unwrap();
+        assert_eq!(w["data"]["links"], json!([]));
+        assert_eq!(w["data"]["nominal_match"], "UNKNOWN");
+        assert_eq!(w["unknown_remainder"], true);
+        a.as_object_mut().unwrap().remove("origin");
         a["op"] = json!("handlers");
         a["site"] = all[3]["key"].clone();
         let r = query(&s, &a).unwrap();
