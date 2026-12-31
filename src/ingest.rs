@@ -557,6 +557,8 @@ const UNIT_PROJECTIONS: &[&str] = &[
     // triggers on code_scans_v1 / code_symbols_v1 deletes.
     "code_scans_v1", "code_symbols_v1", "code_links_v1", "code_uses_v1",
     "op_scans_v1", "op_functions_v1", "op_sites_v1", "op_calls_v1",
+    // Imports this unit was checked against; save_dependencies rewrites them.
+    "unit_dependencies",
 ];
 
 #[test]
