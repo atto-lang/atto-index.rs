@@ -1,6 +1,18 @@
 name: ci
 on: [push, pull_request]
 jobs:
+  # Separate from the model checks so neither can hide a failure in the other.
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --release --locked
+      - run: cargo test --manifest-path cli/Cargo.toml --release --locked
+      - name: Real database CLI MCP and HTTP equivalence
+        run: |
+          cargo build --release --locked
+          python3 tools/test_web_db.py index target/release/atto-index
   test:
     runs-on: ubuntu-latest
     steps:
@@ -95,7 +107,8 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/scalar-cfg-transitive-proof
           node formal/straightline_scalar_cfg_semantics.mjs
       - name: Real SQLite escape sidecar lifecycle
-        run: python3 tests/escape_sqlite_lifecycle.py
+        run: |
+          python3 tests/escape_sqlite_lifecycle.py
           node formal/ssa_dominance_model.mjs
           node tests/ssa-evidence-v1.test.mjs
           node tests/scalar-cfg-ssa-bridge.test.mjs
@@ -172,10 +185,3 @@ jobs:
           diff -u formal/htap_snapshot_fence.expected.txt "$RUNNER_TEMP/htap-fence.log"
           python3 formal/htap_mixed_workload.py
           python3 -O formal/htap_mixed_workload.py
-
-      - run: cargo test --release --locked
-      - run: cargo test --manifest-path cli/Cargo.toml --release --locked
-      - name: Real database CLI MCP and HTTP equivalence
-        run: |
-          cargo build --release --locked
-          python3 tools/test_web_db.py index target/release/atto-index
