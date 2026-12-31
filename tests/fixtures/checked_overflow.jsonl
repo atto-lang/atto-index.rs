@@ -1,0 +1,10 @@
+{"kind":"unit","schema":"atto-index-facts-v1","unit":"main.atto","source_sha256":"e668be822d8e34e17f9e8cb767ead85246482431ff244a117d9abe38799e5f5a","compiler":"atto-source.rs","compiler_version":"test","compiler_git_sha":null,"outcome":"accepted","diagnostic":null,"precision":"start-pos","lines":4}
+{"kind":"function","id":"scale/1","qname":"scale","arity":1,"owner":"top","ret":"int","suspends":false,"line":1,"col":5,"end_line":2,"coverage":"full","gaps":[],"rejected":null,"diagnostic_index_v1":{"fingerprints":{},"sites":[{"line":2,"col":9,"code":"E_INT_OVERFLOW","relation":"may_trigger"},{"line":2,"col":17,"code":"E_INT_OVERFLOW","relation":"may_trigger"}]}}
+{"kind":"binding","id":"scale/1#x@0","fn":"scale/1","name":"x","type":"int","mutable":false,"role":"param","param_index":0,"line":1,"col":5}
+{"kind":"ref","binding":"scale/1#x@0","fn":"scale/1","access":"read","line":2,"col":10,"guard":null}
+{"kind":"flow","fn":"scale/1","dst":"scale/1#return","src":"scale/1#x@0","rel":"DERIVED_FROM","line":2,"col":2,"guard":null}
+{"kind":"site","id":"scale/1/site/0","fn":"scale/1","line":2,"col":2,"guard":null}
+{"kind":"function","id":"main/0","qname":"main","arity":0,"owner":"top","ret":"int","suspends":false,"line":4,"col":5,"end_line":4,"coverage":"full","gaps":[],"rejected":null,"diagnostic_index_v1":{"fingerprints":{},"sites":[]}}
+{"kind":"call","fn":"main/0","callee":"scale/1","call_kind":"call","certainty":"EXACT","line":4,"col":26,"guard":null,"args":[{"reads":[],"direct":false}]}
+{"kind":"flow","fn":"main/0","dst":"main/0#return","src":"scale/1#return","rel":"RETURNED_FROM","line":4,"col":19,"guard":null}
+{"kind":"site","id":"main/0/site/0","fn":"main/0","line":4,"col":19,"guard":null}

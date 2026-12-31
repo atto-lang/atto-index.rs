@@ -62,6 +62,7 @@ pub fn tools() -> Value {
     const T: &str = "Target: a function qname (`process`), `fn#binding` (`process#payable`), a binding name, `Owner.field`, a `file.atto:LINE` location, or a qualified key from an earlier answer.";
     json!([
         crate::error_query::tool(),
+        crate::diagnostics::tool(),
         {"name":"atto_index_diagnostic_editor","description":"Project source-bound compiler reports to UTF-16 ranges and advisory edit previews","inputSchema":{"type":"object","properties":{"expected":{"type":"object"},"source":{"type":"string"},"report":{"type":"object"}},"required":["expected","source","report"],"additionalProperties":false}},
         {"name":"atto_index_diagnostic_explain","description":"Look up a compiler diagnostic in the pinned catalog. Supply the compiler owner to resolve legacy spellings.","inputSchema":s(&[("code","string","diagnostic code"),("owner","string","catalog owner such as rs or llvm")],&["code"])},
         {"name":"atto_index_agent_scalar_call_footprint","description":"Correlate declared resolved scalar calls and recompute syntactic hazard closure; no proof or edit authority","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"expected":{"type":"object"},"receipt":{"type":"object"}},"required":["source","expected","receipt"],"additionalProperties":false}},
@@ -214,6 +215,9 @@ pub fn call_tool(
     crate::query::with_materialization_budget(|| {
         store.with_query_budget(|| {
             // Error inventory reads own their snapshot, like coverage.
+            if name == crate::diagnostics::TOOL {
+                return crate::diagnostics::query(store, a);
+            }
             if name == crate::error_query::TOOL {
                 return crate::error_query::query(store, a);
             }
@@ -710,6 +714,9 @@ fn admit_tool(catalog: &Value, name: &str, args: &Value) -> Result<()> {
         .as_array()
         .and_then(|entries| entries.iter().find(|entry| entry["name"].as_str() == Some(name)))
         .ok_or("unknown or disabled MCP tool")?;
+    if name == crate::diagnostics::TOOL {
+        return crate::diagnostics::admit(args);
+    }
     // Error-flow uses operation-specific nested site keys. Admit before
     // any opt-in refresh or database access.
     if name == crate::error_query::TOOL {
