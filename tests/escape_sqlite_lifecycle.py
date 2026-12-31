@@ -9,9 +9,15 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / 'schema'
 MUTATIONS = [
+    "INSERT INTO units(id,path) VALUES(2,'b.atto')",
+    "UPDATE units SET sha256='new' WHERE id=1",
+    "DELETE FROM units WHERE id=1",
+    "INSERT INTO unit_fact_receipts VALUES(2,'facts')",
+    "UPDATE unit_fact_receipts SET fact_sha256='new' WHERE unit_id=1",
+    "DELETE FROM unit_fact_receipts WHERE unit_id=1",
     "UPDATE meta SET value='2' WHERE key='generation'",
     "UPDATE meta SET value='new' WHERE key='refresh_identity_v1'",
-    "INSERT INTO dep_snapshot_v1 VALUES(1,1,'cfg')",  # prepared without row
+    "INSERT INTO dep_snapshot_v1 VALUES(1,1,'cfg','facts')",  # prepared without row
     "UPDATE dep_snapshot_v1 SET config_sha256='new'",
     "DELETE FROM dep_snapshot_v1",
     "INSERT INTO dep_declaration_v1 VALUES('c','i','b','a')",
@@ -40,11 +46,23 @@ def connect(path):
 
 def seed(db, mutation=''):
     db.executescript('CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);')
+    # Minimal columns monitored by the production source and receipt triggers.
+    db.executescript("""
+        CREATE TABLE units(id INTEGER PRIMARY KEY, path TEXT, sha256 TEXT, compiler TEXT,
+            compiler_version TEXT, compiler_git_sha TEXT, schema TEXT, outcome TEXT,
+            source TEXT, generation INTEGER);
+        CREATE TABLE unit_fact_receipts(unit_id INTEGER PRIMARY KEY
+            REFERENCES units(id) ON DELETE CASCADE, fact_sha256 TEXT NOT NULL);
+        INSERT INTO units(id,path,sha256) VALUES(1,'a.atto','initial');
+        INSERT INTO unit_fact_receipts VALUES(1,'facts');
+    """)
+    if mutation.startswith("INSERT INTO unit_fact_receipts"):
+        db.execute("INSERT INTO units(id,path) VALUES(2,'b.atto')")
     for name in ('dependency_manifest_v1.sql', 'escape_sidecar_v1.sql'):
         db.executescript((SCHEMA / name).read_text())
     db.executescript("INSERT INTO meta VALUES('generation','1'),"
                      "('refresh_identity_v1','cfg'),('other','unchanged');"
-                     "INSERT INTO dep_snapshot_v1 VALUES(1,1,'cfg');"
+                     "INSERT INTO dep_snapshot_v1 VALUES(1,1,'cfg','facts');"
                      "INSERT INTO dep_declaration_v1 VALUES('a','i','b','a'),('b','i','b','a');"
                      "INSERT INTO dep_consumed_v1 VALUES('a','b','interface','i');")
     if mutation.startswith('INSERT INTO dep_snapshot'):
@@ -91,7 +109,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertEqual(len(before), 2)
                 self.assertEqual(reader.execute("SELECT value FROM meta WHERE key='generation'").fetchone(), ('1',))
                 writer.execute('BEGIN IMMEDIATE')
-                writer.execute(MUTATIONS[0])
+                writer.execute("UPDATE meta SET value='2' WHERE key='generation'")
                 self.assertEqual(rows(reader), before)
                 writer.execute('COMMIT')
                 self.assertEqual(rows(writer), [])
@@ -117,7 +135,7 @@ class Lifecycle(unittest.TestCase):
                 db.execute("UPDATE meta SET value=value WHERE key='generation'")
                 self.assertEqual(rows(db), before)
                 db.execute('BEGIN')
-                db.execute(MUTATIONS[0])
+                db.execute("UPDATE meta SET value='2' WHERE key='generation'")
                 # Deferred foreign key violation prevents commit.
                 db.execute("INSERT INTO dep_consumed_v1 VALUES('a','missing','analysis','a')")
                 with self.assertRaises(sqlite3.IntegrityError):
