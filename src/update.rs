@@ -21,12 +21,42 @@ use std::time::{Instant, UNIX_EPOCH};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::compiler_watchdog::{supervise, COMPILER_DEADLINE};
+use crate::compiler_watchdog::{supervise, supervise_declining, COMPILER_DEADLINE};
 use crate::store::Store;
 use crate::{err, Result};
 
-/// One compiled unit: (facts file, attoc accepted?) or an error.
-type Compiled = std::result::Result<(PathBuf, bool), String>;
+/// The compiler ran but publishes no facts for a file whose linked
+/// dependencies it cannot verify. That says nothing about any other file, so
+/// the file is indexed from its source and the refresh continues.
+const DECLINED_CODE: &str = "E_INDEX_DEPENDENCY_UNVERIFIED";
+const DECLINED: &str = "E_INDEX_DEPENDENCY_UNVERIFIED:";
+
+enum Outcome {
+    /// Facts file, and whether attoc accepted the unit.
+    Facts(PathBuf, bool),
+    Declined(String),
+}
+type Compiled = std::result::Result<Outcome, String>;
+
+fn declined_unit(
+    path: &str,
+    sha: &str,
+    identity: &crate::facts::Unit,
+    source: &str,
+    message: &str,
+) -> crate::facts::Unit {
+    crate::facts::Unit {
+        path: path.into(),
+        sha256: sha.into(),
+        compiler: identity.compiler.clone(),
+        compiler_version: identity.compiler_version.clone(),
+        compiler_git_sha: identity.compiler_git_sha.clone(),
+        outcome: "rejected".into(),
+        diagnostic: Some(json!({"code": DECLINED_CODE, "message": message})),
+        lines: source.lines().count() as i64,
+        records: Vec::new(),
+    }
+}
 
 pub struct UpdateOptions {
     pub root: PathBuf,
@@ -398,9 +428,12 @@ fn update_inner(
                     if let Some(sha) = &opts.compiler_git_sha {
                         cmd.arg("--compiler-git-sha").arg(sha);
                     }
-                    let r = match supervise(&mut cmd, COMPILER_DEADLINE) {
+                    let r = match supervise_declining(&mut cmd, COMPILER_DEADLINE, Some(DECLINED)) {
+                        Ok((status, diagnostics)) if status.code() == Some(2) && !out.exists() => {
+                            Ok(Outcome::Declined(String::from_utf8_lossy(&diagnostics).trim().to_string()))
+                        }
                         Ok((status, _)) if out.exists() => {
-                            compiler_outcome(status.code()).map(|accepted| (out, accepted))
+                            compiler_outcome(status.code()).map(|accepted| Outcome::Facts(out, accepted))
                         }
                         Ok((status, diagnostics)) => Err(format!(
                             "{}: attoc wrote no facts (exit {:?}): {}",
@@ -425,8 +458,23 @@ fn update_inner(
     };
     let mut prepared = Vec::new();
     let mut reindexed = Vec::new();
+    let mut source_only = Vec::new();
     for ((f, bytes, sha), r) in todo.iter().zip(results) {
-        let (facts, success) = r?;
+        let source = String::from_utf8(bytes.clone()).map_err(err)?;
+        let (facts, success) = match r? {
+            Outcome::Facts(facts, success) => (facts, success),
+            Outcome::Declined(message) => {
+                source_only.push(json!({"unit": f.rel, "reason": message}));
+                reindexed.push(json!({"unit": f.rel}));
+                prepared.push(crate::ingest::PreparedUnit {
+                    unit: declined_unit(&f.rel, sha, &identity, &source, &message),
+                    source,
+                    size: f.size,
+                    mtime_ns: f.mtime_ns,
+                });
+                continue;
+            }
+        };
         let unit = read_facts(&facts)?;
         if unit.path != f.rel
             || unit.sha256 != *sha
@@ -440,7 +488,6 @@ fn update_inner(
                 f.rel
             ));
         }
-        let source = String::from_utf8(bytes.clone()).map_err(err)?;
         prepared.push(crate::ingest::PreparedUnit {
             unit,
             source,
@@ -482,6 +529,7 @@ fn update_inner(
         "rows_written": rows,
         "removed": removed,
         "failed": [],
+        "source_only": source_only,
         "units_reindexed": reindexed,
         "generation": generation,
         "code_map_backfilled": code_map_backfilled,
@@ -613,6 +661,12 @@ mod watchdog_tests{
             assert_eq!(status.code(),Some(code));assert_eq!(bytes,b"diagnostic");
         }
         assert!(supervise(&mut shell("exit 2"),t).is_err());
+        let declined="echo E_INDEX_DEPENDENCY_UNVERIFIED: x >&2; exit 2";
+        assert!(supervise(&mut shell(declined),t).is_err());
+        assert_eq!(supervise_declining(&mut shell(declined),t,Some(DECLINED)).unwrap().0.code(),Some(2));
+        for other in ["exit 2","echo E_OTHER: x >&2; exit 2","echo E_INDEX_DEPENDENCY_UNVERIFIED: x >&2; exit 3"]{
+            assert!(supervise_declining(&mut shell(other),t,Some(DECLINED)).is_err(),"{other}");
+        }
         assert!(supervise(&mut shell("kill -KILL $$"),t).is_err());
         assert_eq!(supervise(&mut shell("head -c 65536 /dev/zero >&2"),t).unwrap().1.len(),65536);
         assert!(supervise(&mut shell("head -c 65537 /dev/zero >&2"),t).is_err());

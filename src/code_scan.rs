@@ -208,7 +208,7 @@ fn template_end(b: &[u8], start: usize) -> Option<usize> {
 const MODIFIERS: &[&str] = &[
     "pub", "export", "define", "private", "protected", "internal", "static", "abstract", "async",
     "susp", "shared", "final", "sealed", "open", "extern", "override", "persistent", "state", "gen",
-    "inline", "unsafe", "virtual", "readonly", "mut", "default", "volatile", "nominal", "pure",
+    "inline", "unsafe", "virtual", "readonly", "mut", "default", "volatile", "nominal", "pure", "durable",
 ];
 const CONTAINERS: &[(&str, &str)] = &[
     ("class", "class"),
@@ -218,6 +218,7 @@ const CONTAINERS: &[(&str, &str)] = &[
     ("trait", "trait"),
     ("interface", "interface"),
     ("protocol", "interface"),
+    ("contract", "interface"),
     ("actor", "actor"),
     ("isoactor", "actor"),
     ("supervisor", "supervisor"),
@@ -225,6 +226,8 @@ const CONTAINERS: &[(&str, &str)] = &[
     ("module", "module"),
     ("impl", "impl"),
     ("extension", "impl"),
+    ("dimension", "dimension"),
+    ("unit", "unit"),
 ];
 /// Words before `(` that are not calls, and never declaration names.
 const CONTROL: &[&str] = &[
@@ -332,15 +335,28 @@ impl<'a> Scanner<'a> {
             } else if ends_line
                 && (t.is("::")
                     || t.word("over")
-                    || t.word("as") && self.t[head..i].iter().any(|t| t.any(&["match", "switch", "select", "define", "receive"])))
+                    || t.word("as") && !self.is(i + 1, "{") && self.t[head..i].iter().any(|t| t.any(&["match", "switch", "select", "define", "receive"])))
             {
                 self.push("end", Scope::Code, None);
                 start = true;
             } else if t.is("}") || t.word("end") {
+                let owner = self.open.last().map(|o| (o.symbol, o.scope));
                 self.close(i);
+                // `define struct P { fields } with { methods }`
+                if let (true, Some((symbol @ Some(_), scope @ Scope::Members(..)))) =
+                    (self.tok(i + 1).is_some_and(|t| t.word("with")) && self.is(i + 2, "{"), owner)
+                {
+                    self.push("}", scope, symbol);
+                    (i, start) = (i + 3, true);
+                    continue;
+                }
                 start = true;
             } else if t.is(";") || t.any(&["fi", "done", "then", "else", "do"]) {
                 start = true;
+            } else if t.is("#") && self.is(i + 1, "[") {
+                i = self.matching(i + 1) + 1;
+                start = true;
+                continue;
             } else if t.is("@") && self.ident(i + 1) {
                 // An attribute; the declaration follows it.
                 i += 2;
@@ -430,7 +446,9 @@ impl<'a> Scanner<'a> {
     fn declaration(&mut self, first: usize) -> Option<usize> {
         let mut i = first;
         let mut visibility = "";
-        while self.tok(i)?.any(MODIFIERS) && self.ident(i + 1) {
+        // `pub ∂ fnc main()`: a suspension mark is a modifier too.
+        let mark = |k: usize| self.tok(k).is_some_and(|t| t.kind == Kind::Punct && !t.text.is_ascii());
+        while (self.tok(i)?.any(MODIFIERS) || i > first && mark(i)) && (self.ident(i + 1) || mark(i + 1)) {
             match self.t[i].text {
                 "pub" | "export" => visibility = "public",
                 "private" | "protected" | "internal" => visibility = "private",
@@ -492,6 +510,7 @@ impl<'a> Scanner<'a> {
         if key.any(&["fnc", "fn", "routine", "mtd"]) {
             // `mtd (self: Owner) name(...)` puts the receiver first.
             let name = if self.is(i + 1, "(") { self.matching(i + 1) + 1 } else { i + 1 };
+            let name = self.return_first(name).unwrap_or(name);
             return self.callable(name, if member.is_some_and(|k| k != "module") { "method" } else { "function" });
         }
         if let Some((_, kind)) = CONTAINERS.iter().find(|c| key.word(c.0)) {
@@ -501,11 +520,18 @@ impl<'a> Scanner<'a> {
             }
             for k in name + 1..self.t.len().min(name + 200) {
                 let t = &self.t[k];
+                if t.word("as") && self.is(k + 1, "{") {
+                    continue;
+                }
                 if t.word("as") || t.is("{") {
                     let closer = if t.word("as") { "end" } else { "}" };
                     return Some(Decl { kind, name, stop: k, closer: Some(closer) });
                 }
                 if t.is(";") || t.is("=") {
+                    if t.is("=") && *kind == "unit" {
+                        let stop = self.statement_end(k, false);
+                        return (first < i).then_some(Decl { kind, name, stop, closer: None });
+                    }
                     return (t.is(";") || first < i).then_some(Decl { kind, name, stop: k, closer: None });
                 }
             }
@@ -520,6 +546,9 @@ impl<'a> Scanner<'a> {
         let kind = if member.is_some_and(|k| k != "module") { "field" } else { "constant" };
         if key.any(&["const", "val", "let"]) {
             return self.variable(i + 1, kind);
+        }
+        if let Some(name) = self.return_first(i).filter(|_| key.kind == Kind::Ident && !key.any(CONTROL)) {
+            return self.callable(name, if member.is_some_and(|k| k != "module") { "method" } else { "function" });
         }
         let kind = member?;
         if key.kind != Kind::Ident || key.any(CONTROL) || key.any(&["extends", "implements"]) {
@@ -540,6 +569,26 @@ impl<'a> Scanner<'a> {
         (self.is(end, ";") && end > i + 1 && self.t[end].line - key.line <= 3 && kind != "module")
             .then(|| self.variable(i, "field"))
             .flatten()
+    }
+
+    /// The name in `int • sum(` and `int <- sum(`, where the type comes first.
+    fn return_first(&self, from: usize) -> Option<usize> {
+        let line = self.tok(from)?.line;
+        for k in from + 1..self.t.len().min(from + 40) {
+            let t = &self.t[k];
+            if t.line > line || matches!(t.text, "(" | ";" | "{" | "=") {
+                return None;
+            }
+            let name = match t.text {
+                "•" | "∙" | "·" => k + 1,
+                "<" if self.is(k + 1, "-") => k + 2,
+                // `<int> value(`
+                ">" if self.is(from, "<") && self.ident(k + 1) => k + 1,
+                _ => continue,
+            };
+            return (self.ident(name) && self.is(name + 1, "(")).then_some(name);
+        }
+        None
     }
 
     fn in_brackets(&self, from: usize, at: usize) -> bool {
@@ -567,10 +616,13 @@ impl<'a> Scanner<'a> {
     }
 
     fn callable(&self, name: usize, kind: &'static str) -> Option<Decl> {
-        if !self.ident(name) || self.t[name].any(CONTROL) {
+        if !self.ident(name) {
             return None;
         }
         let mut k = name + 1;
+        if self.is(k, "=") {
+            return Some(Decl { kind, name, stop: self.statement_end(k, false), closer: None });
+        }
         while !self.is(k, "(") {
             // Type parameters may sit between the name and the parameters.
             if k > name + 40 || self.is(k, ";") || self.is(k, "{") || k >= self.t.len() {
@@ -580,18 +632,25 @@ impl<'a> Scanner<'a> {
         }
         k = self.matching(k) + 1;
         let limit = self.t.len().min(k + 200);
+        let mut angle = 0usize;
         while k < limit {
             let t = &self.t[k];
+            match t.text {
+                "<" => angle += 1,
+                ">" => angle = angle.saturating_sub(1),
+                _ => {}
+            }
             if t.is("{") {
                 return Some(Decl { kind, name, stop: k, closer: Some("}") });
             }
-            if (t.is("::") || t.word("as")) && self.last_on_line(k) {
+            if (t.is("::") || t.word("as")) && self.last_on_line(k) || t.word("begin") {
                 return Some(Decl { kind, name, stop: k, closer: Some("end") });
             }
             if t.is(";") || t.is("}") || t.word("end") {
                 return Some(Decl { kind, name, stop: k, closer: None });
             }
-            if t.is("=>") || t.is("=") {
+            // `lt=a` inside a generic argument list is not a body.
+            if t.is("=>") || t.is("=") && angle == 0 {
                 return Some(Decl { kind, name, stop: self.statement_end(k, false), closer: None });
             }
             k = if t.is("(") || t.is("[") { self.matching(k) + 1 } else { k + 1 };
@@ -741,7 +800,8 @@ impl<'a> Scanner<'a> {
             while owners.last().is_some_and(|o| symbols[*o].end_line < t.line) {
                 owners.pop();
             }
-            if t.kind != Kind::Ident || t.any(CONTROL) {
+            let member = k > 0 && self.is(k - 1, ".");
+            if t.kind != Kind::Ident || t.any(CONTROL) && !member {
                 continue;
             }
             let owner = owners.iter().rev().copied().find(|o| symbols[*o].end_line >= t.line);
@@ -750,7 +810,8 @@ impl<'a> Scanner<'a> {
             }
             let kind = if t.text.starts_with(char::is_uppercase) {
                 "type"
-            } else if self.is(k + 1, "(") {
+            } else if self.is(k + 1, "(") || k > 1 && self.is(k - 1, ">") && self.is(k - 2, "|") {
+                // `value |> stage` calls `stage`.
                 "call"
             } else {
                 continue;
@@ -919,5 +980,57 @@ mtd (self: Pool) drain() -> void { }
     #[test]
     fn identifiers_split_into_words() {
         assert_eq!(words("parseHTTPHeader_v2"), ["parse", "http", "header", "v", "2"]);
+    }
+
+    #[test]
+    fn declaration_forms_found_in_real_projects() {
+        let s = scan(
+            r#"define durable actor Queue as
+  state depth: int = 0;
+  fnc enqueue(int n) -> int { return n; }
+end
+define actor Counter as {
+  let total: int = 0;
+  pub fnc on_message(int n): int { return total; }
+}
+define struct Point { int x; } with {
+  constructor(int x) { self.x = x; }
+  mtd int • sum() { return self.x; }
+  mut mtd shift(int n): void { self.x = n; }
+}
+define dimension Length;
+define unit Meter: Length;
+define unit Km: Length = Meter * 1000;
+fnc same<T, lt a>(Borrow<T, lt=a> x): Borrow<T, lt=a> { return x; }
+fnc int <- twice(int value) begin return value * 2; end
+pub int • bare() begin return 42; end
+#[test]
+fnc or(int a): int { return a; }
+fnc twice2 = |int x|: int -> x * 2;
+pub fnc main(): int { return 0; }
+"#,
+        );
+        let got: Vec<_> = s.symbols.iter().map(|s| (s.kind, s.qname.as_str(), s.line, s.end_line)).collect();
+        assert_eq!(s.problem, None);
+        for want in [
+            ("actor", "Queue", 1, 4),
+            ("method", "Queue.enqueue", 3, 3),
+            ("actor", "Counter", 5, 8),
+            ("method", "Counter.on_message", 7, 7),
+            ("struct", "Point", 9, 13),
+            ("method", "Point.sum", 11, 11),
+            ("method", "Point.shift", 12, 12),
+            ("dimension", "Length", 14, 14),
+            ("unit", "Meter", 15, 15),
+            ("unit", "Km", 16, 16),
+            ("function", "same", 17, 17),
+            ("function", "twice", 18, 18),
+            ("function", "bare", 19, 19),
+            ("function", "or", 21, 21),
+            ("function", "twice2", 22, 22),
+            ("function", "main", 23, 23),
+        ] {
+            assert!(got.contains(&want), "{want:?} not in {got:#?}");
+        }
     }
 }

@@ -12,6 +12,12 @@ const DIAGNOSTIC_CAP:usize=64*1024;
 /// failure is reported before callers admit facts.
 /// Direct-child supervision only: not a descendant or OS memory sandbox.
 pub(crate) fn supervise(cmd:&mut Command, timeout:Duration)->Result<(ExitStatus,Vec<u8>)>{
+    supervise_declining(cmd,timeout,None)
+}
+
+/// As `supervise`, but also returns exit 2 when stderr starts with `declined`:
+/// the compiler ran and said why it publishes no facts for this one file.
+pub(crate) fn supervise_declining(cmd:&mut Command, timeout:Duration, declined:Option<&str>)->Result<(ExitStatus,Vec<u8>)>{
     use std::sync::mpsc;
     let deadline=Instant::now()+timeout;
     let mut child=cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(err)?;
@@ -33,7 +39,9 @@ pub(crate) fn supervise(cmd:&mut Command, timeout:Duration)->Result<(ExitStatus,
             if Instant::now()>=deadline{return Err("compiler deadline exceeded; no compiler facts admitted".into());}
             if status.is_none(){status=child.try_wait().map_err(err)?;}
             if let Some(exit)=status{
-                if !matches!(exit.code(), Some(0 | 1)) {
+                let may_decline=declined.is_some()&&exit.code()==Some(2);
+                if !matches!(exit.code(), Some(0 | 1))
+                    && !(may_decline && diagnostics.as_ref().is_none_or(|d:&Vec<u8>|d.starts_with(declined.unwrap_or_default().as_bytes()))) {
                     return Err("compiler operational failure; no compiler facts admitted".into());
                 }
                 if let Some(bytes)=diagnostics.take(){return Ok((exit,bytes));}
