@@ -16,6 +16,7 @@ The CLI forms are `atto-index <tool> ...` or `atto index <tool> ...`. The MCP to
 | `questions` | optional `sre` or `llm` | the ranked question catalog and what each answer can cover; see [OPERATIONAL_QUESTIONS_V1.md](OPERATIONAL_QUESTIONS_V1.md) |
 | `answer` | question id, optional file, directory or function | file and line evidence with basis, limits and coverage |
 | `which-log` | a runtime message | the source statements that could have produced it, best match first |
+| `runs`, `run-diff`, `run-function` | run IDs, `latest`, `last-good` or `last-failed`; a function name | recorded local runs; see [LOCAL_RUNS_V1.md](LOCAL_RUNS_V1.md) |
 | `actors` | name? | handlers, spawners, senders and their payload bindings, outgoing messages, state fields |
 | `impact` | target | affected functions, callers, downstream values |
 | `context` | target, task (`bug`\|`refactor`\|`memory`\|`perf`\|`general`), max_tokens | a task-shaped bundle of the above, trimmed to budget |

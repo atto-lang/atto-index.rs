@@ -193,7 +193,7 @@ pub const QUESTIONS: &[Question] = &[
     q("recent-changes", "What changed recently near this line?", "both", NotInSource, "git_history",
         "Run `atto-index hist update`, then `atto-index hist suspects PATH:LINE`.", Elsewhere),
     q("live-health", "What is failing or slow right now, and who is on call?", "sre", NotInSource, "runtime_telemetry",
-        "Needs logs, metrics, traces and an ownership list. Use which-log to go from a live message back to code.", Elsewhere),
+        "Needs logs, metrics, traces and an ownership list. Use which-log to go from a live message back to code, and `atto-index run` for programs on this machine.", Elsewhere),
 ];
 
 /// Joined view every SQL question reads.
