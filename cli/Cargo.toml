@@ -15,3 +15,4 @@ path = "src/main.rs"
 [dependencies]
 atto-index = { path = ".." }
 serde_json = "1"
+sha2 = "0.10"
