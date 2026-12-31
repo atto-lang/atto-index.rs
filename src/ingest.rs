@@ -479,6 +479,10 @@ pub(crate) fn apply_refresh_in_tx(tx:&rusqlite::Transaction<'_>,base:i64,units:&
 const UNIT_PROJECTIONS: &[&str] = &[
     "functions", "bindings", "refs", "field_refs", "calls", "flows", "guards",
     "sites", "site_keys", "vectors", "unit_local_fact_bundles", "error_inventory_v1", "function_fact_receipts_v1",
+    // Code map and operational signals (main); their FTS rows are cleared by
+    // triggers on code_scans_v1 / code_symbols_v1 deletes.
+    "code_scans_v1", "code_symbols_v1", "code_links_v1", "code_uses_v1",
+    "op_scans_v1", "op_functions_v1", "op_sites_v1", "op_calls_v1",
 ];
 
 #[test]

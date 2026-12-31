@@ -16,6 +16,7 @@ atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
   atto-index diagnostics DB REQUEST.json | errors-at DB UNIT LINE | error DB CODE
+  atto-index scalar-impact BEFORE_JSON AFTER_JSON CALLERS_JSON   Plan native scalar caller invalidation.
 
   atto-index agent-profile       Print the strict v1 catalog (not compliance).
   atto-index agent-validate ENTRIES_JSON   Validate extracted [agent] pairs.
@@ -617,6 +618,7 @@ fn run() -> Result<Value, String> {
         return run_cli::run(std::env::args_os().skip(2).collect());
     }
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some("scalar-impact") { return atto_index::scalar_impact::run(&raw[1..]); }
     if matches!(raw.first().map(String::as_str), Some("runs" | "run-diff" | "run-function")) {
         return run_cli::ask(&raw);
     }
