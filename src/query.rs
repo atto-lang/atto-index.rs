@@ -1075,7 +1075,7 @@ impl<'a> Index<'a> {
         )
     }
 
-    fn classify_builtin(name: &str) -> &'static str {
+    pub(crate) fn classify_builtin(name: &str) -> &'static str {
         let n = name.trim_start_matches("builtin:");
         if n.starts_with("stdio.")
             || n.starts_with("process.stdout")

@@ -74,6 +74,9 @@ USAGE
         contract-evidence MAP_ID SITE_ID TEST_ID CONTRACT_ID
         compare-runs MAP_ID LEFT_RUN RIGHT_RUN [AFTER]
         fault-localization MAP_ID | site-test-evidence MAP_ID SITE_ID [AFTER]
+        search QUERY [text|regex|symbol|signature] | outline [PATH] | map [FOCUS]
+        relations [RELATION TARGET [forward|reverse]] | locate TEXT | brief TASK
+        what-if TARGET remove|rename|signature|suspend|variant
         status [ROOT] | query SQL | aql QUERY
         vendored [ROOT]   (shared-stdlib copies pinned by vendor/atto-stdlib/lock.json)
   Default DB: ROOT/.atto/index/static.sqlite (ROOT = . for queries).
@@ -1024,6 +1027,16 @@ fn run() -> Result<Value, String> {
                     json!({"at": need(1, "FILE:LINE")?, "direction": p(2).unwrap_or_else(|| "backward".into())}),
                 ),
                 "effects" => ("atto_index_effects", json!({"target": need(1, "TARGET")?})),
+                "search" => ("atto_index_search", json!({"query": need(1, "QUERY")?, "mode": p(2).unwrap_or_else(|| "text".into())})),
+                "outline" => ("atto_index_outline", json!({"path": p(1)})),
+                "map" => ("atto_index_map", json!({"focus": p(1)})),
+                "relations" => (
+                    "atto_index_relations",
+                    json!({"relation": p(1), "target": p(2), "direction": p(3).unwrap_or_else(|| "reverse".into())}),
+                ),
+                "locate" => ("atto_index_locate", json!({"text": need(1, "TEXT")?})),
+                "brief" => ("atto_index_brief", json!({"task": need(1, "TASK")?})),
+                "what-if" => ("atto_index_what_if", json!({"target": need(1, "TARGET")?, "change": need(2, "CHANGE")?})),
                 "actors" => ("atto_index_actors", json!({"name": p(1)})),
                 "impact" => ("atto_index_impact", json!({"target": need(1, "TARGET")?})),
                 "context" => (

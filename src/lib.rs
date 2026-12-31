@@ -17,6 +17,8 @@ pub mod agent_edit_plan;
 pub mod agent_evidence;
 pub mod agent_profile;
 pub mod agent_scalar_rewrite;
+pub mod code_map;
+pub mod code_scan;
 pub mod columnar;
 pub mod coverage;
 pub mod dependencies;
