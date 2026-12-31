@@ -19,8 +19,18 @@ pub struct Unit {
     pub outcome: String,
     pub diagnostic: Option<Value>,
     pub lines: i64,
+    /// Other source files the compiler read to check this one, by unit path.
+    pub dependencies: Vec<Dependency>,
     /// Every non-header record, in file order.
     pub records: Vec<Value>,
+}
+
+/// One file a unit imports, directly or through another file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependency {
+    pub unit: String,
+    /// Hash of the content the compiler read; `None` when it could not read it.
+    pub sha256: Option<String>,
 }
 
 const KINDS: &[&str] = &[
@@ -55,17 +65,43 @@ pub fn validate_unit_path(path: &str) -> Result<()> {
     }
     Ok(())
 }
+fn valid_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 pub fn validate_source_identity(unit: &Unit) -> Result<()> {
     validate_unit_path(&unit.path)?;
-    if unit.sha256.len() != 64
-        || !unit
-            .sha256
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !valid_sha256(&unit.sha256) {
         return Err("invalid source SHA-256".into());
     }
+    let mut seen = std::collections::BTreeSet::new();
+    for d in &unit.dependencies {
+        validate_unit_path(&d.unit)?;
+        if d.unit == unit.path || !seen.insert(&d.unit) {
+            return Err(format!("invalid or repeated dependency '{}'", d.unit));
+        }
+        if d.sha256.as_deref().is_some_and(|s| !valid_sha256(s)) {
+            return Err("invalid dependency SHA-256".into());
+        }
+    }
     Ok(())
+}
+fn dependencies(h: &Value) -> Result<Vec<Dependency>> {
+    let Some(list) = h.get("dependencies") else {
+        return Ok(Vec::new());
+    };
+    list.as_array()
+        .ok_or("facts line 1: 'dependencies' must be an array")?
+        .iter()
+        .map(|d| {
+            Ok(Dependency {
+                unit: s(d, "unit", 1)?.to_string(),
+                sha256: match d.get("sha256") {
+                    Some(Value::Null) => None,
+                    _ => Some(s(d, "sha256", 1)?.to_string()),
+                },
+            })
+        })
+        .collect()
 }
 // Zero is valid for position-free producers. Optional coordinates may be
 // absent, but a supplied coordinate must be a nonnegative signed integer.
@@ -132,6 +168,7 @@ pub fn parse(text: &str) -> Result<Unit> {
         outcome: s(&h, "outcome", 1)?.to_string(),
         diagnostic: h.get("diagnostic").filter(|d| !d.is_null()).cloned(),
         lines: h.get("lines").and_then(Value::as_i64).unwrap_or(0),
+        dependencies: dependencies(&h)?,
         records: Vec::new(),
     };
     validate_source_identity(&unit)?;

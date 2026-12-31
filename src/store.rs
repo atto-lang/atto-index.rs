@@ -73,6 +73,12 @@ CREATE TABLE IF NOT EXISTS function_fact_receipts_v1 (
   fact_sha256 TEXT NOT NULL,
   PRIMARY KEY(unit_id,key)
 );
+CREATE TABLE IF NOT EXISTS unit_dependencies (
+  unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  sha256 TEXT,
+  PRIMARY KEY(unit_id,path)
+);
 CREATE TABLE IF NOT EXISTS functions (
   unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
   key TEXT NOT NULL PRIMARY KEY,

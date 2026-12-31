@@ -12,7 +12,7 @@ Callable `ret` and binding `type` must be explicit nonblank strings; callable `s
 
 ## Keys
 
-Keys are **unit-local**. The consumer qualifies them as `<unit>::<key>`. `builtin:` keys are global.
+Keys are **unit-local**. The consumer qualifies them as `<unit>::<key>`. `builtin:` keys are global. A call into another file is the one exception: see [Calls into other files](#calls-into-other-files).
 
 | Entity | Key | Stability |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ Keys are **unit-local**. The consumer qualifies them as `<unit>::<key>`. `builti
 
 | kind | fields |
 | --- | --- |
-| `unit` | `schema`, `unit`, `source_sha256`, `compiler`, `compiler_version`, `compiler_git_sha`, `outcome` (`accepted`\|`rejected`), `diagnostic`, `precision` (`start-pos`), `lines` |
+| `unit` | `schema`, `unit`, `source_sha256`, `compiler`, `compiler_version`, `compiler_git_sha`, `outcome` (`accepted`\|`rejected`), `diagnostic`, `precision` (`start-pos`), `lines`, optional `dependencies[{unit, sha256}]` |
 | `function` | `id`, `qname`, `arity`, `owner` (`top`\|`class:N`\|`actor:N`), `ret`, `suspends`, `line`, `col`, `end_line`, `coverage` (`full`\|`partial`), `gaps[]`, `rejected` |
 | `binding` | `id`, `fn`, `name`, `type`, `mutable`, `role` (`param`\|`self`\|`local`\|`mail`), `param_index`, `line`, `col` |
 | `ref` | `binding`, `fn`, `access` (`read`\|`write`), `line`, `col`, `guard` |
@@ -79,7 +79,20 @@ then reingest compiler facts carrying IDs.
 ### Java producer positions
 Java #2139 emits position-free facts (`precision: none`); unknown positions must not be treated as source locations.
 
-The current closed-unit ingestion profile rejects the reserved `::` separator in emitted local identities and references. Linked qualified keys require a future dependency-manifest admission path. Builtin keys remain global. Producers using namespace names must encode them without the reserved separator until the shared key encoding is specified.
+### Calls into other files
+A unit describes one source file, including one that imports others. Its header lists every other file the compiler read, directly or through another import, as `dependencies`:
+
+```json
+{"kind":"unit","unit":"src/main.atto","dependencies":[{"unit":"src/math.atto","sha256":"…"},{"unit":"src/gone.atto","sha256":null}]}
+```
+
+`sha256` is the hash of the content the compiler read, or `null` when it could not read the file. A rejected unit lists its dependencies too, because fixing an imported file can make it acceptable.
+
+`callee`, and `src` or `dst` of a `flow`, may then name a function of a dependency by that file's own key: `src/math.atto::square/1`, `src/math.atto::square/1#param0`. Every other field stays unit-local, so a unit can call into another file but never declare or change anything there. The whole unit is refused when a `::` key names a file that is not in `dependencies` or has a `null` hash, or when a dependency is repeated, is the unit itself, or is not a valid unit path. Functions of modules are named as written (`text.twice/1` for `twice` in `module text`).
+
+`update` checks a unit again when a file in its list was edited, added or removed. It refuses to publish when the compiler read different content from what the refresh hashed. `null` hashes are stored as the content found in the workspace, if any. A dependency outside the scanned workspace has nothing to compare with, so its importers are checked on every refresh. A header with no `dependencies` is a closed unit and keeps the receipt it always had.
+
+`pr` reports still compile each file on its own, so a file with imports is reported as rejected there.
 
 Same-name/arity overloaded Rust functions receive a build-scoped `~<resolved-index>` suffix. Duplicate function identities are rejected before writes. Ambiguous name-only call resolution is UNKNOWN, never EXACT. Stable cross-backend overload identity remains open.
 
