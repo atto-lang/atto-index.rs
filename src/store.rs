@@ -383,6 +383,9 @@ impl Store {
         reference
             .execute_batch(include_str!("../schema/code_map_v1.sql"))
             .map_err(err)?;
+        reference
+            .execute_batch(include_str!("../schema/operational_signals_v1.sql"))
+            .map_err(err)?;
         let expected = catalog(&reference)?;
         let managed: BTreeSet<String> = expected
             .iter()
@@ -456,6 +459,8 @@ impl Store {
         tx.execute_batch(include_str!("../schema/checked_census_publication_v2.sql"))
             .map_err(err)?;
         tx.execute_batch(include_str!("../schema/code_map_v1.sql"))
+            .map_err(err)?;
+        tx.execute_batch(include_str!("../schema/operational_signals_v1.sql"))
             .map_err(err)?;
         Self::validate_managed_schema(&tx)?;
         if !has_meta {

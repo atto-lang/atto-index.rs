@@ -520,6 +520,7 @@ fn update_inner(
         Some(&refresh_identity),
     )?;
     let code_map_backfilled = crate::code_map::backfill(store)?;
+    let signals_backfilled = crate::signals::backfill(store)?;
     Ok(json!({
         "root": root.display().to_string(),
         "compiler_version": identity.compiler_version,
@@ -533,6 +534,7 @@ fn update_inner(
         "units_reindexed": reindexed,
         "generation": generation,
         "code_map_backfilled": code_map_backfilled,
+        "signals_backfilled": signals_backfilled,
         "elapsed_ms": t0.elapsed().as_millis() as u64,
     }))
 }

@@ -13,6 +13,8 @@ A compatible compiler emits the semantic facts it actually supports through `--i
 | What influences this line, and what does it influence? | `slice` (data and control dependence) |
 | Who calls this, transitively, and under what conditions? | `callers`, `callees` |
 | What does this do: IO, suspension, spawn/send? | `effects` |
+| Which line printed this log message? | `which-log` |
+| Where are errors swallowed, calls missing timeouts, secrets logged? | `answer` (list them with `questions`) |
 | Who spawns or sends to this actor, and with what values? | `actors` |
 | What might break if I change this? | `impact` |
 | Give me only the code relevant to this task. | `context` (token-budgeted) |
@@ -114,6 +116,7 @@ Static and runtime databases are physically separate; the proofs database and co
 - [docs/FACTS_V1.md](docs/FACTS_V1.md): compiler → index wire format (normative). JSON Schema: [schema/atto-index-facts-v1.schema.json](schema/atto-index-facts-v1.schema.json)
 - [docs/STORE.md](docs/STORE.md): SQLite schema and the incrementality contract
 - [docs/QUERIES.md](docs/QUERIES.md): tools, certainty vocabulary, MCP
+- [docs/OPERATIONAL_QUESTIONS_V1.md](docs/OPERATIONAL_QUESTIONS_V1.md): 40 questions SREs and coding agents ask, and what the index can answer
 - [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md): 1.0 release acceptance criteria and their tests
 - [docs/PR.md](docs/PR.md): PR-scoped semantic diff, conflict and impact report (`atto index pr`)
 - [docs/ROADMAP.md](docs/ROADMAP.md): milestones

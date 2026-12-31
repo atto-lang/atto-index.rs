@@ -648,7 +648,7 @@ impl<'a> Index<'a> {
         )
     }
 
-    fn fn_target(&self, input: &str) -> Result<(String, Vec<Target>)> {
+    pub(crate) fn fn_target(&self, input: &str) -> Result<(String, Vec<Target>)> {
         let (t, others) = self.resolve_one(input)?;
         let k = match t {
             Target::Function(k) => k,

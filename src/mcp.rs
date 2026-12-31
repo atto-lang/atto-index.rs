@@ -138,6 +138,12 @@ pub fn tools() -> Value {
          "inputSchema": s(&[("target","string","symbol or file.atto:LINE"),("change","string","remove | rename | signature | suspend | variant"),("limit","integer","default 100")], &["target","change"])},
         {"name":"atto_index_about","description":"Everything known about one declaration: definition, who uses it, what it calls, tests, effects, members, implementations, imports, whether main or an actor reaches it, logs and config when indexed, and (with serve --root --allow-pr) when it first reached the main branch and what last changed it.",
          "inputSchema": s(&[("target","string","symbol or file.atto:LINE"),("limit","integer","per list, default 20")], &["target"])},
+        {"name":"atto_index_questions","description":"The 40 questions SREs and coding agents most often ask about a codebase, ranked, with what this index can answer. Start here for logging, tracing, error handling, configuration, dependency and reliability questions.",
+         "inputSchema": s(&[("audience","string","sre or llm; omit for all")], &[])},
+        {"name":"atto_index_answer","description":"Answer one catalog question by id (for example swallowed-errors, missing-timeouts, sensitive-logs, which-log) with file and line evidence, basis, limits and coverage.",
+         "inputSchema": s(&[("question","string","Question id or rank from atto_index_questions"),("target","string","File, directory or function; the log message for which-log"),("limit","integer","Max rows (default 50)")], &["question"])},
+        {"name":"atto_index_match_log","description":"Find the source statement that produced a runtime log or error message, ranked, with the conditions under which it runs.",
+         "inputSchema": s(&[("message","string","The message as seen at runtime"),("limit","integer","Max matches (default 10)")], &["message"])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
     ])
@@ -286,6 +292,10 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
         "atto_index_brief" => crate::code_map::brief(&ix, text(a, "task")?, num(a, "max_tokens", 6000)),
         "atto_index_what_if" => crate::code_map::what_if(&ix, text(a, "target")?, text(a, "change")?, num(a, "limit", 100)),
         "atto_index_about" => crate::code_map::about(&ix, text(a, "target")?, num(a, "limit", 20)),
+        "atto_index_questions" => crate::questions::catalog(a.get("audience").and_then(Value::as_str)),
+        "atto_index_answer" => crate::questions::answer(&ix, text(a, "question")?,
+            a.get("target").and_then(Value::as_str), num(a, "limit", 50)),
+        "atto_index_match_log" => crate::questions::match_log(&ix, text(a, "message")?, num(a, "limit", 10)),
         "atto_index_actors" => ix.actors(a.get("name").and_then(Value::as_str)),
         "atto_index_impact" => {
             ix.impact(text(a, "target")?, num(a, "depth", 4), num(a, "limit", 200))
