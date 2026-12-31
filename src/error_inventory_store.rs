@@ -389,6 +389,7 @@ mod tests {
             outcome: "accepted".into(),
             diagnostic: None,
             lines: 1,
+            dependencies: Vec::new(),
             records: Vec::new(),
         }
     }
@@ -982,6 +983,7 @@ mod path_store_tests {
             outcome: "accepted".into(),
             diagnostic: None,
             lines: 1,
+            dependencies: Vec::new(),
             records: vec![],
         };
         replace_unit(&mut s, &facts, Some(source), 8, 0).unwrap();
@@ -1419,6 +1421,7 @@ mod sparse_obligation_store_tests {
             outcome: "accepted".into(),
             diagnostic: None,
             lines: 1,
+            dependencies: Vec::new(),
             records: vec![],
         };
         replace_unit(&mut s, &facts, Some(source), 8, 0).unwrap();
@@ -1887,6 +1890,7 @@ mod obligation_store_tests {
             outcome: "accepted".into(),
             diagnostic: None,
             lines: 1,
+            dependencies: Vec::new(),
             records: vec![],
         };
         replace_unit(&mut s, &facts, Some(source), 8, 0).unwrap();

@@ -47,6 +47,7 @@ fn operator_publish_and_snapshot_pinned_cli_queries() {
     let source = "fixture\n";
     let mut store = Store::open(&db).unwrap();
     let unit = Unit {
+        dependencies: Vec::new(),
         path: path.into(),
         sha256: hex_sha256(source.as_bytes()),
         compiler: "test".into(),

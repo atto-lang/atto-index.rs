@@ -1040,6 +1040,7 @@ mod tests {
             outcome: "accepted".into(),
             diagnostic: None,
             lines: 1,
+            dependencies: Vec::new(),
             records: vec![],
         };
         replace_unit(&mut s, &unit, Some(SOURCE), 8, 0).unwrap();
@@ -1230,6 +1231,7 @@ mod tests {
             outcome: "accepted".into(),
             diagnostic: None,
             lines: 1,
+            dependencies: Vec::new(),
             records: vec![],
         };
         replace_unit(&mut s, &unit, Some(SOURCE), 8, 0).unwrap();
