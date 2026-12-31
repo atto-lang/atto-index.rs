@@ -1,6 +1,6 @@
 //! Local-only vector commands. Explicit database, repository identity, commit,
 //! and offline model profile. No implicit remote inference or source discovery.
-use atto_index::{vector::{graph::{Node,Provenance,Edge,Relation,history_change_digest},EmbeddingProvider,Profile,Scope,VectorStore},vector_git,vector_facts,vector_retrieval::{Identity,LocalHash,MODEL,REVISION},Result};
+use atto_index::{vector_snapshot::{graph::{Node,Provenance,Edge,Relation,history_change_digest},EmbeddingProvider,Profile,Scope,VectorStore},vector_git,vector_facts,vector_retrieval::{Identity,LocalHash,MODEL,REVISION},Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::BTreeSet,io::Read,path::Path};

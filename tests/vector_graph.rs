@@ -1,4 +1,4 @@
-use atto_index::{vector::{graph::{Edge,Node,Provenance,Relation},Input,Profile,Scope,VectorStore},vector_retrieval::{Identity,LocalHash,MODEL,REVISION}};
+use atto_index::{vector_snapshot::{graph::{Edge,Node,Provenance,Relation},Input,Profile,Scope,VectorStore},vector_retrieval::{Identity,LocalHash,MODEL,REVISION}};
 use sha2::{Digest,Sha256};
 use std::path::Path;
 fn hash(bytes:&[u8])->String { format!("{:x}",Sha256::digest(bytes)) }
@@ -52,7 +52,7 @@ fn atomic_graph_publication_and_directed_walk() {
 
 #[test]
 fn history_receipts_bind_exact_edges_and_parent_profile(){
-    use atto_index::{vector::graph::history_change_digest,vector_git::TreeEntry};
+    use atto_index::{vector_snapshot::graph::history_change_digest,vector_git::TreeEntry};
     let s=Scope{repository:"repo",commit:"1111111111111111111111111111111111111111"};
     let parent="2222222222222222222222222222222222222222";
     let template=format!("raw-git-history-v1:{parent}");
@@ -113,7 +113,7 @@ fn fact_graph_rejects_disagreeing_symbol_and_edge_receipts(){
 
 #[test]
 fn reserved_profiles_require_graph_and_reject_missing_receipts_on_reads(){
-    use atto_index::vector::Entry;
+    use atto_index::vector_snapshot::Entry;
     let s=Scope{repository:"repo",commit:"1111111111111111111111111111111111111111"};
     let p=Profile{model:MODEL,revision:REVISION,template:atto_index::vector_facts::TEMPLATE,dimensions:32};
     let bytes=b"empty source";

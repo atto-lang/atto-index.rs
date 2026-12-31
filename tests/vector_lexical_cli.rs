@@ -1,4 +1,4 @@
-use atto_index::{vector::{Entry,Profile,Scope,VectorStore},vector_retrieval::Identity};
+use atto_index::{vector_snapshot::{Entry,Profile,Scope,VectorStore},vector_retrieval::Identity};
 use std::{path::{Path,PathBuf},process::Command};
 struct Scratch(PathBuf);
 impl Drop for Scratch {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}

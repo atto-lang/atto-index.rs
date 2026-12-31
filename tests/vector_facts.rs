@@ -1,4 +1,4 @@
-use atto_index::{vector::graph::Relation,vector_facts::project,vector_git::FileInput};
+use atto_index::{vector_snapshot::graph::Relation,vector_facts::project,vector_git::FileInput};
 use sha2::{Digest,Sha256};
 use std::collections::BTreeSet;
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
@@ -119,7 +119,7 @@ fn facts_cli_is_pinned_and_separate_from_raw_profile(){
 
 #[test]
 fn empty_fact_receipt_is_immutable_and_queryable(){
-    use atto_index::{vector::{graph::{Node,Provenance},Input,Profile,Scope,VectorStore},vector_retrieval::{Identity,LocalHash,MODEL,REVISION}};
+    use atto_index::{vector_snapshot::{graph::{Node,Provenance},Input,Profile,Scope,VectorStore},vector_retrieval::{Identity,LocalHash,MODEL,REVISION}};
     use std::path::Path;
     let s=Scope{repository:"repo",commit:"1111111111111111111111111111111111111111"};
     let p=Profile{model:MODEL,revision:REVISION,template:atto_index::vector_facts::TEMPLATE,dimensions:32};

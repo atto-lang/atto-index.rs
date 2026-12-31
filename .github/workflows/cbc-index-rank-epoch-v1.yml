@@ -1,0 +1,56 @@
+name: CBC index rank epoch (SQL_REFERENCE_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'schema/error_inventory_v1.sql'
+      - 'schema/error_rank_candidate_v1.sql'
+      - 'src/store.rs'
+      - 'tests/error_rank_epoch_v1.py'
+      - 'formal/CbcRankEpochV1.smt2'
+      - '.github/workflows/cbc-index-rank-epoch-v1.yml'
+permissions:
+  contents: read
+jobs:
+  sql-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head SQLite schema replay
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
+          python3 tests/error_rank_epoch_v1.py | grep -Fx 'CBC_RANK_EPOCH_PASS aba=128 stale=384 rollback=128 sibling=128 noop=128 cascade=128 backfill=128 controls=5'
+          git diff --exit-code HEAD --
+      - name: Replay abstract epoch obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nsat\nsat\nunsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcRankEpochV1.smt2 > "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+  rust-regressions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build and run existing index store regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          rustc --version
+          cargo test --locked --lib error_inventory_store -- --nocapture
+          git diff --exit-code HEAD --

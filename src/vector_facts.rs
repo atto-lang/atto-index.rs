@@ -1,7 +1,7 @@
 //! Narrow, source-bound graph projection of existing facts-v1 declarations
 //! and exact unit-local direct calls. Positive evidence only; no completeness,
 //! reachability, compiler authentication or runtime execution is claimed.
-use crate::{err,facts,vector::{graph::{Edge,Node,Provenance,Relation}},vector_entities::SymbolInput,vector_git::{self,FileInput},vector_retrieval::Identity,Result};
+use crate::{err,facts,vector_snapshot::{graph::{Edge,Node,Provenance,Relation}},vector_entities::SymbolInput,vector_git::{self,FileInput},vector_retrieval::Identity,Result};
 use serde_json::Value;
 use sha2::{Digest,Sha256};
 use std::collections::{BTreeMap,BTreeSet};

@@ -1,5 +1,5 @@
 use atto_index::vector_entities::declarations;
-use atto_index::vector::{Entry, Profile, Scope, VectorStore};
+use atto_index::vector_snapshot::{Entry, Profile, Scope, VectorStore};
 use std::path::Path;
 
 #[test]

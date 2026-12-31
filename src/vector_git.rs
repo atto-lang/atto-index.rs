@@ -1,6 +1,6 @@
 //! Git-pinned file provenance for an operator-selected trusted local repository.
 //! No checkout, network fetch, external provider, or working-tree file reads.
-use crate::{err, facts, vector::Input, Result};
+use crate::{err, facts, vector_snapshot::Input, Result};
 use sha2::{Digest, Sha256};
 use std::{io::{Read, Write}, path::Path, process::{Command, Stdio}};
 

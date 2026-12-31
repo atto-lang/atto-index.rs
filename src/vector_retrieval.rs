@@ -1,5 +1,5 @@
 //! Deterministic offline retrieval baseline. Not a learned semantic model.
-use crate::{vector::{EmbeddingProvider, Profile}, Result};
+use crate::{vector_snapshot::{EmbeddingProvider, Profile}, Result};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 

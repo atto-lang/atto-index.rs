@@ -64,9 +64,7 @@ pub enum RankError {
 fn contribution(rank: Option<u16>) -> Result<u64, RankError> {
     match rank {
         None => Ok(0),
-        Some(r) if r > 0 && usize::from(r) <= MAX_CANDIDATES => {
-            Ok(1_000_000 / (60 + u64::from(r)))
-        }
+        Some(r) if r > 0 && usize::from(r) <= MAX_CANDIDATES => Ok(1_000_000 / (60 + u64::from(r))),
         Some(_) => Err(RankError::InvalidRank),
     }
 }
@@ -104,7 +102,10 @@ pub fn rank(
             return Err(RankError::ScopeMismatch);
         }
         if let Some(receipt) = &candidate.decision {
-            if &receipt.scope != scope || receipt.key != candidate.key || receipt.input != candidate.input {
+            if &receipt.scope != scope
+                || receipt.key != candidate.key
+                || receipt.input != candidate.input
+            {
                 return Err(RankError::ScopeMismatch);
             }
             if matches!(receipt.decision, Decision::ScoreBps(s) if s > 10_000) {
@@ -189,10 +190,7 @@ mod tests {
                 let x = candidate("a", a);
                 let y = candidate("b", b);
                 let r = rank(&scope(), vec![x.clone(), y.clone()], 2, false).unwrap();
-                assert_eq!(
-                    r,
-                    rank(&scope(), vec![y, x], 2, false).unwrap()
-                );
+                assert_eq!(r, rank(&scope(), vec![y, x], 2, false).unwrap());
                 assert_eq!(r[0].candidate.key, if a <= b { "a" } else { "b" });
             }
         }
@@ -210,7 +208,10 @@ mod tests {
         assert_eq!(normal[0].candidate.key, "a");
         let reranked = rank(&scope(), input, 3, true).unwrap();
         assert_eq!(reranked[0].candidate.key, "b");
-        assert_eq!(reranked[2].candidate.decision.as_ref().unwrap().decision, Decision::Abstain);
+        assert_eq!(
+            reranked[2].candidate.decision.as_ref().unwrap().decision,
+            Decision::Abstain
+        );
     }
 
     #[test]
@@ -234,7 +235,10 @@ mod tests {
         }
         let mut bad = candidate("bad", 1);
         bad.decision = Some(receipt("bad", Decision::ScoreBps(10001)));
-        assert_eq!(rank(&scope(), vec![bad], 1, true), Err(RankError::InvalidDecision));
+        assert_eq!(
+            rank(&scope(), vec![bad], 1, true),
+            Err(RankError::InvalidDecision)
+        );
     }
 
     #[test]
@@ -244,14 +248,30 @@ mod tests {
         for mask in 0u16..256 {
             let mut c = candidate("bound", 2);
             let mut r = receipt("bound", Decision::ScoreBps(5000));
-            if mask & 1 != 0 { c.workspace[0] ^= 1; }
-            if mask & 2 != 0 { c.snapshot[0] ^= 1; }
-            if mask & 4 != 0 { r.scope.workspace[0] ^= 1; }
-            if mask & 8 != 0 { r.scope.snapshot[0] ^= 1; }
-            if mask & 16 != 0 { r.scope.predicate[0] ^= 1; }
-            if mask & 32 != 0 { r.scope.provider_profile[0] ^= 1; }
-            if mask & 64 != 0 { r.key.push('x'); }
-            if mask & 128 != 0 { r.input[0] ^= 1; }
+            if mask & 1 != 0 {
+                c.workspace[0] ^= 1;
+            }
+            if mask & 2 != 0 {
+                c.snapshot[0] ^= 1;
+            }
+            if mask & 4 != 0 {
+                r.scope.workspace[0] ^= 1;
+            }
+            if mask & 8 != 0 {
+                r.scope.snapshot[0] ^= 1;
+            }
+            if mask & 16 != 0 {
+                r.scope.predicate[0] ^= 1;
+            }
+            if mask & 32 != 0 {
+                r.scope.provider_profile[0] ^= 1;
+            }
+            if mask & 64 != 0 {
+                r.key.push('x');
+            }
+            if mask & 128 != 0 {
+                r.input[0] ^= 1;
+            }
             c.decision = Some(r);
             for rerank in [false, true] {
                 let result = rank(&scope(), vec![candidate("a", 1), c.clone()], 1, rerank);
@@ -264,7 +284,10 @@ mod tests {
     fn rejects_same_content_replay_and_over_budget() {
         let mut other = candidate("other", 1);
         other.decision = Some(receipt("original", Decision::ScoreBps(5000)));
-        assert_eq!(rank(&scope(), vec![other], 1, true), Err(RankError::ScopeMismatch));
+        assert_eq!(
+            rank(&scope(), vec![other], 1, true),
+            Err(RankError::ScopeMismatch)
+        );
         let oversized = (0..=MAX_CANDIDATES)
             .map(|i| candidate(&i.to_string(), 1))
             .collect();
@@ -274,11 +297,20 @@ mod tests {
     #[test]
     fn rejects_ambiguous_or_out_of_budget_candidates() {
         let a = candidate("a", 1);
-        assert_eq!(rank(&scope(), vec![a.clone(), a], 2, false), Err(RankError::DuplicateKey));
-        assert_eq!(rank(&scope(), vec![candidate("a", 0)], 1, false), Err(RankError::InvalidRank));
+        assert_eq!(
+            rank(&scope(), vec![a.clone(), a], 2, false),
+            Err(RankError::DuplicateKey)
+        );
+        assert_eq!(
+            rank(&scope(), vec![candidate("a", 0)], 1, false),
+            Err(RankError::InvalidRank)
+        );
         assert_eq!(rank(&scope(), vec![], 0, false), Err(RankError::Budget));
         let mut stale = candidate("a", 1);
         stale.snapshot = [9; 32];
-        assert_eq!(rank(&scope(), vec![stale], 1, false), Err(RankError::ScopeMismatch));
+        assert_eq!(
+            rank(&scope(), vec![stale], 1, false),
+            Err(RankError::ScopeMismatch)
+        );
     }
 }

@@ -1,5 +1,5 @@
 //! Backend-neutral declaration embedding inputs, not semantic equivalence proofs.
-use crate::{err, facts, vector::Input, Result};
+use crate::{err, facts, vector_snapshot::Input, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;

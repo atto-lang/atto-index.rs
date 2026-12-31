@@ -13,6 +13,8 @@ A compatible compiler emits the semantic facts it actually supports through `--i
 | What influences this line, and what does it influence? | `slice` (data and control dependence) |
 | Who calls this, transitively, and under what conditions? | `callers`, `callees` |
 | What does this do: IO, suspension, spawn/send? | `effects` |
+| Which line printed this log message? | `which-log` |
+| Where are errors swallowed, calls missing timeouts, secrets logged? | `answer` (list them with `questions`) |
 | Who spawns or sends to this actor, and with what values? | `actors` |
 | What might break if I change this? | `impact` |
 | Give me only the code relevant to this task. | `context` (token-budgeted) |
@@ -114,6 +116,8 @@ Static and runtime databases are physically separate; the proofs database and co
 - [docs/FACTS_V1.md](docs/FACTS_V1.md): compiler → index wire format (normative). JSON Schema: [schema/atto-index-facts-v1.schema.json](schema/atto-index-facts-v1.schema.json)
 - [docs/STORE.md](docs/STORE.md): SQLite schema and the incrementality contract
 - [docs/QUERIES.md](docs/QUERIES.md): tools, certainty vocabulary, MCP
+- [docs/LOCAL_RUNS_V1.md](docs/LOCAL_RUNS_V1.md): record a local program, compare it with its last good run, and trace its log lines to source
+- [docs/OPERATIONAL_QUESTIONS_V1.md](docs/OPERATIONAL_QUESTIONS_V1.md): 40 questions SREs and coding agents ask, and what the index can answer
 - [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md): 1.0 release acceptance criteria and their tests
 - [docs/PR.md](docs/PR.md): PR-scoped semantic diff, conflict and impact report (`atto index pr`)
 - [docs/ROADMAP.md](docs/ROADMAP.md): milestones
@@ -121,6 +125,7 @@ Static and runtime databases are physically separate; the proofs database and co
 - [docs/PR_SNAPSHOT_V1.md](docs/PR_SNAPSHOT_V1.md): local Git snapshot reference and identity limits
 - [docs/PR_BINDING_V1.md](docs/PR_BINDING_V1.md): binding static and runtime evidence to an exact Git candidate
 - [docs/DECLARATION_PARITY.md](docs/DECLARATION_PARITY.md): scoped declaration parity (LLVM pilot)
+- [docs/CHANGE_HISTORY_RFC.md](docs/CHANGE_HISTORY_RFC.md): proposal extending SEMANTIC_HISTORY_V1 with diff seams, merge-resolution records and statistical/embedding associations (H0 in draft #212; the rest not implemented)
 
 ## Implementation status
 
@@ -164,6 +169,22 @@ ATTOC=/path/to/attoc atto-index pr --base main --head feature [--repo DIR] [--ru
 atto-index pr --pr 42 [--remote origin]     # uses the local gh and git logins only
 ```
 
+## Change history (H0, experimental)
+
+Milestone H0 of the change-history RFC ([draft #201](https://github.com/atto-lang/atto-index.rs/pull/201)) answers "which commits could have introduced a defect near this line?" from git alone. No compiler facts are used yet.
+
+```sh
+atto-index hist update [--repo DIR] [--rev REF] [--max-commits N] [--generated PATTERN]...
+atto-index hist suspects src/pay.atto:142 [--radius N] [--since REF] [--limit K]
+atto-index hist seams src/pay.atto[:A-B] [--limit K]
+```
+
+- `hist update` walks first-parent history into an append-only `.atto/index/history.sqlite` (separate from `static.sqlite`, rebuildable from git). Each commit's `-U0` hunks against its first parent are recorded with their seams: the unchanged line above, the one below, or the `deletion_point` a pure deletion collapsed onto, which `git blame` cannot see. Whitespace-only hunks and `linguist-generated` or `--generated` paths are flagged and ranked down.
+- Seams are carried forward to the indexed HEAD as anchors. Lines below an edit shift, lines inside a rewritten region become `lost` with `lost_at_sha`, and renames are followed but marked `MAY`.
+- `hist suspects` ranks commits by **proximity only**: seams within `--radius` lines, plus hunks whose region still encloses the line. Each result lists its `reasons` with `basis` (`derived`), `certainty` and the score terms. The ranking weights are placeholders that have not been evaluated, and a suspect is a lead for bisecting, not a verdict. The same-entity and upstream channels need compiler facts (H1). Merge-resolution records are H2.
+- MCP tools `atto_index_hist_suspects` and `atto_index_hist_seams` are listed only with the same trust opt-in as `atto_index_pr` (`serve --mcp --root DIR --allow-pr`).
+- Git runs through the bounded runner with validated refs and no shell. Hooks, fsmonitor, external diff and textconv are disabled.
+
 ## Local web console (preview)
 
 ```sh
@@ -188,6 +209,10 @@ Remaining priorities:
 The host index is designed to add no guest GC, runtime linkage or JIT dependency and preserve full AOT compilation. This is a release acceptance requirement, not a claim of verified parity on every target. Keep static, observed, possible, proven and unknown evidence distinct.
 
 Typed AQL operations install a temporary SQLite progress hook (2,000 callbacks at 1,000 VM instructions, or a two-second elapsed-time check) and clear it on success/error/unwind. Read-only database busy timeout is 250 ms. These are cooperative SQLite limits, not a hard process-wide deadline or memory ceiling; direct non-AQL MCP tools, graph materialization and OS scheduling remain outside this guarantee.
+
+## CLI source layout
+
+The canonical CLI source is `cli/src/main.rs` with a standalone `cli/Cargo.toml`. The root manifest deliberately retains the same binary target pointing to that source for existing checkout builds, integration tests and launcher consumers. Build the separate CLI with `cargo build --manifest-path cli/Cargo.toml --locked`; it depends on the root library. There is no duplicate CLI implementation. The separate CLI lock must be maintained alongside root dependency changes. Registry packaging is not qualified by this layout change.
 
 ## CLI contract
 
@@ -301,3 +326,41 @@ This documentation does not independently establish
 feature availability or backend parity.
 
 <!-- atto-cli-bootstrap:end -->
+
+### Native scalar dependency changes
+
+Use the declaration reports from [oresc](https://github.com/atto-lang/atto-source.rs/pull/2359)
+to plan the first round of caller updates for one module.
+
+```sh
+oresc --describe-header before/library.atto.h >before.json
+oresc --describe-header after/library.atto.h >after.json
+atto-index scalar-impact before.json after.json callers.json
+```
+
+The build driver records the exact SHA-256 of before.json (including its
+final newline) and a complete map of direct caller IDs to consumed exports.
+For example, to create a fixture for two callers, run
+
+```sh
+jq -n --arg hash "$(sha256sum before.json | cut -d' ' -f1)" \
+  '{schema:"atto-scalar-callers-v1",before_sha256:$hash,callers:{first:["a"],second:["b"]}}' >callers.json
+```
+
+The existing dimension-aware planner puts callers of removed or semantically
+changed exports in `recheck`. The `recompile` list includes these callers
+and callers whose linker references changed. Resolve failed checks before
+emitting code. Relink with the verified new objects even if both lists are
+empty. Use the returned after_sha256 only after successful refresh and
+regeneration of caller edges.
+
+Use trusted, complete snapshots from the same compiler configuration.
+This read-only command does not discover callers, authorize cache reuse,
+verify artifacts, or model wildcard lookups. Changes to source, lookup
+scope, compiler configuration or transitive summaries need separate
+invalidation. Run another round if a caller's public summary changes.
+Limits are 1 MiB per JSON file, 128 exports, 4096 callers and 16384 edges.
+
+Run `bash tools/scalar-impact-smoke.sh PATH_TO_ATTO_INDEX PATH_TO_ORESC`
+on Linux with jq, sha256sum and cc. The test updates the affected caller,
+reuses the other caller without its source and runs both executables.

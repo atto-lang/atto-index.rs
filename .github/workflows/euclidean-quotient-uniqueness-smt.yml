@@ -1,0 +1,34 @@
+name: Euclidean quotient uniqueness SMT reference
+on:
+  pull_request:
+    paths:
+      - 'formal/euclidean_quotient_uniqueness.smt2'
+      - 'formal/euclidean_quotient_uniqueness.expected.txt'
+      - '.github/workflows/euclidean-quotient-uniqueness-smt.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head lifetime reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          sha256sum formal/euclidean_quotient_uniqueness.smt2 formal/euclidean_quotient_uniqueness.expected.txt
+          z3 -smt2 formal/euclidean_quotient_uniqueness.smt2 > "$RUNNER_TEMP/lifetime.actual" 2> "$RUNNER_TEMP/lifetime.stderr"
+          test ! -s "$RUNNER_TEMP/lifetime.stderr"
+          diff -u formal/euclidean_quotient_uniqueness.expected.txt "$RUNNER_TEMP/lifetime.actual"
+          cat "$RUNNER_TEMP/lifetime.actual"
+          echo 'EUCLIDEAN_QUOTIENT_UNIQUENESS_PASS queries=8 unsat=5 sat=3 MODEL_ONLY'
