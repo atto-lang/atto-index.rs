@@ -106,7 +106,7 @@ fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(o.stdout)
 }
 
-fn git_text(repo: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git_text(repo: &Path, args: &[&str]) -> Result<String> {
     String::from_utf8(git_bytes(repo, args)?).map_err(|_| "git output is not UTF-8".into())
 }
 

@@ -69,7 +69,7 @@ proof that the problem does not exist.
 | 37 | `rationale` | Why was it written this way? | LLM | partial | source_tokens | Returns comments that give a reason or a rule. Reasons that live in commits or reviews are not here. |
 | 38 | `unfinished-work` | What is marked unfinished or risky? | both | answered | source_tokens | Finds TODO, FIXME, HACK and XXX comments. |
 | 39 | `recent-changes` | What changed recently near this line? | both | not_in_source | git_history | Run `atto-index hist update`, then `atto-index hist suspects PATH:LINE`. |
-| 40 | `live-health` | What is failing or slow right now, and who is on call? | SRE | not_in_source | runtime_telemetry | Needs logs, metrics, traces and an ownership list. Use which-log to go from a live message back to code. |
+| 40 | `live-health` | What is failing or slow right now, and who is on call? | SRE | not_in_source | runtime_telemetry | Needs logs, metrics, traces and an ownership list. Use which-log to go from a live message back to code, and `atto-index run` for programs on this machine. |
 
 The order is a judgement, not a measured frequency. It puts questions that
 several of these sources agree on first, then questions that shorten an

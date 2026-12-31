@@ -14,7 +14,7 @@ use crate::store::Store;
 use crate::{err, Result};
 
 /// Bump when extraction changes; `backfill` rescans units from older versions.
-pub const EXTRACTOR: i64 = 1;
+pub const EXTRACTOR: i64 = 2;
 const MAX_SITES: usize = 20_000;
 const MAX_TEMPLATE: usize = 2_000;
 /// Stands for any runtime value inside a message template.
@@ -190,7 +190,7 @@ fn lex(source: &str) -> Lexed {
             } else {
                 ch.to_string()
             };
-            for _ in 0..text.len() {
+            for _ in 0..text.chars().count() {
                 bump!();
             }
             out.toks.push(Tok { kind: Kind::Punct, text, line: l0, col: c0 });
@@ -528,7 +528,7 @@ fn high_cardinality(name: &str) -> bool {
 }
 
 /// OpenTelemetry SeverityNumber (first value of each range).
-fn severity(level: &str) -> Option<i64> {
+pub(crate) fn severity(level: &str) -> Option<i64> {
     match level.to_ascii_lowercase().as_str() {
         "trace" => Some(1),
         "debug" => Some(5),
@@ -540,7 +540,7 @@ fn severity(level: &str) -> Option<i64> {
     }
 }
 
-fn prefix_severity(template: &str) -> Option<i64> {
+pub(crate) fn prefix_severity(template: &str) -> Option<i64> {
     let t = template.trim_start_matches(['[', '(', ' ']);
     let word: String = t.chars().take_while(|c| c.is_alphabetic()).collect();
     let rest = t[word.len()..].chars().next();
@@ -595,7 +595,7 @@ impl Extractor<'_> {
             line: t.line,
             col: t.col,
             severity,
-            template,
+            template: template.as_deref().map(redact),
             attrs,
         });
     }
@@ -739,7 +739,7 @@ impl Extractor<'_> {
         let resource = RESOURCES.iter().find(|(r, _)| *r == root).map(|(_, kind)| *kind);
         if let (Some(resource), true) = (resource, path.len() == 2) {
             if w.iter().any(|x| IO_VERBS.contains(&x.as_str())) && !w.iter().any(|x| PREDICATES.contains(&x.as_str())) {
-                let target = args.first().map(|a| template(a));
+                let target = args.first().map(|a| service(template(a)));
                 let acquires = matches!(verb, "open" | "connect" | "accept");
                 let released = self.assigned(at).is_some_and(|b| self.released(at, b));
                 self.push("io", at, name, None, target, json!({"resource": resource, "acquires": acquires, "released": released,
@@ -811,14 +811,14 @@ impl Extractor<'_> {
     }
 
     fn string(&mut self, at: usize) {
-        let text = self.toks[at].text.clone();
+        let text = redact(&self.toks[at].text);
         let scheme = text.split_once("://").filter(|(s, rest)| {
             !s.is_empty() && s.len() < 12 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '+') && !rest.is_empty()
         });
         let host = text.split(['/', ':']).next().unwrap_or("");
         if let Some((s, rest)) = scheme {
             // Never echo credentials from `scheme://user:pass@host`.
-            let authority = rest.split('/').next().unwrap_or("");
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
             let host = authority.rsplit('@').next().unwrap_or("");
             self.push("endpoint", at, s, None, Some(format!("{s}://{host}")),
                 json!({"userinfo": authority.contains('@')}));
@@ -826,10 +826,11 @@ impl Extractor<'_> {
             self.push("endpoint", at, "ip", None, Some(text.chars().take(64).collect()), json!({"userinfo": false}));
         }
         if let Some(name) = self.assigned(at).map(str::to_string) {
+            let text = &self.toks[at].text;
             let placeholder = text.len() < 8 || text.contains(' ') || text.contains("${") || text.contains('<');
             if sensitive(&name) && !placeholder {
                 // Location only. The value must not travel through answers.
-                self.push("secret_literal", at, &name, None, None, json!({"length": text.chars().count()}));
+                self.push("secret_literal", at, &name, None, None, json!({"length": self.toks[at].text.chars().count()}));
             }
         }
     }
@@ -922,7 +923,75 @@ fn local_name(call: &str) -> Option<&str> {
     (!library || root == call).then_some(last)
 }
 
+/// Replace credentials written into source text with [`HOLE`], so stored
+/// templates never carry them and still match what the program prints:
+/// `scheme://user:pass@host` and `password=...` style pairs.
+fn redact(text: &str) -> String {
+    let mut urls = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, after) = rest.split_at(at + 3);
+        urls.push_str(before);
+        let word = &after[..after.find(char::is_whitespace).unwrap_or(after.len())];
+        let authority = word.split(['/', '?', '#']).next().unwrap_or("");
+        let port = authority.rsplit_once(':').map_or("", |(_, p)| p);
+        // `user:pa/ss@host` is not a valid URL, but people write it.
+        let odd = !authority.starts_with('[') && !port.is_empty() && !port.contains(HOLE) && !port.bytes().all(|b| b.is_ascii_digit());
+        let secret = if let Some(end) = authority.rfind('@') {
+            0..end
+        } else if odd {
+            match word.rfind('@') {
+                Some(end) => 0..end,
+                None => authority.len() - port.len()..authority.len(),
+            }
+        } else {
+            0..0
+        };
+        urls.push_str(&after[..secret.start]);
+        if !secret.is_empty() {
+            urls.push_str(HOLE);
+        }
+        rest = &after[secret.end..];
+    }
+    urls.push_str(rest);
+
+    let mut out = String::new();
+    let mut rest = urls.as_str();
+    while let Some(at) = rest.find('=') {
+        let (before, after) = rest.split_at(at + 1);
+        out.push_str(before);
+        rest = after;
+        let head = &before[..at];
+        let name = head.rsplit(|c: char| !(c.is_alphanumeric() || "_-.".contains(c))).next().unwrap_or("");
+        let in_query = head[..head.len() - name.len()].ends_with(['?', '&']);
+        let named = sensitive(name) || (in_query && ["key", "sig", "signature"].iter().any(|k| name.eq_ignore_ascii_case(k)));
+        let value = rest.find(|c: char| c.is_whitespace() || "&;,\"')=".contains(c)).unwrap_or(rest.len());
+        if named && value > 0 {
+            out.push_str(HOLE);
+            rest = &rest[value..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Only what locates a service: no user, password, query or fragment.
+fn service(target: String) -> String {
+    let target = redact(&target);
+    let Some((scheme, rest)) = target.split_once("://") else { return target };
+    let place = rest.split(['?', '#']).next().unwrap_or("");
+    let (authority, path) = place.split_at(place.find('/').unwrap_or(place.len()));
+    format!("{scheme}://{}{path}", authority.rsplit('@').next().unwrap_or(""))
+}
+
+/// Scan one file. A fault in the scanner costs that file, reported as a
+/// problem, and never the update or the command that asked for it.
 pub fn scan(source: &str) -> Scan {
+    std::panic::catch_unwind(|| scan_source(source))
+        .unwrap_or_else(|_| Scan { problem: Some("the scanner failed on this file".into()), ..Scan::default() })
+}
+
+fn scan_source(source: &str) -> Scan {
     let lexed = lex(source);
     if lexed.toks.is_empty() {
         return Scan { problem: lexed.problem, ..Scan::default() };
@@ -931,7 +1000,7 @@ pub fn scan(source: &str) -> Scan {
     let mut x = Extractor { toks: &lexed.toks, regions, sites: Vec::new(), calls: Vec::new() };
     x.walk();
     for (line, col, body) in &paragraphs(&lexed.comments) {
-        let short: String = body.chars().take(400).collect();
+        let short: String = redact(body).chars().take(400).collect();
         let has = |list: &[&str]| body.split(|c: char| !c.is_alphanumeric()).any(|w| list.contains(&w));
         let lower = body.to_lowercase();
         let reasons = ["because", "must", "never", "why", "invariant", "otherwise", "instead", "important"];
@@ -1179,6 +1248,54 @@ fnc main(): int {
         for bad in ["", "\"", "}", "{", "((", "@|", "@@", "/*", "throw", "catch {", "a.", "otel.log(", "\u{0}\\"] {
             let _ = scan(bad);
         }
+    }
+
+    #[test]
+    fn symbols_outside_strings_are_one_character() {
+        let s = scan("pub ∂ fnc main(): int { stdio.println(\"up\"); return 0; }\nfnc next(): int { return 1; }");
+        assert_eq!(s.functions.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["main", "next"]);
+        assert_eq!((of(&s, "log")[0].function.as_str(), of(&s, "log")[0].col), ("main", 25));
+        // Every cut of a file with symbols of each width, ending in one.
+        let text = "pub ∂ fnc f(é x): int { val a = \"∂\" + x; /* 🦀 */ throw Error(\"€\" + a); } 🦀 ∂";
+        for (at, _) in text.char_indices() {
+            for end in ["", "∂", "€\"", "🦀{", "=∂"] {
+                assert_ne!(scan(&format!("{}{end}", &text[..at])).problem.as_deref(), Some("the scanner failed on this file"));
+            }
+        }
+    }
+
+    #[test]
+    fn credentials_in_source_text_are_never_kept() {
+        for (written, kept) in [
+            ("https://user:hunter2pw@db.example/x", "https://<*>@db.example/x"),
+            ("https://user:hunter2/pw@db.example/x", "https://<*>@db.example/x"),
+            ("up at https://hunter2@a.example, not http://b.example:80/@me", "up at https://<*>@a.example, not http://b.example:80/@me"),
+            ("host=db password=hunter2 user=me", "host=db password=<*> user=me"),
+            ("https://a.example/?key=hunter2&page=2", "https://a.example/?key=<*>&page=2"),
+            ("http://[::1]:80/x", "http://[::1]:80/x"),
+            ("token == other", "token == other"),
+            ("https://<*>:<*>/x", "https://<*>:<*>/x"),
+        ] {
+            assert_eq!(redact(written), kept);
+        }
+        let s = scan(r#"
+// TODO: must rotate https://user:hunter2@c.example
+fnc main(): int {
+  http.get("https://user:hunter2pw@db.example/x?api_key=hunter2");
+  http.get("https://db.example?api_key=hunter2");
+  db.connect("host=db password=hunter2");
+  stdio.println("using https://user:hunter2@db.example");
+  throw Error("bad url postgres://user:hunter2@db.example/" + name);
+}"#);
+        assert!(!format!("{:?}", s.sites).contains("hunter2"), "{:?}", s.sites);
+        let io: Vec<_> = of(&s, "io").iter().map(|x| x.template.clone().unwrap()).collect();
+        assert_eq!(io, ["https://db.example/x", "https://db.example", "host=db password=<*>"]);
+        let endpoints = of(&s, "endpoint");
+        assert_eq!(endpoints[1].template.as_deref(), Some("https://db.example"));
+        assert_eq!((&endpoints[0].attrs["userinfo"], &endpoints[1].attrs["userinfo"]), (&json!(true), &json!(false)));
+        // The printed line still leads back to its statement.
+        let log = of(&s, "log")[0].template.clone().unwrap();
+        assert!(match_template(&log, "using https://user:hunter2@db.example").unwrap().1);
     }
 
     #[test]
