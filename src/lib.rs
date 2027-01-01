@@ -29,6 +29,7 @@ pub mod escape_reference;
 pub mod escape_store;
 pub mod facts;
 pub mod history;
+pub mod history_fn;
 pub mod history_merge;
 pub mod introduced;
 pub mod incremental_reachability;

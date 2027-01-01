@@ -1,6 +1,6 @@
 # Change history, diff boundaries and conflict resolutions (RFC)
 
-**Status: H0 is implemented (#212), and so is the git-only part of H2 (see [What H2 implements](#what-h2-implements)). H1, H3 and H4 are proposals.** [ACCEPTANCE.md](ACCEPTANCE.md) places "semantic history" and "embeddings" beyond 1.0; this RFC describes what they would be, so that 1.0 work does not close doors on them. All tooling proposed here is Rust, under the organization's Rust-first rule.
+**Status: H0 (#212), H1 (see [What H1 implements](#what-h1-implements)) and the git-only part of H2 (#252, see [What H2 implements](#what-h2-implements)) are implemented. H3 and H4 are proposals.** [ACCEPTANCE.md](ACCEPTANCE.md) places "semantic history" and "embeddings" beyond 1.0; this RFC describes what they would be, so that 1.0 work does not close doors on them. All tooling proposed here is Rust, under the organization's Rust-first rule.
 
 **Relationship to other work.** This RFC extends [SEMANTIC_HISTORY_V1.md](SEMANTIC_HISTORY_V1.md) (merged in #194), which proposes `atto index hist <path-or-qname>`: walk first-parent history and report the revisions where a function's behavioural fingerprint changed, with a delta class. That note's `hist` is the function-level query here (`hist fn`); this RFC adds line seams, a persistent store, conflict-resolution records and a statistical layer around it, and uses its command name and delta classes. The embedding parts reuse the vector contract and `jev` rank fusion already on main (#206–#208, [VECTORS_JEV.md](VECTORS_JEV.md)) rather than defining a second one, and pick up learned embeddings when the provider work in draft #54 lands.
 
@@ -146,6 +146,21 @@ A seam is recorded in the coordinates of the commit that made it. Line 142 at HE
 - **Entity anchors.** `hunk_entities` refers to `fn_key` and site keys, not lines, so it survives reformatting and moves within a file. Renames across files are followed with git's `-M` / `-C` and confirmed by a matching fingerprint; a rename git detects but the fingerprint contradicts is `MAY`.
 
 A lost line anchor whose entity anchor is still valid is still a candidate, ranked by entity relation rather than line distance.
+
+### What H1 implements
+
+`src/history_fn.rs`. It differs from the sketches above in these ways:
+
+- **A separate command.** `hist facts` runs the compiler; `hist update` stays git-only and fast. It takes commits newest first, 200 per run by default, and stores each one as it finishes.
+- **Files are compiled inside their commit.** The `pr` blob cache compiles each file alone, which cannot work for a file with imports. `hist facts` writes the commit's `.atto` files to a scratch directory and compiles there. Facts are reused while the file, the compiler and every file the compiler read are the same.
+- **Tables.** `fact_units` and `fact_deps` hold function summaries per file content, `fact_commits` the state and gaps of each commit, and `fn_changes` one row per function a commit changed. `fn_changes` replaces `hunk_entities`: a change belongs to a commit and a function, not to one hunk, and site keys are not stored. `commits.facts_state` stays `none` because that table is append-only.
+- **Aspects** are `signature`, `guard`, `call_edge`, `effect`, `flow`, then `literal_only` or `body` when no fact differs but the text does, and `formatting` when only whitespace or comments do. Formatting and plain moves get no weight in `suspects`.
+- **Rejected files.** The compiler publishes no functions for a file it rejects, so its commits are `partial` with the reason. A different compiler revisits only commits with gaps.
+- **Identity.** A function is followed through a file rename git detects, and through an arity change when its name is otherwise unique in the file. A renamed function starts a new history.
+- **`upstream`** follows calls three deep in the facts at the indexed HEAD. The backward slice comes from `static.sqlite` and is used only for files whose indexed content is the content at that HEAD. Both describe HEAD, so these reasons are `MAY`.
+- **Score.** The best text reason and the best function-level reason are added, because they are separate evidence.
+
+Not covered: a change outside every function, such as a constant that a function reads, is not attributed to that function.
 
 ## Recording conflict resolutions
 
@@ -314,7 +329,7 @@ The statistical layer earns a default-on place only by beating the structural ra
 | Milestone | Scope | Depends on |
 | --- | --- | --- |
 | H0 | `history.sqlite`, hunks, seams, carried anchors, `suspects` by proximity, `seams` (implemented, #212) | git only |
-| H1 | Entity mapping from the `pr` blob cache, `hist fn`, same-entity and upstream (`slice`) channels | compiler facts |
+| H1 | Entity mapping, `hist fn`, same-entity and upstream (callees and `slice`) channels (implemented) | compiler facts |
 | H2 | Merge reconstruction, resolution outcomes, evil-merge edits, `record-resolution` (implemented); semantic-conflict follow-up, patch-id identity (open) | H0 |
 | H3 | Fix labels, SZZ, co-change, the evaluation harness and baseline numbers | H1 |
 | H4 | `hist_vectors` for hunks and resolution regions on main's vector contract; `hist similar`; `jev` fusion in `suspects`; measured against H3 | H3 (learned embeddings later, via #54) |
