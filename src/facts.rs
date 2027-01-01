@@ -145,7 +145,7 @@ pub fn parse(text: &str) -> Result<Unit> {
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty());
     let (_, first) = lines.next().ok_or("facts: empty input")?;
-    let h: Value = serde_json::from_str(first).map_err(|e| format!("facts line 1: {e}"))?;
+    let h: Value = crate::strict_json::parse(first).map_err(|e| format!("facts line 1: {e}"))?;
     if h.get("kind").and_then(Value::as_str) != Some("unit") {
         return Err("facts line 1: first record must be kind=unit".into());
     }
@@ -179,7 +179,7 @@ pub fn parse(text: &str) -> Result<Unit> {
     let mut sites = std::collections::BTreeSet::new();
     for (i, l) in lines {
         let n = i + 1;
-        let v: Value = serde_json::from_str(l).map_err(|e| format!("facts line {n}: {e}"))?;
+        let v: Value = crate::strict_json::parse(l).map_err(|e| format!("facts line {n}: {e}"))?;
         let kind = s(&v, "kind", n)?;
         if !KINDS.contains(&kind) {
             return Err(format!("facts line {n}: unknown record kind '{kind}'"));

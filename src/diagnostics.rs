@@ -63,6 +63,69 @@ fn pos(v: &Value) -> Result<i64> {
         .ok_or_else(|| "invalid diagnostic position".into())
 }
 
+// Fact receipts attest the input. Before reusing an accepted unit, also
+// reconcile its materialized declaration scopes and the actual reverse edges.
+// A mismatch forces the normal transactional replacement path.
+pub(crate) fn reusable(db: &Connection, unit: &Unit, receipt: &str) -> Result<bool> {
+    if unit.outcome != "accepted" {
+        return Ok(true);
+    }
+    let mut members = std::collections::BTreeMap::new();
+    let mut expected = BTreeSet::new();
+    for record in &unit.records {
+        let Some(d) = record.get("diagnostic_index_v1") else { continue };
+        let decl = crate::ingest::qualify(&unit.path, field(record, "id")?);
+        let mut sites = BTreeSet::new();
+        for site in d["sites"].as_array().ok_or("expected diagnostic sites")? {
+            sites.insert((pos(&site["line"])?,
+                site.get("col").map(pos).transpose()?.unwrap_or(0),
+                field(site,"code")?.to_owned(), field(site,"relation")?.to_owned()));
+        }
+        let mut hashes = d["fingerprints"].clone();
+        hashes["source"] = json!(unit.sha256);
+        hashes["diagnostics"] = json!(hex_sha256(&serde_json::to_vec(&sites).map_err(err)?));
+        members.insert(decl.clone(), (
+            d["package"].as_str().unwrap_or_default(),
+            d["namespace"].as_str().unwrap_or_default(),
+            hashes,
+        ));
+        for (line,col,code,relation) in sites {
+            expected.insert((decl.clone(),line,col,code,relation));
+        }
+    }
+    let mut stmt = db.prepare_cached(
+        "SELECT m.decl,m.package,m.namespace,m.receipt,m.fingerprints
+         FROM diagnostic_members m WHERE m.unit_id=(SELECT id FROM units WHERE path=?1)"
+    ).map_err(err)?;
+    let mut rows = stmt.query([&unit.path]).map_err(err)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        let decl: String = row.get(0).map_err(err)?;
+        let package: String = row.get(1).map_err(err)?;
+        let namespace: String = row.get(2).map_err(err)?;
+        let actual: String = row.get(3).map_err(err)?;
+        let hashes: String = row.get(4).map_err(err)?;
+        let Ok(hashes) = crate::strict_json::parse(&hashes) else { return Ok(false) };
+        if members.remove(&decl) != Some((package.as_str(), namespace.as_str(), hashes))
+            || actual != receipt
+        {
+            return Ok(false);
+        }
+    }
+    if !members.is_empty() { return Ok(false); }
+    let mut stmt = db.prepare_cached(
+        "SELECT decl,line,col,code,relation FROM diagnostic_sites
+         WHERE unit_id=(SELECT id FROM units WHERE path=?1)"
+    ).map_err(err)?;
+    let mut rows = stmt.query([&unit.path]).map_err(err)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        if !expected.remove(&(row.get(0).map_err(err)?, row.get(1).map_err(err)?,
+            row.get(2).map_err(err)?, row.get(3).map_err(err)?, row.get(4).map_err(err)?)) {
+            return Ok(false);
+        }
+    }
+    Ok(expected.is_empty())
+}
+
 pub(crate) fn ingest(
     db: &Connection,
     uid: i64,
@@ -406,10 +469,16 @@ pub(crate) fn query(store: &Store, a: &Value) -> Result<Value> {
             let string=|i:usize|r.get::<_,String>(i).map_err(err);
             if string(10)?!=string(11)? {return Err("stale diagnostic receipt".into());}
             if items.len()==limit as usize {next=Some(offset+limit);break;}
-            let hashes:Value=serde_json::from_str(&string(12)?).map_err(err)?;
+            let hashes:Value=crate::strict_json::parse(&string(12)?).map_err(err)?;
             if hashes["source"]!=string(8)? {return Err("stale diagnostic source".into());}
-            items.push(json!({"unit":string(0)?,"line":Some(r.get::<_,i64>(1).map_err(err)?).filter(|v|*v>0),
-                "col":r.get::<_,i64>(2).map_err(err)?,"code":string(3)?,"relation":string(4)?,
+            let relation = string(4)?;
+            let basis = match relation.as_str() {
+                "observed" => "compiler_rejection",
+                "candidate_call" => "structural_candidate",
+                _ => "compiler_site",
+            };
+            items.push(json!({"basis":basis,"unit":string(0)?,"line":Some(r.get::<_,i64>(1).map_err(err)?).filter(|v|*v>0),
+                "col":r.get::<_,i64>(2).map_err(err)?,"code":string(3)?,"relation":relation,
                 "declaration":string(5)?,"package":string(6)?,"namespace":string(7)?,
                 "actor":r.get::<_,Option<String>>(13).map_err(err)?,
                 "compiler":string(9)?,"receipt":string(10)?,"fingerprints":hashes}));
