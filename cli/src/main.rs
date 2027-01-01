@@ -49,10 +49,13 @@ USAGE
   atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--max-merges N] [--generated PATTERN]...
   atto-index hist suspects PATH:LINE [--radius N] [--since REF] [--limit K] [--repo DIR] [--db PATH]
   atto-index hist seams PATH[:A-B] [--limit K] [--repo DIR] [--db PATH]
+  atto-index hist facts [--attoc PATH] [--max-commits N] [--jobs N] [--repo DIR] [--db PATH]
+  atto-index hist fn (UNIT::NAME/ARITY | NAME | PATH:LINE) [--limit K] [--repo DIR] [--db PATH]
   atto-index hist resolutions [--merge SHA] [--path PATH] [--outcome OUTCOME] [--limit K] [--repo DIR] [--db PATH]
   atto-index hist record-resolution [--repo DIR] [--db PATH]
-      Git-only change history (H0): first-parent hunks, seams and carried anchors
-      in .atto/index/history.sqlite; proximity-ranked suspect commits for a line.
+      Change history in .atto/index/history.sqlite: first-parent hunks, seams and
+      carried anchors from git; with `hist facts`, the functions each commit
+      changed; ranked suspect commits for a line.
   atto-index parity-declarations SOURCE LEFT.jsonl RIGHT.jsonl
   atto-index parity-source LEFT.jsonl RIGHT.jsonl SOURCE.atto
       Compare declared full position-free facts against exact source bytes.
@@ -428,7 +431,7 @@ mod mcp_startup_policy_tests {
     }
 }
 
-const HIST_USAGE: &str = "usage: atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--max-merges N] [--generated PATTERN]...\n       atto-index hist suspects PATH:LINE [--radius N] [--since REF] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist seams PATH[:A-B] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist resolutions [--merge SHA] [--path PATH] [--outcome OUTCOME] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist record-resolution [--repo DIR] [--db PATH]";
+const HIST_USAGE: &str = "usage: atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--max-merges N] [--generated PATTERN]...\n       atto-index hist suspects PATH:LINE [--radius N] [--since REF] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist seams PATH[:A-B] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist facts [--attoc PATH] [--max-commits N] [--jobs N] [--repo DIR] [--db PATH]\n       atto-index hist fn (UNIT::NAME/ARITY | NAME | PATH:LINE) [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist resolutions [--merge SHA] [--path PATH] [--outcome OUTCOME] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist record-resolution [--repo DIR] [--db PATH]";
 
 type HistFlags = std::collections::BTreeMap<String, Vec<String>>;
 
@@ -476,12 +479,13 @@ fn hist_number<T: std::str::FromStr + PartialOrd>(
 }
 
 fn hist_local(raw: &[String]) -> Result<Value, String> {
-    use atto_index::{history, history_merge};
+    use atto_index::{history, history_fn, history_merge};
     let sub = raw.get(1).map(String::as_str).unwrap_or("");
     let allowed: &[&str] = match sub {
         "update" => &["--repo", "--db", "--rev", "--max-commits", "--max-merges", "--generated"],
         "suspects" => &["--repo", "--db", "--radius", "--since", "--limit"],
-        "seams" => &["--repo", "--db", "--limit"],
+        "seams" | "fn" => &["--repo", "--db", "--limit"],
+        "facts" => &["--repo", "--db", "--attoc", "--max-commits", "--jobs"],
         "resolutions" => &["--repo", "--db", "--merge", "--path", "--outcome", "--limit"],
         "record-resolution" => &["--repo", "--db"],
         _ => return Err(HIST_USAGE.into()),
@@ -515,6 +519,40 @@ fn hist_local(raw: &[String]) -> Result<Value, String> {
                     history::MAX_COMMITS_LIMIT,
                 )?,
             })
+        }
+        "facts" => {
+            if !pos.is_empty() {
+                return Err(HIST_USAGE.into());
+            }
+            let jobs = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+            history_fn::backfill(&history_fn::FactsOptions {
+                repo,
+                db,
+                attoc: one("--attoc").map_or_else(update::default_attoc, PathBuf::from),
+                max_commits: hist_number(
+                    &flags,
+                    "--max-commits",
+                    history_fn::DEFAULT_MAX_COMMITS,
+                    history::MAX_COMMITS_LIMIT,
+                )?,
+                jobs: hist_number(&flags, "--jobs", jobs.min(update::MAX_JOBS), update::MAX_JOBS)?,
+            })
+        }
+        "fn" => {
+            let [spec] = pos.as_slice() else {
+                return Err(HIST_USAGE.into());
+            };
+            history_fn::fn_in_repo(
+                &repo,
+                &db,
+                spec,
+                hist_number(
+                    &flags,
+                    "--limit",
+                    history_fn::DEFAULT_FN_LIMIT,
+                    history_fn::MAX_FN_LIMIT,
+                )?,
+            )
         }
         "resolutions" | "record-resolution" if !pos.is_empty() => Err(HIST_USAGE.into()),
         "record-resolution" => history_merge::record_resolution(&repo, &db),

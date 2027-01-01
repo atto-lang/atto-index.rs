@@ -102,7 +102,19 @@ pub fn run_bounded(
     stdout_limit: Option<usize>,
     stderr_limit: usize,
 ) -> Result<Output> {
-    cmd.stdin(Stdio::null());
+    run_bounded_from(cmd, Stdio::null(), timeout, stdout_limit, stderr_limit)
+}
+
+/// As [`run_bounded`], reading stdin from a file the caller opened, which ends
+/// by itself like `/dev/null` does.
+pub(crate) fn run_bounded_from(
+    cmd: &mut Command,
+    stdin: Stdio,
+    timeout: Duration,
+    stdout_limit: Option<usize>,
+    stderr_limit: usize,
+) -> Result<Output> {
+    cmd.stdin(stdin);
     match stdout_limit {
         Some(_) => {
             cmd.stdout(Stdio::piped());

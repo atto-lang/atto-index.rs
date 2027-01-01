@@ -14,10 +14,10 @@
 //! stays put, a line below shifts by the hunk's length difference, and a line
 //! inside a rewritten region becomes `lost` with `lost_at_sha`.
 //!
-//! Queries (`hist suspects`, `hist seams`) are proximity-only in H0: every
-//! result is `basis: derived` (computed from git objects by a stated rule)
-//! and never claims a commit caused anything. Entity and upstream channels
-//! need compiler facts and arrive in H1.
+//! Everything this module records is `basis: derived` (computed from git
+//! objects by a stated rule) and never claims a commit caused anything.
+//! `hist suspects` adds function-level channels from [`crate::history_fn`]
+//! once `hist facts` has run.
 //!
 //! Every Git call goes through [`crate::process::run_bounded`] with the
 //! scrubbed environment of `pr.rs`, validated refs, no shell, plumbing
@@ -58,6 +58,8 @@ const W_WHITESPACE_ONLY: i64 = -100;
 const W_GENERATED: i64 = -100;
 const W_ADDITIONAL_REASON: i64 = 1;
 const MAX_ADDITIONAL_REASONS: i64 = 5;
+/// A large commit can touch hundreds of upstream functions; list the best.
+const MAX_LISTED_REASONS: usize = 12;
 
 pub fn default_db(root: &Path) -> PathBuf {
     root.join(".atto").join("index").join("history.sqlite")
@@ -69,6 +71,7 @@ fn git_output(
     repo: &Path,
     env: &[(&'static str, std::ffi::OsString)],
     args: &[&str],
+    stdin: std::process::Stdio,
 ) -> Result<crate::process::Output> {
     let mut cmd = crate::pr::git_command(repo);
     cmd.envs(env.iter().map(|(k, v)| (k, v)));
@@ -87,8 +90,9 @@ fn git_output(
     ]);
     cmd.args(args);
     let sub = args.first().copied().unwrap_or("git");
-    let o = crate::process::run_bounded(
+    let o = crate::process::run_bounded_from(
         &mut cmd,
+        stdin,
         crate::process::GIT_TIMEOUT,
         Some(crate::process::DEFAULT_STDOUT_LIMIT),
         crate::process::STDERR_LIMIT,
@@ -109,11 +113,11 @@ pub(crate) fn git_exec(
     env: &[(&'static str, std::ffi::OsString)],
     args: &[&str],
 ) -> Result<(i32, Vec<u8>)> {
-    let o = git_output(repo, env, args)?;
+    let o = git_output(repo, env, args, std::process::Stdio::null())?;
     Ok((o.code.unwrap_or(-1), o.stdout))
 }
 
-fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     git_bytes_in(repo, &[], args)
 }
 
@@ -122,8 +126,17 @@ fn git_bytes_in(
     env: &[(&'static str, std::ffi::OsString)],
     args: &[&str],
 ) -> Result<Vec<u8>> {
+    git_bytes_from(repo, env, args, std::process::Stdio::null())
+}
+
+pub(crate) fn git_bytes_from(
+    repo: &Path,
+    env: &[(&'static str, std::ffi::OsString)],
+    args: &[&str],
+    stdin: std::process::Stdio,
+) -> Result<Vec<u8>> {
     let sub = args.first().copied().unwrap_or("git");
-    let o = git_output(repo, env, args)?;
+    let o = git_output(repo, env, args, stdin)?;
     if o.code != Some(0) {
         let stderr = o.stderr_lossy();
         let first = stderr.lines().next().unwrap_or("");
@@ -170,19 +183,21 @@ fn commit_exists(repo: &Path, sha: &str) -> bool {
 }
 
 #[derive(Clone, Debug)]
-struct CommitMeta {
-    sha: String,
-    parents: Vec<String>,
+pub(crate) struct CommitMeta {
+    pub(crate) sha: String,
+    pub(crate) parents: Vec<String>,
     committed_at: i64,
 }
 
 /// First-parent commits reachable from `head` and not from `old`, oldest
-/// first, at most `max` of the newest. Returns (commits, truncated).
-fn first_parent_commits(
+/// first, at most `max` of the newest, optionally only those that change a
+/// path matching `pathspec`. Returns (commits, truncated).
+pub(crate) fn first_parent_commits(
     repo: &Path,
     head: &str,
     old: Option<&str>,
     max: usize,
+    pathspec: Option<&str>,
 ) -> Result<(Vec<CommitMeta>, bool)> {
     let count = format!("--max-count={}", max + 1);
     let mut args = vec![
@@ -196,6 +211,9 @@ fn first_parent_commits(
     if let Some(o) = old {
         args.push("--not");
         args.push(o);
+    }
+    if let Some(p) = pathspec {
+        args.extend(["--", p]);
     }
     let out = git_text(repo, &args)?;
     let mut commits = Vec::new();
@@ -422,7 +440,7 @@ pub fn parse_diff(out: &[u8]) -> Result<Vec<FilePatch>> {
     Ok(files)
 }
 
-fn diff(repo: &Path, from: Option<&str>, to: &str, copies: bool) -> Result<Vec<FilePatch>> {
+pub(crate) fn diff(repo: &Path, from: Option<&str>, to: &str, copies: bool) -> Result<Vec<FilePatch>> {
     diff_with(repo, &[], from, to, copies, None)
 }
 
@@ -787,6 +805,9 @@ impl HistoryStore {
                 self.conn
                     .execute_batch(crate::history_merge::DDL)
                     .map_err(err)?;
+                self.conn
+                    .execute_batch(crate::history_fn::DDL)
+                    .map_err(err)?;
             }
             return Ok(());
         }
@@ -796,6 +817,9 @@ impl HistoryStore {
         self.conn.execute_batch(DDL).map_err(err)?;
         self.conn
             .execute_batch(crate::history_merge::DDL)
+            .map_err(err)?;
+        self.conn
+            .execute_batch(crate::history_fn::DDL)
             .map_err(err)?;
         self.conn
             .execute(
@@ -912,7 +936,7 @@ fn update_commits(opts: &UpdateOptions) -> Result<Value> {
         }));
     }
     let old = previous.as_deref().filter(|o| commit_exists(&opts.repo, o));
-    let (batch, truncated) = first_parent_commits(&opts.repo, &head, old, opts.max_commits)?;
+    let (batch, truncated) = first_parent_commits(&opts.repo, &head, old, opts.max_commits, None)?;
 
     let tx = store.conn.transaction().map_err(err)?;
     // Existing anchors: one diff from the old indexed HEAD to the new one.
@@ -1195,6 +1219,8 @@ struct Reason {
     sha: String,
     committed_at: i64,
     is_merge: bool,
+    /// From the text channels (distance) or the function-level ones.
+    structural: bool,
     base: i64,
     terms: Value,
     json: Value,
@@ -1331,6 +1357,7 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
             sha: sha.clone(),
             committed_at: at,
             is_merge: merge,
+            structural: false,
             base: proximity + edge_w + ws + generated,
             terms: json!({"proximity": proximity, "edge": edge_w, "whitespace_only": ws, "generated": generated}),
             json: json!({
@@ -1378,6 +1405,7 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
             sha,
             committed_at: at,
             is_merge: merge,
+            structural: false,
             base: W_INSIDE + ws + generated,
             terms: json!({"inside": W_INSIDE, "whitespace_only": ws, "generated": generated}),
             json: json!({
@@ -1412,11 +1440,43 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
                 sha: n.sha,
                 committed_at: n.committed_at,
                 is_merge: n.is_merge,
+                structural: false,
                 base: proximity + weight,
                 terms: json!({"proximity": proximity, "resolution": weight}),
                 json,
             });
         }
+    }
+
+    let mut gaps = vec![json!(
+        "lines refer to the indexed HEAD, not to uncommitted edits"
+    )];
+    let mut function = Value::Null;
+    let (mut same_entity, mut upstream) = (
+        "unavailable: needs the repository".to_string(),
+        "unavailable: needs the repository".to_string(),
+    );
+    if let (Some(repo), Some(h)) = (repo, head.as_deref()) {
+        let c = crate::history_fn::channels(store, repo, h, &q.path, q.line)?;
+        (same_entity, upstream, function) = (c.same_entity, c.upstream, c.function);
+        gaps.extend(c.gaps);
+        for f in c.found.into_iter().filter(|f| allowed(&f.sha)) {
+            reasons.push(Reason {
+                sha: f.sha,
+                committed_at: f.committed_at,
+                is_merge: f.is_merge,
+                structural: true,
+                base: f.base,
+                terms: f.terms,
+                json: f.json,
+            });
+        }
+    }
+    if function.is_null() {
+        gaps.insert(
+            0,
+            json!("text-only ranking: no function facts for this line (see channels)"),
+        );
     }
 
     let mut by: BTreeMap<String, Vec<Reason>> = BTreeMap::new();
@@ -1426,10 +1486,19 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
     let mut out: Vec<(i64, i64, String, Value)> = Vec::new();
     for (sha, mut rs) in by {
         rs.sort_by_key(|r| std::cmp::Reverse(r.base));
-        let extra = (rs.len() as i64 - 1).min(MAX_ADDITIONAL_REASONS) * W_ADDITIONAL_REASON;
+        // Near in text and related by code are separate evidence, so the best
+        // of each counts; further reasons of either kind add little.
         let best = &rs[0];
-        let score = best.base + extra;
+        let other = rs.iter().find(|r| r.structural != best.structural);
+        let used = 1 + i64::from(other.is_some());
+        let extra = (rs.len() as i64 - used).min(MAX_ADDITIONAL_REASONS) * W_ADDITIONAL_REASON;
+        let score = best.base + other.map_or(0, |o| o.base) + extra;
         let mut terms = best.terms.clone();
+        if let Some(o) = other.and_then(|o| o.terms.as_object()) {
+            for (k, v) in o {
+                terms[k] = v.clone();
+            }
+        }
         terms["additional_reasons"] = json!(extra);
         let mut gaps = Vec::new();
         // Resolution detail only; the proximity hunks stay under `reasons`.
@@ -1453,7 +1522,8 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
                 "score_terms": terms,
                 "committed_at": best.committed_at,
                 "is_merge": best.is_merge,
-                "reasons": rs.iter().map(|r| r.json.clone()).collect::<Vec<_>>(),
+                "reasons": rs.iter().take(MAX_LISTED_REASONS).map(|r| r.json.clone()).collect::<Vec<_>>(),
+                "reasons_total": rs.len(),
                 "merge_resolution": if resolution.is_empty() { Value::Null } else { json!(resolution) },
                 "gaps": gaps,
             }),
@@ -1481,18 +1551,16 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
         "channels": {
             "proximity": "used",
             "resolution": resolution_state,
-            "same_entity": "unavailable: needs compiler facts (H1)",
-            "upstream": "unavailable: needs compiler facts (H1)",
+            "same_entity": same_entity,
+            "upstream": upstream,
         },
+        "function": function,
         "ranking": "placeholder weighted sum (docs/CHANGE_HISTORY_RFC.md#ranking); not yet evaluated",
         "candidates": candidates,
         "truncated": candidates > q.limit,
         "suspects": suspects,
         "lost_anchors_in_path": lost_in_path(store, &q.path)?,
-        "gaps": [
-            "text-only history: no compiler facts per commit (facts_state = none)",
-            "lines refer to the indexed HEAD, not to uncommitted edits",
-        ],
+        "gaps": gaps,
     }))
 }
 
@@ -1550,7 +1618,7 @@ pub fn seams(
 // ------------------------------------------------- repository wrappers ----
 
 /// Compare the indexed HEAD with the repository's current HEAD.
-fn annotate_staleness(repo: &Path, v: &mut Value) {
+pub(crate) fn annotate_staleness(repo: &Path, v: &mut Value) {
     let current = resolve_commit(repo, "HEAD").ok();
     let indexed = v["indexed_head"].as_str().map(str::to_string);
     v["repo_head"] = json!(current);
