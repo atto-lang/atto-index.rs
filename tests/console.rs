@@ -10,7 +10,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use atto_index::agents::{self, Recorder, Registry, Revoked};
+use atto_index::agents::{self, AgentLog, Recorder, Registry, Revoked};
 use atto_index::update::hex_sha256;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -46,7 +46,7 @@ fn client(name: &str, version: &str) -> Value {
     json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":name,"version":version}})
 }
 fn start(db: &Path, name: &str) -> Recorder {
-    Recorder::start(db, &client(name, "1"), true, false, now()).unwrap()
+    Recorder::start(AgentLog::History, db, &client(name, "1"), true, false, now()).unwrap()
 }
 fn sessions(registry: &Path) -> Vec<Value> {
     agents::list(registry, 200).unwrap()["sessions"].as_array().unwrap().clone()
@@ -98,21 +98,24 @@ fn hostile_client_names_are_bounded_single_lines() {
         ("'; DROP TABLE agent_sessions_v1; --", "'; DROP TABLE agent_sessions_v1; --".into()),
         (&"é".repeat(50_000), format!("{}…", "é".repeat(79))),
     ] {
-        let log = Recorder::start(&db, &client(name, &"9".repeat(900)), false, false, now()).unwrap();
+        let log = Recorder::start(AgentLog::History, &db, &client(name, &"9".repeat(900)), false, false, now()).unwrap();
         let s = seen(&registry, &shown, |_| true);
         assert_eq!(s["version"].as_str().unwrap().chars().count(), 40);
         log.end("closed");
     }
     // Missing or wrongly typed fields are not a reason to fail.
-    let _log = Recorder::start(&db, &json!({"clientInfo": 5}), false, false, now()).unwrap();
+    let _log = Recorder::start(AgentLog::History, &db, &json!({"clientInfo": 5}), false, false, now()).unwrap();
     seen(&registry, "", |_| true);
 }
 
 fn insert(conn: &Connection, n: usize, pid: u32, seen: i64, asked: i64) -> String {
+    insert_as(conn, n, pid, seen, asked, true)
+}
+fn insert_as(conn: &Connection, n: usize, pid: u32, seen: i64, asked: i64, keep: bool) -> String {
     let id = format!("{n:032x}");
     conn.execute(
-        "INSERT INTO agent_sessions_v1(session_id,pid,client_name,client_version,protocol,auto_refresh,allow_pr,started_ms,last_seen_ms,last_request_ms) VALUES(?1,?2,?3,'1','p',0,0,?4,?4,?5)",
-        params![id, pid, format!("s{n}"), seen, asked],
+        "INSERT INTO agent_sessions_v1(session_id,pid,client_name,client_version,protocol,auto_refresh,allow_pr,keep,started_ms,last_seen_ms,last_request_ms) VALUES(?1,?2,?3,'1','p',0,0,?6,?4,?4,?5)",
+        params![id, pid, format!("s{n}"), seen, asked, keep],
     )
     .unwrap();
     id
@@ -143,6 +146,64 @@ fn old_sessions_and_calls_are_pruned_and_live_ones_kept() {
     assert_eq!(count("SELECT count(*) FROM agent_sessions_v1 WHERE client_name='s2'"), 1);
     assert_eq!(count("SELECT count(*) FROM agent_calls_v1"), agents::MAX_CALLS);
     assert_eq!(count("SELECT min(ordinal) FROM agent_calls_v1"), 31);
+}
+
+fn rows(registry: &Path) -> (i64, i64) {
+    let conn = Connection::open(registry).unwrap();
+    let count = |table: &str| conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+    (count("agent_sessions_v1"), count("agent_calls_v1"))
+}
+
+#[test]
+fn without_a_history_nothing_about_a_session_stays_behind() {
+    let t = temp();
+    let db = t.0.join("static.sqlite");
+    let registry = agents::path_beside(&db);
+    assert!(Recorder::start(AgentLog::Off, &db, &client("off", "1"), false, false, now()).is_none());
+    assert!(!registry.exists());
+
+    let name = "NAME-THAT-MUST-NOT-STAY";
+    let mut log = Recorder::start(AgentLog::default(), &db, &client(name, "1"), true, false, now()).unwrap();
+    // Fewer than the queue holds, so none is dropped.
+    for _ in 0..150 {
+        log.call("atto_index_callers", now(), Duration::from_millis(7), true, 100);
+    }
+    let s = seen(&registry, name, |s| s["calls"] == 150);
+    assert_eq!((&s["state"], &s["slowest_ms"]), (&json!("connected"), &json!(7)), "shown in full while connected");
+    log.end("closed");
+    wait("the session to be deleted", || (rows(&registry) == (0, 0)).then_some(()));
+    for file in std::fs::read_dir(&t.0).unwrap() {
+        let path = file.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        for text in [name, "atto_index_callers"] {
+            assert!(!bytes.windows(text.len()).any(|b| b == text.as_bytes()), "{text} in {}", path.display());
+        }
+    }
+}
+
+#[test]
+fn a_crash_without_a_history_is_hidden_and_then_deleted() {
+    let t = temp();
+    let db = t.0.join("static.sqlite");
+    let registry = agents::path_beside(&db);
+    start(&db, "kept").end("closed");
+    let conn = Connection::open(&registry).unwrap();
+    conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    let mut dead = Command::new("true").spawn().unwrap();
+    dead.wait().unwrap();
+    insert_as(&conn, 1, dead.id(), now(), now(), false);
+    insert_as(&conn, 2, std::process::id(), now(), now(), false);
+    insert_as(&conn, 3, dead.id(), now() - agents::STALE_MS - 1000, 0, false);
+    let all = agents::list(&registry, 200).unwrap();
+    let names: Vec<&str> = all["sessions"].as_array().unwrap().iter().map(|s| s["client"].as_str().unwrap()).collect();
+    assert_eq!(names, ["s2", "kept"]);
+    assert_eq!((&all["live"], &all["total"]), (&json!(1), &json!(2)));
+
+    // The next server to record anything deletes only what stopped reporting.
+    let _next = start(&db, "next");
+    seen(&registry, "next", |_| true);
+    let left: i64 = conn.query_row("SELECT count(*) FROM agent_sessions_v1 WHERE client_name='s3'", [], |r| r.get(0)).unwrap();
+    assert_eq!((left, rows(&registry).0), (0, 4));
 }
 
 #[test]
@@ -302,12 +363,17 @@ struct Mcp {
 }
 impl Mcp {
     fn start(command: &mut Command, name: &str) -> Mcp {
+        let mut c = Mcp::greet(command, name);
+        c.send(json!({"method":"notifications/initialized"}));
+        c
+    }
+    /// The first half of the handshake.
+    fn greet(command: &mut Command, name: &str) -> Mcp {
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let (input, output) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
         let mut c = Mcp { child, input, output };
         let init = c.ask(json!({"id":0,"method":"initialize","params":client(name, "1.2")}));
         assert_eq!(init["result"]["serverInfo"]["name"], "atto-index");
-        c.send(json!({"method":"notifications/initialized"}));
         c
     }
     fn send(&mut self, mut message: Value) {
@@ -545,7 +611,7 @@ fn a_real_mcp_process_shows_up_and_can_be_disconnected() {
     assert_eq!(web.get("/api/agents")["sessions"], json!([]));
     let serve = || {
         let mut c = bin();
-        c.args(["serve", "--mcp", "--root"]).arg(w.root());
+        c.args(["serve", "--mcp", "--agent-history", "--root"]).arg(w.root());
         c
     };
     let mut agent = Mcp::start(&mut serve(), "<b>agent</b>");
@@ -584,6 +650,44 @@ fn a_real_mcp_process_shows_up_and_can_be_disconnected() {
     other.child.kill().unwrap();
     other.child.wait().unwrap();
     assert_eq!(find("other", &|s| s["state"] == "gone")["gone_reason"], "process_ended");
+}
+
+#[test]
+fn a_client_is_listed_from_the_end_of_the_handshake_until_it_leaves() {
+    let w = Workspace::new();
+    w.index();
+    let web = w.console(&["--allow-control"]);
+    let serve = || {
+        let mut c = bin();
+        c.args(["serve", "--mcp", "--root"]).arg(w.root());
+        c
+    };
+    let names = || -> Vec<String> {
+        let mut all: Vec<String> = web.get("/api/agents")["sessions"].as_array().unwrap().iter().map(|s| s["client"].as_str().unwrap().into()).collect();
+        all.sort();
+        all
+    };
+    let mut slow = Mcp::greet(&mut serve(), "slow");
+    let leaves = Mcp::start(&mut serve(), "leaves");
+    let mut crashes = Mcp::start(&mut serve(), "crashes");
+    let mut asked = Mcp::start(&mut serve(), "asked");
+    wait("the ready clients", || (names() == ["asked", "crashes", "leaves"]).then_some(()));
+    slow.send(json!({"method":"notifications/initialized"}));
+    wait("the slow client", || (names().len() == 4).then_some(()));
+
+    assert!(leaves.finish().0);
+    crashes.child.kill().unwrap();
+    crashes.child.wait().unwrap();
+    let id = web.get("/api/agents")["sessions"].as_array().unwrap().iter().find(|s| s["client"] == "asked").unwrap()["id"].clone();
+    assert_eq!(web.post("/api/disconnect", id).0, 202);
+    assert_eq!(asked.ask(json!({"id":1,"method":"ping"}))["error"]["code"], -32010);
+    assert!(asked.finish().0);
+    wait("only the slow client to be left", || (names() == ["slow"]).then_some(()));
+    assert!(slow.finish().0);
+    wait("an empty list", || names().is_empty().then_some(()));
+
+    let both = serve().args(["--agent-history", "--no-agent-log"]).stdin(Stdio::null()).output().unwrap();
+    assert!(!both.status.success() && String::from_utf8_lossy(&both.stderr).contains("exclude each other"));
 }
 
 #[test]

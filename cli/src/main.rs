@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use atto_index::{
+    agents::AgentLog,
     console::{self, Console},
     mcp,
     store::Store,
@@ -77,8 +78,9 @@ USAGE
       sites) to a checksummed ACOL columnar file. Derived; rebuild anytime.
   atto-index columnar scan FILE [COL=VALUE] [--columns a,b]
       Scan a columnar file, optionally filtering one column and projecting.
-  atto-index serve --mcp [--db PATH] [--root DIR] [--auto-refresh] [--attoc PATH] [--attach NAME=DB] [--no-agent-log]
-      Read-only MCP server on stdio. Sessions are listed in the local web console.
+  atto-index serve --mcp [--db PATH] [--root DIR] [--auto-refresh] [--attoc PATH] [--attach NAME=DB] [--agent-history | --no-agent-log]
+      Read-only MCP server on stdio. The local web console lists it while it runs.
+      --agent-history keeps a record afterwards; --no-agent-log lists nothing.
   atto-index serve [--root DIR] [--db PATH] [--port PORT] [--attach runtime=DB] [--allow-control] [--attoc PATH]
       Local web console: the index, connected agents, MCP tools and queries.
       --allow-control lets it refresh the index and disconnect agents.\n  atto index aql AQL [--db PATH] [--attach runtime=DB]
@@ -381,7 +383,7 @@ fn validate_mcp_serve(raw: &[String]) -> Result<(), String> {
             return Err(format!("duplicate MCP serve flag: {flag}"));
         }
         match flag.as_str() {
-            "--mcp" | "--auto-refresh" | "--allow-pr" | "--no-agent-log" => {}
+            "--mcp" | "--auto-refresh" | "--allow-pr" | "--agent-history" | "--no-agent-log" => {}
             "--db" | "--root" | "--attoc" | "--attach" => {
                 let value = args.next().ok_or("missing MCP serve flag value")?;
                 if value.is_empty() || value.starts_with('-') {
@@ -420,9 +422,10 @@ mod mcp_startup_policy_tests {
     #[test]
     fn accepts_explicit_operator_configuration() {
         assert!(check(&["serve", "--mcp"]));
+        assert!(check(&["serve", "--mcp", "--no-agent-log"]));
         assert!(check(&[
             "serve", "--mcp", "--root", ".", "--auto-refresh", "--allow-pr",
-            "--no-agent-log", "--attoc", "/opt/atto/attoc", "--db", "index.sqlite",
+            "--agent-history", "--attoc", "/opt/atto/attoc", "--db", "index.sqlite",
             "--attach", "runtime=runtime.sqlite", "--attach", "proofs=proofs.sqlite",
         ]));
     }
@@ -1113,7 +1116,7 @@ fn run() -> Result<Value, String> {
                 return Err("unexpected serve argument".into());
             }
             for (flag, value) in &a.flags {
-                let boolean = matches!(flag.as_str(), "--mcp" | "--auto-refresh" | "--allow-pr" | "--no-agent-log");
+                let boolean = matches!(flag.as_str(), "--mcp" | "--auto-refresh" | "--allow-pr" | "--agent-history" | "--no-agent-log");
                 let valued = matches!(flag.as_str(), "--db" | "--root" | "--attoc" | "--attach");
                 if boolean {
                     if value.is_some() || !seen.insert(flag.as_str()) {
@@ -1149,7 +1152,12 @@ fn run() -> Result<Value, String> {
                     .unwrap_or_else(update::default_attoc),
                 attach,
                 allow_pr: a.has("--allow-pr"),
-                agent_log: !a.has("--no-agent-log"),
+                agent_log: match (a.has("--agent-history"), a.has("--no-agent-log")) {
+                    (true, true) => return Err("--agent-history and --no-agent-log exclude each other".into()),
+                    (true, false) => AgentLog::History,
+                    (false, true) => AgentLog::Off,
+                    (false, false) => AgentLog::Live,
+                },
             })?;
             Ok(Value::Null)
         }

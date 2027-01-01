@@ -248,7 +248,7 @@ function drawAgents() {
     h('div', { class: 'heading' }, h('h2', null, 'Connected now'), h('p', null, 'An agent is idle after two minutes without a request.' + (control && !control.allowed && live.length ? ' ' + control.reason : ''))),
     live.length ? live.map(s => sessionCard(s, a.now_ms)) : !a.error && h('section', { class: 'card empty', 'data-key': 'none' }, h('h3', null, 'No agent is connected'), h('p', null, 'Add AttoIndex to your coding agent. It appears here a moment after it starts.'), h('button', { type: 'button', class: 'primary', 'data-action': 'go', 'data-tab': 'server' }, 'Show how to connect')),
     gone.length > 0 && h('div', { class: 'heading', 'data-key': 'earlier' }, h('h2', null, 'Earlier')), gone.map(s => sessionCard(s, a.now_ms)),
-    h('p', { class: 'fine', 'data-key': 'privacy' }, 'AttoIndex records which client connected, and the name, time, result and size of each tool call. It does not record what was asked or answered. Clients choose their own names, so a name is not proof of who it is. An agent started with --no-agent-log is not listed.'));
+    h('p', { class: 'fine', 'data-key': 'privacy' }, 'While an agent is connected, AttoIndex records its name and the name, time, result and size of each tool call, and deletes them when it leaves. It never records what was asked or answered. To keep earlier agents for 14 days, start their server with --agent-history. One started with --no-agent-log is not listed. Clients choose their own names, so a name is not proof of who it is.'));
 }
 
 // ---- MCP server ------------------------------------------------------------

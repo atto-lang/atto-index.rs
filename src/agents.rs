@@ -1,9 +1,11 @@
-//! Which AI agents are, or were, connected to this index.
+//! Which AI agents are connected to this index, and if asked, which ones were.
 //!
 //! Each `atto-index serve --mcp` process records one session in
-//! `agents.sqlite` beside the static index, never inside it. Only the client's
-//! name and version and the name, time, outcome and size of each tool call are
-//! stored: no arguments, results or error messages. See `docs/CONSOLE.md`.
+//! `agents.sqlite` beside the static index, never inside it. The session is
+//! deleted when it ends, unless the operator chose `AgentLog::History`. Only
+//! the client's name and version and the name, time, outcome and size of each
+//! tool call are stored: no arguments, results or error messages. See
+//! `docs/CONSOLE.md`.
 //!
 //! Recording must never break or slow an MCP session, so a thread of its own
 //! does all the writing and every failure is reported once and then ignored.
@@ -125,6 +127,17 @@ fn pid_alive(_: i64) -> bool {
     true
 }
 
+/// What one MCP server records about its session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentLog {
+    Off,
+    /// The session while it is connected. Nothing about it stays behind.
+    #[default]
+    Live,
+    /// The session and its calls, for `KEEP_MS` after it ends.
+    History,
+}
+
 /// What a client said about itself, and what the operator allowed it.
 struct Client {
     name: String,
@@ -148,6 +161,7 @@ struct Call {
 struct Session {
     id: String,
     client: Client,
+    keep: bool,
     started_ms: i64,
     last_request_ms: i64,
     ended: Option<(i64, &'static str)>,
@@ -202,7 +216,7 @@ impl Registry {
         conn.busy_timeout(Duration::from_millis(250)).map_err(err)?;
         let current = check_version(&conn)?;
         conn.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=NORMAL;",
+            "PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;",
         )
         .map_err(err)?;
         enable_wal(&conn)?;
@@ -232,6 +246,9 @@ impl Registry {
     }
 
     fn save(&mut self, s: &mut Session) -> Result<()> {
+        if s.ended.is_some() && !s.keep {
+            return self.forget(&s.id);
+        }
         let now = now_ms();
         let tx = self
             .conn
@@ -242,15 +259,15 @@ impl Registry {
             .map_or((None, None), |(at, why)| (Some(at), Some(why)));
         let seq: i64 = tx
             .query_row(
-                "INSERT INTO agent_sessions_v1(session_id,pid,client_name,client_version,protocol,auto_refresh,allow_pr,started_ms,last_seen_ms,last_request_ms,ended_ms,end_reason,calls,errors,slowest_ms,reply_bytes)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+                "INSERT INTO agent_sessions_v1(session_id,pid,client_name,client_version,protocol,auto_refresh,allow_pr,keep,started_ms,last_seen_ms,last_request_ms,ended_ms,end_reason,calls,errors,slowest_ms,reply_bytes)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
                  ON CONFLICT(session_id) DO UPDATE SET last_seen_ms=excluded.last_seen_ms, last_request_ms=excluded.last_request_ms,
                    ended_ms=excluded.ended_ms, end_reason=excluded.end_reason, calls=excluded.calls, errors=excluded.errors,
                    slowest_ms=excluded.slowest_ms, reply_bytes=excluded.reply_bytes
                  RETURNING seq",
                 params![
                     s.id, std::process::id(), clean(&s.client.name, 80), clean(&s.client.version, 40), clean(&s.client.protocol, 40),
-                    s.client.auto_refresh, s.client.allow_pr, s.started_ms, now, s.last_request_ms, ended, reason,
+                    s.client.auto_refresh, s.client.allow_pr, s.keep, s.started_ms, now, s.last_request_ms, ended, reason,
                     s.calls, s.errors, s.slowest_ms, s.reply_bytes
                 ],
                 |r| r.get(0),
@@ -281,6 +298,19 @@ impl Registry {
         prune(&tx, now)?;
         tx.commit().map_err(err)?;
         s.unsaved.clear();
+        Ok(())
+    }
+
+    /// Delete a session and, through the foreign key, its calls.
+    fn forget(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM agent_sessions_v1 WHERE session_id=?1", [id])
+            .map_err(err)?;
+        // The log still holds the deleted rows. Someone reading at this moment
+        // can prevent this; then a later checkpoint overwrites them.
+        let _ = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         Ok(())
     }
 
@@ -330,6 +360,7 @@ impl Registry {
     }
 
     /// Sessions, live ones first and then newest first, with their latest calls.
+    /// One that crashed without a history is left out until `prune` deletes it.
     fn list(&self, limit: usize) -> Result<Value> {
         let now = now_ms();
         let total: i64 = self
@@ -337,7 +368,7 @@ impl Registry {
             .query_row("SELECT count(*) FROM agent_sessions_v1", [], |r| r.get(0))
             .map_err(err)?;
         let mut st = self.conn.prepare(
-            "SELECT seq,session_id,pid,client_name,client_version,protocol,auto_refresh,allow_pr,started_ms,last_seen_ms,last_request_ms,ended_ms,end_reason,revoked_ms,calls,errors,slowest_ms,reply_bytes
+            "SELECT seq,session_id,pid,client_name,client_version,protocol,auto_refresh,allow_pr,started_ms,last_seen_ms,last_request_ms,ended_ms,end_reason,revoked_ms,calls,errors,slowest_ms,reply_bytes,keep
              FROM agent_sessions_v1 ORDER BY ended_ms IS NOT NULL, last_seen_ms DESC, seq DESC LIMIT ?1",
         ).map_err(err)?;
         let rows = st
@@ -357,7 +388,8 @@ impl Registry {
                     (false, None) if fresh => Some("process_ended".into()),
                     (false, None) => Some("no_heartbeat".into()),
                 };
-                Ok((r.get::<_, i64>(0)?, json!({
+                let shown = live || r.get::<_, bool>(18)?;
+                Ok((r.get::<_, i64>(0)?, shown, json!({
                     "id": r.get::<_, String>(1)?, "pid": pid, "state": state, "gone_reason": gone,
                     "client": r.get::<_, String>(3)?, "version": r.get::<_, String>(4)?, "protocol": r.get::<_, String>(5)?,
                     "auto_refresh": r.get::<_, bool>(6)?, "pr_analysis": r.get::<_, bool>(7)?,
@@ -374,7 +406,8 @@ impl Registry {
         let mut calls = self.conn.prepare(
             "SELECT tool,started_ms,duration_ms,ok,reply_bytes,ordinal FROM agent_calls_v1 WHERE seq=?1 ORDER BY ordinal DESC LIMIT ?2",
         ).map_err(err)?;
-        for (seq, mut session) in rows {
+        let hidden = rows.iter().filter(|(_, shown, _)| !shown).count() as i64;
+        for (seq, _, mut session) in rows.into_iter().filter(|(_, shown, _)| *shown) {
             let recent = calls
                 .query_map(params![seq, MAX_CALLS], |r| {
                     Ok((r.get::<_, i64>(2)?, json!({"tool": r.get::<_, String>(0)?, "started_ms": r.get::<_, i64>(1)?, "duration_ms": r.get::<_, i64>(2)?,
@@ -392,7 +425,7 @@ impl Registry {
         }
         // The database sorts by heartbeat; only now is it known who is alive.
         sessions.sort_by_key(|s| s["state"] == "gone");
-        Ok(answer(now, total, sessions))
+        Ok(answer(now, total - hidden, sessions))
     }
 }
 
@@ -417,10 +450,11 @@ pub enum Revoked {
     Unknown,
 }
 
-/// Old sessions, then the oldest beyond the limit. Live ones are kept.
+/// Sessions that crashed without a history, old ones, and the oldest beyond the
+/// limit. Live ones are kept.
 fn prune(conn: &Connection, now: i64) -> Result<()> {
     conn.execute(
-        "DELETE FROM agent_sessions_v1 WHERE (ended_ms IS NOT NULL OR last_seen_ms<?1) AND (last_seen_ms<?2 OR seq NOT IN (SELECT seq FROM agent_sessions_v1 ORDER BY seq DESC LIMIT ?3))",
+        "DELETE FROM agent_sessions_v1 WHERE (ended_ms IS NOT NULL OR last_seen_ms<?1) AND (keep=0 OR last_seen_ms<?2 OR seq NOT IN (SELECT seq FROM agent_sessions_v1 ORDER BY seq DESC LIMIT ?3))",
         params![now - STALE_MS, now - KEEP_MS, MAX_SESSIONS],
     )
     .map(|_| ())
@@ -445,14 +479,19 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// `params` are those of `initialize`. None when there is nowhere to record.
+    /// `params` are those of `initialize`. None when there is nothing to record
+    /// or nowhere to record it.
     pub fn start(
+        mode: AgentLog,
         static_db: &Path,
         params: &Value,
         auto_refresh: bool,
         allow_pr: bool,
         started_ms: i64,
     ) -> Option<Recorder> {
+        if mode == AgentLog::Off {
+            return None;
+        }
         let path = match registry_path(static_db) {
             Ok(path) => path,
             Err(e) => {
@@ -481,6 +520,7 @@ impl Recorder {
         let session = Session {
             id: id.clone(),
             client,
+            keep: mode == AgentLog::History,
             started_ms,
             last_request_ms: now_ms(),
             ended: None,

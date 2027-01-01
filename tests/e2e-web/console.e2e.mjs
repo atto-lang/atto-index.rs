@@ -29,8 +29,8 @@ async function serve(t, root, ...flags) {
   return { link: server.match[0], address: server.match[1], token: server.match[2], stop: server.stop };
 }
 
-function agent(t, root, name) {
-  const child = spawn(cli, ['serve', '--mcp', '--root', root], { stdio: ['pipe', 'pipe', 'inherit'] });
+function agent(t, root, name, ...flags) {
+  const child = spawn(cli, ['serve', '--mcp', '--root', root, ...flags], { stdio: ['pipe', 'pipe', 'inherit'] });
   t.after(() => child.kill('SIGKILL'));
   let text = '', id = 0;
   const waiting = new Map();
@@ -85,7 +85,7 @@ for (const engine of ENGINES) {
     const evil = agent(t, root, EVIL);
     await evil.call('callers', { target: 'calculate_tax' });
     // The same name among the earlier sessions, which are drawn differently.
-    const gone = agent(t, root, EVIL);
+    const gone = agent(t, root, EVIL, '--agent-history');
     await gone.call('resolve', { target: 'main' });
     gone.child.stdin.end();
     const page = await openPage(t, engine);
@@ -112,7 +112,7 @@ for (const engine of ENGINES) {
     await page.goto(server.link);
     await page.click('#tab-agents');
     await shows(page, 'panel-agents', /No agent is connected/);
-    const one = agent(t, root, EVIL);
+    const one = agent(t, root, EVIL, '--agent-history');
     assert.equal((await one.call('resolve', { target: 'main' })).result.isError, false);
     await shows(page, 'panel-agents', /onerror.*Connected.*Calls1/);
     await page.locator('#panel-agents summary').click();
@@ -134,6 +134,22 @@ for (const engine of ENGINES) {
     assert.deepEqual(page.problems, []);
   });
 }
+
+test('an agent without a history leaves no trace on the page', async t => {
+  const root = workspace();
+  const server = await serve(t, root);
+  const page = await openPage(t, ENGINES[0]);
+  await page.goto(server.link);
+  await page.click('#tab-agents');
+  const one = agent(t, root, 'passing-by');
+  await one.call('resolve', { target: 'main' });
+  await shows(page, 'panel-agents', /passing-by.*Connected.*Calls1/);
+  one.child.stdin.end();
+  await shows(page, 'panel-agents', /No agent is connected/);
+  const text = await page.locator('#console').textContent();
+  assert.ok(!/passing-by|Earlier/.test(text), text);
+  assert.deepEqual(page.problems, []);
+});
 
 test('controls are disabled and explained unless the operator allows them', async t => {
   const root = workspace();

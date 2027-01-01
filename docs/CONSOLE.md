@@ -23,7 +23,7 @@ The console also starts when there is no index yet. With `--allow-control` it ca
 ## Pages
 
 - **Overview.** Whether the index matches the source files, the number of files, functions, calls, value flows and rejected files, the size and the compiler. The comparison hashes every source file, like `atto-index status`. It runs in the background and takes at most about a twentieth of the time. It compares file content only: it does not notice a changed compiler.
-- **Agents.** Live and earlier MCP sessions, their calls, errors and timings.
+- **Agents.** Connected MCP sessions, their calls, errors and timings. Earlier ones too, if their server kept a history.
 - **MCP server.** Every tool with its description, and a ready command and JSON block with the real absolute paths of this binary and workspace.
 - **Query.** Typed read-only queries, as in `atto-index aql-preview`.
 - **Controls.** Refreshing the index, and how the last refresh ended.
@@ -41,7 +41,17 @@ The browser chooses only between these actions. The workspace, the database and 
 
 ## Agent sessions
 
-Each `atto-index serve --mcp` process records one session once its client has sent `initialize`. Sessions are kept in `agents.sqlite` beside `static.sqlite`, or in `NAME.agents.sqlite` beside `NAME.sqlite`. The static index is never written for this.
+Each `atto-index serve --mcp` process records one session once its client has finished the MCP handshake. What happens to it is the operator's choice, for each server:
+
+| Flag | While connected | Afterwards |
+| --- | --- | --- |
+| none | Listed, with its calls | Deleted |
+| `--agent-history` | Listed, with its calls | Kept for up to 14 days |
+| `--no-agent-log` | Not listed, cannot be disconnected from the console | Nothing to keep |
+
+A server that is killed cannot delete its own session. The page stops showing it, and the next server to record anything deletes it once its last heartbeat is 30 seconds old.
+
+Sessions are in `agents.sqlite` beside `static.sqlite`, or in `NAME.agents.sqlite` beside `NAME.sqlite`. The static index is never written for this.
 
 | Stored | Not stored |
 | --- | --- |
@@ -54,11 +64,11 @@ Clients choose their own names, so a name is not proof of who it is. Names are c
 
 - **Connected:** the process exists, its heartbeat is at most 30 seconds old, and it asked something in the last two minutes.
 - **Idle:** the same, without a request for two minutes.
-- **Gone:** the session ended, the process no longer exists, or the heartbeat stopped. The page says which.
+- **Gone:** the session ended, the process no longer exists, or the heartbeat stopped. With a history, the page says which.
 
-Heartbeats are written every five seconds. The newest 200 sessions and the newest 200 calls of each are kept, for at most 14 days. Totals also count the calls that were dropped. Live sessions are never dropped.
+Heartbeats are written every five seconds. A history holds the newest 200 sessions, for at most 14 days. Every session holds its newest 200 calls. Totals also count the calls that were dropped. Live sessions are never dropped.
 
-`--no-agent-log` turns recording off for one MCP server. To choose the file yourself, set `ATTO_INDEX_SESSIONS_DB` to the same absolute `.sqlite` path for the console and the MCP servers. Use one file per workspace.
+To choose the file yourself, set `ATTO_INDEX_SESSIONS_DB` to the same absolute `.sqlite` path for the console and the MCP servers. Use one file per workspace.
 
 Recording happens on a thread of its own. If the file is locked, damaged or cannot be written, the MCP server says so once on stderr and goes on without it. It then cannot be disconnected either. Delete a damaged `agents.sqlite` to start a new one. Recording never creates the index folder, so a server that starts before the first index appears once the folder exists.
 

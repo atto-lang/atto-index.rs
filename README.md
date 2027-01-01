@@ -107,7 +107,7 @@ Without auto-refresh, query an existing database and check freshness with `statu
 ├── index/
 │   ├── static.sqlite     # this crate (compiler facts)
 │   ├── runtime.sqlite    # atto-coverage.rs (observed evidence), ATTACHed as runtime.*
-│   ├── agents.sqlite     # connected MCP clients and their calls (see docs/CONSOLE.md)
+│   ├── agents.sqlite     # MCP clients while connected, and their calls (see docs/CONSOLE.md)
 │   └── proofs.sqlite     # verification results (planned), ATTACHed as proofs.*
 └── coverage/{maps,runs,reports}
 ```
@@ -212,7 +212,7 @@ atto-index serve --root . --allow-control  # also refresh the index and disconne
 
 Open the link it prints. The console shows what is in the index and whether it matches your files, which AI agents are connected through MCP and how their calls went, every MCP tool with a ready client configuration, and a query page. `--allow-control` adds refreshing the index and disconnecting an agent.
 
-Each `serve --mcp` process records its client's name and the name, time, outcome and size of its tool calls in `.atto/index/agents.sqlite`. It does not store arguments or results. Turn this off with `--no-agent-log`.
+While a client is connected, its `serve --mcp` process records the client's name and the name, time, outcome and size of its tool calls in `.atto/index/agents.sqlite`. It deletes them when the client leaves and never stores arguments or results. `--agent-history` keeps them for 14 days, `--no-agent-log` records nothing.
 
 The server listens on 127.0.0.1 only, checks Host, Origin and a token, and answers typed read-only queries. A new token is made each time unless `ATTO_WEB_TOKEN` is set. Add `--attach runtime=.atto/index/runtime.sqlite` to query coverage. It is not an HTTP MCP endpoint; do not expose it to other machines. See [docs/CONSOLE.md](docs/CONSOLE.md).
 

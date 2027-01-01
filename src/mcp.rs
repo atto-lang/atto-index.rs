@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use crate::agents::Recorder;
+use crate::agents::{AgentLog, Recorder};
 use crate::query::Index;
 use crate::store::Store;
 use crate::Result;
@@ -26,8 +26,8 @@ pub struct ServeOptions {
     pub attach: Vec<(String, PathBuf)>,
     /// Expose PR analysis only with operator opt-in.
     pub allow_pr: bool,
-    /// Record this session and its tool calls for the local console.
-    pub agent_log: bool,
+    /// What to record about this session for the local console.
+    pub agent_log: AgentLog,
 }
 
 fn s(props: &[(&str, &str, &str)], required: &[&str]) -> Value {
@@ -1036,6 +1036,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         }));
     }
     let started_ms = crate::runs::now_ms();
+    let mut hello = None;
     let mut log: Option<Recorder> = None;
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
@@ -1122,7 +1123,15 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
             continue;
         }
         match session.admit(method, id.is_some(), valid_initialize(req.get("params"))) {
-            SessionAction::Ignore => continue,
+            SessionAction::Ignore => {
+                // Only a client that finished the handshake counts as connected.
+                if session == Session::Ready {
+                    if let Some(params) = hello.take() {
+                        log = Recorder::start(opts.agent_log, &opts.db, &params, opts.auto_refresh, opts.allow_pr, started_ms);
+                    }
+                }
+                continue;
+            }
             SessionAction::Reject(code) => {
                 let message = match code {
                     -32002 => "MCP session is not initialized",
@@ -1226,8 +1235,8 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         };
         let answered = result.as_ref().is_ok_and(|r| r["isError"] != true);
         let (bytes, whole) = reply(&mut stdout, &id, result).map_err(crate::err)?;
-        if method == "initialize" && opts.agent_log {
-            log = Recorder::start(&opts.db, &req["params"], opts.auto_refresh, opts.allow_pr, started_ms);
+        if method == "initialize" {
+            hello = Some(req["params"].clone());
         }
         if let (Some(log), Some((name, at, begun))) = (&mut log, call) {
             // A name from the client is free text; only real tool names are stored.

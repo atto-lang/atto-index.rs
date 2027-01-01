@@ -1,6 +1,7 @@
 -- Agent sessions v1. Lives in its own file (`agents.sqlite`), never in the
--- static index. Holds who was connected and how long calls took. Tool
--- arguments, results and error messages are never stored.
+-- static index. Holds who is connected and how long calls took. Tool
+-- arguments, results and error messages are never stored. A session is deleted
+-- with its calls when it ends, unless the operator asked to keep a history.
 CREATE TABLE IF NOT EXISTS agent_sessions_v1 (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id TEXT NOT NULL UNIQUE CHECK(length(session_id)=32),
@@ -10,6 +11,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions_v1 (
   protocol TEXT NOT NULL CHECK(length(protocol)<=40),
   auto_refresh INTEGER NOT NULL CHECK(auto_refresh IN (0,1)),
   allow_pr INTEGER NOT NULL CHECK(allow_pr IN (0,1)),
+  keep INTEGER NOT NULL CHECK(keep IN (0,1)), -- 1 with --agent-history
   started_ms INTEGER NOT NULL,
   last_seen_ms INTEGER NOT NULL,     -- heartbeat
   last_request_ms INTEGER NOT NULL,
