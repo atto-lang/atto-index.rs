@@ -314,8 +314,16 @@ fn anchors_shift_across_a_multi_commit_update_and_follow_renames() {
     assert_eq!(n, 0);
     let v = r.suspects("b.atto:12", 1);
     let s = suspect(&v, &edit).unwrap();
-    assert_eq!(s["reasons"][0]["anchor_state"], "shifted_by_rename");
-    assert_eq!(s["reasons"][0]["certainty"], "MAY");
+    let seam = s["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["edge"] == "above" || x["edge"] == "below")
+        .unwrap();
+    assert_eq!(seam["anchor_state"], "shifted_by_rename");
+    assert_eq!(seam["certainty"], "MAY");
+    // The commit that wrote the line is the first suspect.
+    assert_eq!(v["suspects"][0]["sha"], edit, "{v}");
 
     // A rename inside one ingest batch is followed commit by commit too.
     r.git(&["mv", "b.atto", "c.atto"]);
@@ -399,11 +407,14 @@ fn whitespace_only_and_generated_hunks_rank_down() {
         ]
     );
     // Line 6 is 1 below the whitespace hunk's below seam (5) ... and the real
-    // hunk's above seam (7) is also at distance 1: the real change wins.
+    // hunk's above seam (7) is also at distance 1: the real change wins, and
+    // only the commit that wrote the line itself is ahead of it.
     let v = r.suspects("src/m.atto:6", 1);
-    assert_eq!(v["suspects"][0]["sha"], real, "{v}");
     let w = suspect(&v, &ws).unwrap();
-    assert!(w["score"].as_i64().unwrap() < v["suspects"][0]["score"].as_i64().unwrap());
+    let real = suspect(&v, &real).unwrap();
+    assert!(w["score"].as_i64().unwrap() < real["score"].as_i64().unwrap(), "{v}");
+    assert_eq!(real["rank"], 2, "{v}");
+    assert_eq!(w["ranks"]["nearest"], Value::Null, "{v}");
     assert_eq!(w["score_terms"]["whitespace_only"], -100);
     assert_eq!(w["reasons"][0]["hunk"]["whitespace_only"], true);
 }

@@ -53,6 +53,9 @@ USAGE
   atto-index hist fn (UNIT::NAME/ARITY | NAME | PATH:LINE) [--limit K] [--repo DIR] [--db PATH]
   atto-index hist resolutions [--merge SHA] [--path PATH] [--outcome OUTCOME] [--limit K] [--repo DIR] [--db PATH]
   atto-index hist record-resolution [--repo DIR] [--db PATH]
+  atto-index hist cochange (PATH | UNIT::NAME/ARITY) [--limit K] [--repo DIR] [--db PATH]
+  atto-index hist labels [--rev REF] [--max-commits N] [--repo DIR]
+  atto-index hist eval LABELS.json [--radius N] [--max-commits N] [--max-queries N] [--jobs N] [--repo DIR]
       Change history in .atto/index/history.sqlite: first-parent hunks, seams and
       carried anchors from git; with `hist facts`, the functions each commit
       changed; ranked suspect commits for a line.
@@ -431,7 +434,7 @@ mod mcp_startup_policy_tests {
     }
 }
 
-const HIST_USAGE: &str = "usage: atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--max-merges N] [--generated PATTERN]...\n       atto-index hist suspects PATH:LINE [--radius N] [--since REF] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist seams PATH[:A-B] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist facts [--attoc PATH] [--max-commits N] [--jobs N] [--repo DIR] [--db PATH]\n       atto-index hist fn (UNIT::NAME/ARITY | NAME | PATH:LINE) [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist resolutions [--merge SHA] [--path PATH] [--outcome OUTCOME] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist record-resolution [--repo DIR] [--db PATH]";
+const HIST_USAGE: &str = "usage: atto-index hist update [--repo DIR] [--db PATH] [--rev REF] [--max-commits N] [--max-merges N] [--generated PATTERN]...\n       atto-index hist suspects PATH:LINE [--radius N] [--since REF] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist seams PATH[:A-B] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist facts [--attoc PATH] [--max-commits N] [--jobs N] [--repo DIR] [--db PATH]\n       atto-index hist fn (UNIT::NAME/ARITY | NAME | PATH:LINE) [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist resolutions [--merge SHA] [--path PATH] [--outcome OUTCOME] [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist record-resolution [--repo DIR] [--db PATH]\n       atto-index hist cochange (PATH | UNIT::NAME/ARITY) [--limit K] [--repo DIR] [--db PATH]\n       atto-index hist labels [--rev REF] [--max-commits N] [--repo DIR]\n       atto-index hist eval LABELS.json [--radius N] [--max-commits N] [--max-queries N] [--jobs N] [--repo DIR]";
 
 type HistFlags = std::collections::BTreeMap<String, Vec<String>>;
 
@@ -479,15 +482,17 @@ fn hist_number<T: std::str::FromStr + PartialOrd>(
 }
 
 fn hist_local(raw: &[String]) -> Result<Value, String> {
-    use atto_index::{history, history_fn, history_merge};
+    use atto_index::{history, history_cochange, history_eval, history_fn, history_merge};
     let sub = raw.get(1).map(String::as_str).unwrap_or("");
     let allowed: &[&str] = match sub {
         "update" => &["--repo", "--db", "--rev", "--max-commits", "--max-merges", "--generated"],
         "suspects" => &["--repo", "--db", "--radius", "--since", "--limit"],
-        "seams" | "fn" => &["--repo", "--db", "--limit"],
+        "seams" | "fn" | "cochange" => &["--repo", "--db", "--limit"],
         "facts" => &["--repo", "--db", "--attoc", "--max-commits", "--jobs"],
         "resolutions" => &["--repo", "--db", "--merge", "--path", "--outcome", "--limit"],
         "record-resolution" => &["--repo", "--db"],
+        "labels" => &["--repo", "--rev", "--max-commits"],
+        "eval" => &["--repo", "--radius", "--max-commits", "--max-queries", "--jobs"],
         _ => return Err(HIST_USAGE.into()),
     };
     let (pos, flags) = hist_flags(raw, allowed)?;
@@ -553,6 +558,61 @@ fn hist_local(raw: &[String]) -> Result<Value, String> {
                     history_fn::MAX_FN_LIMIT,
                 )?,
             )
+        }
+        "cochange" => {
+            let [item] = pos.as_slice() else {
+                return Err(HIST_USAGE.into());
+            };
+            history_cochange::cochange_in_repo(
+                &repo,
+                &db,
+                item,
+                hist_number(
+                    &flags,
+                    "--limit",
+                    history_cochange::DEFAULT_LIMIT,
+                    history_cochange::MAX_LIMIT,
+                )?,
+            )
+        }
+        "labels" => {
+            if !pos.is_empty() {
+                return Err(HIST_USAGE.into());
+            }
+            history_eval::labels(
+                &repo,
+                &one("--rev").unwrap_or_else(|| "HEAD".into()),
+                hist_number(
+                    &flags,
+                    "--max-commits",
+                    history::DEFAULT_MAX_COMMITS,
+                    history::MAX_COMMITS_LIMIT,
+                )?,
+            )
+        }
+        "eval" => {
+            let [labels] = pos.as_slice() else {
+                return Err(HIST_USAGE.into());
+            };
+            let jobs = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+            history_eval::evaluate(&history_eval::EvalOptions {
+                repo,
+                labels: PathBuf::from(labels),
+                radius: hist_number(&flags, "--radius", history::DEFAULT_RADIUS, history::MAX_RADIUS)?,
+                max_commits: hist_number(
+                    &flags,
+                    "--max-commits",
+                    history::DEFAULT_MAX_COMMITS,
+                    history::MAX_COMMITS_LIMIT,
+                )?,
+                max_queries: hist_number(
+                    &flags,
+                    "--max-queries",
+                    history_eval::DEFAULT_MAX_QUERIES,
+                    history_eval::MAX_QUERIES,
+                )?,
+                jobs: hist_number(&flags, "--jobs", jobs.min(update::MAX_JOBS), update::MAX_JOBS)?,
+            })
         }
         "resolutions" | "record-resolution" if !pos.is_empty() => Err(HIST_USAGE.into()),
         "record-resolution" => history_merge::record_resolution(&repo, &db),

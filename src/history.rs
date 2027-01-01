@@ -26,6 +26,7 @@
 //! `hist update` cannot rebuild from git, except resolutions captured by
 //! `hist record-resolution` (see [`crate::history_merge`]).
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -47,13 +48,13 @@ pub const MAX_SEAMS_LIMIT: usize = 2_000;
 /// cannot change which renames are found.
 const RENAME_LIMIT: &str = "-l1000";
 const CHECK_ATTR_CHUNK: usize = 200;
+const DIFF_CHUNK: usize = 200;
 
 // Placeholder ranking weights (RFC "Ranking"): replaced only by measurement.
 const W_PROXIMITY: i64 = 10;
 const W_EDGE_DELETION_POINT: i64 = 2;
 const W_EDGE_BELOW: i64 = 1;
 const W_EDGE_ABOVE: i64 = 0;
-const W_INSIDE: i64 = 5;
 const W_WHITESPACE_ONLY: i64 = -100;
 const W_GENERATED: i64 = -100;
 const W_ADDITIONAL_REASON: i64 = 1;
@@ -444,6 +445,62 @@ pub(crate) fn diff(repo: &Path, from: Option<&str>, to: &str, copies: bool) -> R
     diff_with(repo, &[], from, to, copies, None)
 }
 
+const DIFF_ARGS: [&str; 14] = [
+    "diff-tree",
+    "-r",
+    "--raw",
+    "-p",
+    "-z",
+    "-U0",
+    "-M",
+    RENAME_LIMIT,
+    "--diff-algorithm=myers",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--no-relative",
+    "--ignore-submodules=none",
+];
+
+/// What each of `commits` did to one literal path, as `diff_with` against its
+/// first parent would say, from one git process per call.
+fn path_diffs(repo: &Path, commits: &[CommitMeta], path: &str) -> Result<Vec<Vec<FilePatch>>> {
+    if commits.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A commit followed by other ids is compared with those as its parents.
+    let input: String = commits
+        .iter()
+        .map(|c| format!("{} {}\n", c.sha, c.parents.first().map_or("", String::as_str)))
+        .collect();
+    let scratch = crate::update::ScratchDir::new("atto-index-history")?;
+    let list = scratch.path().join("commits");
+    std::fs::write(&list, input).map_err(err)?;
+    let input = std::fs::File::open(&list).map_err(err)?;
+    let mut args = DIFF_ARGS.to_vec();
+    let literal = format!(":(top,literal){path}");
+    args.extend(["--root", "--always", "--stdin", "--", &literal]);
+    let out = git_bytes_from(repo, &[], &args, input.into())?;
+    // `--always` prints every commit id, in input order, ended by a NUL.
+    let mut at = Vec::with_capacity(commits.len() + 1);
+    let mut from = 0;
+    for c in commits {
+        let header = format!("{}\0", c.sha);
+        let found = out[from..]
+            .windows(header.len())
+            .position(|w| w == header.as_bytes())
+            .ok_or("git diff-tree left out a commit")?;
+        at.push((from + found, from + found + header.len()));
+        from += found + header.len();
+    }
+    (0..commits.len())
+        .map(|i| {
+            let end = at.get(i + 1).map_or(out.len(), |n| n.0);
+            parse_diff(&out[at[i].1..end])
+        })
+        .collect()
+}
+
 /// `diff` with extra environment, optionally limited to one literal path.
 pub(crate) fn diff_with(
     repo: &Path,
@@ -453,23 +510,8 @@ pub(crate) fn diff_with(
     copies: bool,
     path: Option<&str>,
 ) -> Result<Vec<FilePatch>> {
-    let mut args = vec![
-        "diff-tree",
-        "-r",
-        "--no-commit-id",
-        "--raw",
-        "-p",
-        "-z",
-        "-U0",
-        "-M",
-        RENAME_LIMIT,
-        "--diff-algorithm=myers",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        "--no-relative",
-        "--ignore-submodules=none",
-    ];
+    let mut args = DIFF_ARGS.to_vec();
+    args.push("--no-commit-id");
     if copies {
         args.push("-C");
     }
@@ -532,7 +574,7 @@ pub(crate) fn hunk_headers(patch: &[u8]) -> Result<Vec<Hunk>> {
 }
 
 /// Paths a commit marks `linguist-generated` in its own `.gitattributes`.
-fn linguist_generated(repo: &Path, sha: &str, paths: &[&str]) -> Result<HashSet<String>> {
+pub(crate) fn linguist_generated(repo: &Path, sha: &str, paths: &[&str]) -> Result<HashSet<String>> {
     let mut out = HashSet::new();
     let source = format!("--source={sha}");
     for chunk in paths.chunks(CHECK_ATTR_CHUNK) {
@@ -919,6 +961,304 @@ pub fn update(opts: &UpdateOptions) -> Result<Value> {
     Ok(report)
 }
 
+/// What a commit did to the one file whose history is being recorded.
+struct Given {
+    patches: Vec<FilePatch>,
+    generated: HashSet<String>,
+}
+
+/// What one pass over a run of commits recorded.
+struct Ingested {
+    born: Vec<Anchor>,
+    ingested: usize,
+    present: usize,
+    hunks: usize,
+    seams: usize,
+    skipped: usize,
+}
+
+/// Record the hunks and seams of `batch`, oldest first, carrying each new
+/// anchor through the commits after it.
+fn ingest(
+    tx: &rusqlite::Transaction<'_>,
+    repo: &Path,
+    batch: &[(CommitMeta, Option<Given>)],
+    generated_patterns: &[String],
+) -> Result<Ingested> {
+    let mut born: Vec<Anchor> = Vec::new();
+    let (mut ingested, mut present, mut hunk_count, mut seam_count, mut skipped) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut previous_sha: Option<&str> = None;
+    for (c, given) in batch {
+        let parent = c.parents.first().map(String::as_str);
+        // Commits given with their patches are one file's history: those left
+        // out do not touch the file, so they cannot move its anchors.
+        if given.is_none() && previous_sha.is_some() && previous_sha != parent {
+            return Err("first-parent chain is not contiguous; refusing to carry anchors".into());
+        }
+        previous_sha = Some(&c.sha);
+        let patches = match given {
+            Some(g) => g.patches.clone(),
+            None => diff(repo, parent, &c.sha, true)?,
+        };
+        carry(&mut born, &patches, &c.sha, true);
+        let known: bool = tx
+            .query_row(
+                "SELECT count(*) FROM commits WHERE sha = ?1",
+                params![c.sha],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(err)?
+            > 0;
+        if known {
+            present += 1;
+            continue;
+        }
+        ingested += 1;
+        tx.execute(
+            "INSERT INTO commits(sha, patch_id, parents, committed_at, is_merge, pr_number, facts_state)
+             VALUES (?1, NULL, ?2, ?3, ?4, NULL, 'none')",
+            params![
+                c.sha,
+                c.parents.join(" "),
+                c.committed_at,
+                i64::from(c.parents.len() > 1)
+            ],
+        )
+        .map_err(err)?;
+        skipped += patches.iter().filter(|p| p.unsupported).count();
+        let touched: Vec<&str> = patches
+            .iter()
+            .filter(|p| !p.hunks.is_empty())
+            .filter_map(|p| p.new_path.as_deref().or(p.old_path.as_deref()))
+            .collect();
+        let attr = if let Some(g) = given {
+            g.generated.clone()
+        } else if touched.is_empty() {
+            HashSet::new()
+        } else {
+            linguist_generated(repo, &c.sha, &touched)?
+        };
+        // Diffs against the empty tree record the parent as the empty string.
+        let parent_sha = parent.unwrap_or("");
+        for p in &patches {
+            let path = p
+                .new_path
+                .as_deref()
+                .or(p.old_path.as_deref())
+                .unwrap_or("");
+            let generated =
+                attr.contains(path) || generated_patterns.iter().any(|g| matches_generated(g, path));
+            for h in &p.hunks {
+                tx.execute(
+                    "INSERT INTO hunks(sha, parent_sha, old_path, new_path, old_start, old_len,
+                       new_start, new_len, kind, whitespace_only, generated)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        c.sha,
+                        parent_sha,
+                        p.old_path,
+                        p.new_path,
+                        h.old_start,
+                        h.old_len,
+                        h.new_start,
+                        h.new_len,
+                        h.kind(),
+                        i64::from(h.whitespace_only),
+                        i64::from(generated)
+                    ],
+                )
+                .map_err(err)?;
+                let hunk_id = tx.last_insert_rowid();
+                hunk_count += 1;
+                for s in seams_of(h) {
+                    tx.execute(
+                        "INSERT INTO seams(hunk_id, edge, line) VALUES (?1, ?2, ?3)",
+                        params![hunk_id, s.edge, s.line],
+                    )
+                    .map_err(err)?;
+                    seam_count += 1;
+                    let seam_id = tx.last_insert_rowid();
+                    born.push(match p.new_path.as_ref() {
+                        Some(np) => Anchor {
+                            seam_id,
+                            path: Some(np.clone()),
+                            line: Some(s.line),
+                            state: "tracked",
+                            certainty: "EXACT",
+                            lost_at: None,
+                        },
+                        // A whole-file deletion has no surviving neighbours.
+                        None => Anchor {
+                            seam_id,
+                            path: p.old_path.clone(),
+                            line: None,
+                            state: "lost",
+                            certainty: "EXACT",
+                            lost_at: Some(c.sha.clone()),
+                        },
+                    });
+                }
+            }
+        }
+    }
+    Ok(Ingested {
+        born,
+        ingested,
+        present,
+        hunks: hunk_count,
+        seams: seam_count,
+        skipped,
+    })
+}
+
+/// Store anchors expressed in the coordinates of `head`, and index `head`.
+fn store_anchors<'a>(
+    tx: &rusqlite::Transaction<'_>,
+    head: &str,
+    anchors: impl Iterator<Item = &'a Anchor>,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE anchors SET head_sha = ?1 WHERE state = 'lost'",
+        params![head],
+    )
+    .map_err(err)?;
+    for a in anchors {
+        tx.execute(
+            "INSERT INTO anchors(seam_id, head_sha, path, line, state, certainty, lost_at_sha)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(seam_id) DO UPDATE SET head_sha=excluded.head_sha, path=excluded.path,
+               line=excluded.line, state=excluded.state, certainty=excluded.certainty,
+               lost_at_sha=excluded.lost_at_sha",
+            params![
+                a.seam_id,
+                head,
+                a.path,
+                a.line,
+                a.state,
+                a.certainty,
+                a.lost_at
+            ],
+        )
+        .map_err(err)?;
+    }
+    tx.execute(
+        "INSERT INTO meta(key, value) VALUES ('head_sha', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![head],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+/// Which files are generated depends on the `.gitattributes` of each commit.
+/// Commits with no change to any such file between them get the same number,
+/// so the answer for a path can be reused.
+pub(crate) fn attribute_eras(repo: &Path, head: &str, chain: &[&str]) -> Result<HashMap<String, usize>> {
+    let out = git_text(
+        repo,
+        &["rev-list", "--first-parent", head, "--", ":(top,glob)**/.gitattributes"],
+    )?;
+    let changed: HashSet<&str> = out.lines().collect();
+    let mut era = 0;
+    let mut eras = HashMap::with_capacity(chain.len());
+    for c in chain {
+        eras.insert((*c).to_string(), era);
+        era += usize::from(changed.contains(c));
+    }
+    Ok(eras)
+}
+
+/// The first-parent history of the file at `path` in `head`, oldest first,
+/// through renames, back to where it was created or copied. `base` and what
+/// it contains are left out.
+fn file_history(
+    repo: &Path,
+    head: &str,
+    path: &str,
+    base: Option<&str>,
+    eras: &HashMap<String, usize>,
+) -> Result<Vec<(CommitMeta, Option<Given>)>> {
+    let mut out = Vec::new();
+    let mut known: HashMap<(usize, String), HashSet<String>> = HashMap::new();
+    let (mut tip, mut path) = (head.to_string(), path.to_string());
+    'renamed: loop {
+        let spec = format!(":(top,literal){path}");
+        let (mut commits, _) =
+            first_parent_commits(repo, &tip, base, MAX_COMMITS_LIMIT, Some(&spec))?;
+        commits.reverse();
+        let mut patches = Vec::with_capacity(commits.len());
+        // In parts, so a long history stays within the output limit.
+        for part in commits.chunks(DIFF_CHUNK) {
+            patches.extend(path_diffs(repo, part, &path)?);
+        }
+        for (c, patch) in commits.into_iter().zip(patches) {
+            let parent = c.parents.first().cloned();
+            let named = |ps: Vec<FilePatch>| {
+                ps.into_iter().find(|p| {
+                    p.new_path.as_deref().or(p.old_path.as_deref()) == Some(path.as_str())
+                })
+            };
+            let mut patch = named(patch);
+            // Limited to one path, a rename or copy looks like a new file.
+            if patch.as_ref().is_some_and(|p| p.status == 'A') {
+                patch = named(diff(repo, parent.as_deref(), &c.sha, true)?);
+            }
+            let Some(p) = patch else { continue };
+            if p.status == 'D' {
+                break 'renamed;
+            }
+            let era = *eras.get(&c.sha).ok_or("commit outside the history asked for")?;
+            let generated = match known.entry((era, path.clone())) {
+                Entry::Occupied(e) => e.get().clone(),
+                Entry::Vacant(e) => e
+                    .insert(linguist_generated(repo, &c.sha, &[&path])?)
+                    .clone(),
+            };
+            let (status, from) = (p.status, p.old_path.clone());
+            out.push((
+                c,
+                Some(Given {
+                    patches: vec![p],
+                    generated,
+                }),
+            ));
+            match (status, from, parent) {
+                ('R', Some(from), Some(parent)) => {
+                    (tip, path) = (parent, from);
+                    continue 'renamed;
+                }
+                ('A' | 'C' | 'R', ..) => break 'renamed,
+                _ => {}
+            }
+        }
+        break;
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// A store in memory holding only the history of one file. `suspects` by
+/// proximity answers for that file as the full store would.
+pub(crate) fn file_store(
+    repo: &Path,
+    head: &str,
+    path: &str,
+    base: Option<&str>,
+    eras: &HashMap<String, usize>,
+) -> Result<HistoryStore> {
+    let batch = file_history(repo, head, path, base, eras)?;
+    let mut store = HistoryStore {
+        conn: Connection::open_in_memory().map_err(err)?,
+    };
+    store.check_schema(true)?;
+    let tx = store.conn.transaction().map_err(err)?;
+    let n = ingest(&tx, repo, &batch, &[])?;
+    store_anchors(&tx, head, n.born.iter())?;
+    tx.commit().map_err(err)?;
+    Ok(store)
+}
+
 fn update_commits(opts: &UpdateOptions) -> Result<Value> {
     if opts.max_commits == 0 || opts.max_commits > MAX_COMMITS_LIMIT {
         return Err(format!("max commits must be in 1..={MAX_COMMITS_LIMIT}"));
@@ -989,146 +1329,9 @@ fn update_commits(opts: &UpdateOptions) -> Result<Value> {
         }
     };
 
-    let mut born: Vec<Anchor> = Vec::new();
-    let (mut ingested, mut present, mut hunk_count, mut seam_count, mut skipped) =
-        (0usize, 0usize, 0usize, 0usize, 0usize);
-    let mut previous_sha: Option<&str> = None;
-    for c in &batch {
-        let parent = c.parents.first().map(String::as_str);
-        if previous_sha.is_some() && previous_sha != parent {
-            return Err("first-parent chain is not contiguous; refusing to carry anchors".into());
-        }
-        previous_sha = Some(&c.sha);
-        let patches = diff(&opts.repo, parent, &c.sha, true)?;
-        carry(&mut born, &patches, &c.sha, true);
-        let known: bool = tx
-            .query_row(
-                "SELECT count(*) FROM commits WHERE sha = ?1",
-                params![c.sha],
-                |r| r.get::<_, i64>(0),
-            )
-            .map_err(err)?
-            > 0;
-        if known {
-            present += 1;
-            continue;
-        }
-        ingested += 1;
-        tx.execute(
-            "INSERT INTO commits(sha, patch_id, parents, committed_at, is_merge, pr_number, facts_state)
-             VALUES (?1, NULL, ?2, ?3, ?4, NULL, 'none')",
-            params![
-                c.sha,
-                c.parents.join(" "),
-                c.committed_at,
-                i64::from(c.parents.len() > 1)
-            ],
-        )
-        .map_err(err)?;
-        skipped += patches.iter().filter(|p| p.unsupported).count();
-        let touched: Vec<&str> = patches
-            .iter()
-            .filter(|p| !p.hunks.is_empty())
-            .filter_map(|p| p.new_path.as_deref().or(p.old_path.as_deref()))
-            .collect();
-        let attr = if touched.is_empty() {
-            HashSet::new()
-        } else {
-            linguist_generated(&opts.repo, &c.sha, &touched)?
-        };
-        // Diffs against the empty tree record the parent as the empty string.
-        let parent_sha = parent.unwrap_or("");
-        for p in &patches {
-            let path = p
-                .new_path
-                .as_deref()
-                .or(p.old_path.as_deref())
-                .unwrap_or("");
-            let generated =
-                attr.contains(path) || opts.generated.iter().any(|g| matches_generated(g, path));
-            for h in &p.hunks {
-                tx.execute(
-                    "INSERT INTO hunks(sha, parent_sha, old_path, new_path, old_start, old_len,
-                       new_start, new_len, kind, whitespace_only, generated)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                    params![
-                        c.sha,
-                        parent_sha,
-                        p.old_path,
-                        p.new_path,
-                        h.old_start,
-                        h.old_len,
-                        h.new_start,
-                        h.new_len,
-                        h.kind(),
-                        i64::from(h.whitespace_only),
-                        i64::from(generated)
-                    ],
-                )
-                .map_err(err)?;
-                let hunk_id = tx.last_insert_rowid();
-                hunk_count += 1;
-                for s in seams_of(h) {
-                    tx.execute(
-                        "INSERT INTO seams(hunk_id, edge, line) VALUES (?1, ?2, ?3)",
-                        params![hunk_id, s.edge, s.line],
-                    )
-                    .map_err(err)?;
-                    seam_count += 1;
-                    let seam_id = tx.last_insert_rowid();
-                    born.push(match p.new_path.as_ref() {
-                        Some(np) => Anchor {
-                            seam_id,
-                            path: Some(np.clone()),
-                            line: Some(s.line),
-                            state: "tracked",
-                            certainty: "EXACT",
-                            lost_at: None,
-                        },
-                        // A whole-file deletion has no surviving neighbours.
-                        None => Anchor {
-                            seam_id,
-                            path: p.old_path.clone(),
-                            line: None,
-                            state: "lost",
-                            certainty: "EXACT",
-                            lost_at: Some(c.sha.clone()),
-                        },
-                    });
-                }
-            }
-        }
-    }
-    tx.execute(
-        "UPDATE anchors SET head_sha = ?1 WHERE state = 'lost'",
-        params![head],
-    )
-    .map_err(err)?;
-    for a in existing.iter().chain(born.iter()) {
-        tx.execute(
-            "INSERT INTO anchors(seam_id, head_sha, path, line, state, certainty, lost_at_sha)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(seam_id) DO UPDATE SET head_sha=excluded.head_sha, path=excluded.path,
-               line=excluded.line, state=excluded.state, certainty=excluded.certainty,
-               lost_at_sha=excluded.lost_at_sha",
-            params![
-                a.seam_id,
-                head,
-                a.path,
-                a.line,
-                a.state,
-                a.certainty,
-                a.lost_at
-            ],
-        )
-        .map_err(err)?;
-    }
-    tx.execute(
-        "INSERT INTO meta(key, value) VALUES ('head_sha', ?1)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![head],
-    )
-    .map_err(err)?;
+    let batch: Vec<_> = batch.into_iter().map(|c| (c, None)).collect();
+    let n = ingest(&tx, &opts.repo, &batch, &opts.generated)?;
+    store_anchors(&tx, &head, existing.iter().chain(n.born.iter()))?;
     let mut states = BTreeMap::new();
     {
         let mut st = tx
@@ -1149,11 +1352,11 @@ fn update_commits(opts: &UpdateOptions) -> Result<Value> {
         "previous_head": previous,
         "up_to_date": false,
         "carry": carry_mode,
-        "commits_ingested": ingested,
-        "commits_already_present": present,
-        "hunks": hunk_count,
-        "seams": seam_count,
-        "unsupported_paths_skipped": skipped,
+        "commits_ingested": n.ingested,
+        "commits_already_present": n.present,
+        "hunks": n.hunks,
+        "seams": n.seams,
+        "unsupported_paths_skipped": n.skipped,
         "anchors": states,
         "truncated": truncated,
         "max_commits": opts.max_commits,
@@ -1215,12 +1418,37 @@ pub struct SuspectsQuery {
     pub since: Option<(String, HashSet<String>)>,
 }
 
+/// Which ranked list a reason feeds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Seams and recorded resolutions, by distance.
+    Seam,
+    /// The commit that last wrote a nearby line.
+    Blame,
+    /// Functions, from `hist facts`.
+    Structural,
+}
+
+/// Standard reciprocal-rank constant and scale, as in `jev`.
+const RRF_K: i64 = 60;
+const RRF_SCALE: i64 = 1_000_000;
+
+/// Reciprocal-rank fusion: points for each commit by its place in each list.
+fn fuse(lists: &[&[String]]) -> HashMap<String, i64> {
+    let mut points = HashMap::new();
+    for list in lists {
+        for (i, sha) in list.iter().enumerate() {
+            *points.entry(sha.clone()).or_insert(0) += RRF_SCALE / (RRF_K + 1 + i as i64);
+        }
+    }
+    points
+}
+
 struct Reason {
     sha: String,
     committed_at: i64,
     is_merge: bool,
-    /// From the text channels (distance) or the function-level ones.
-    structural: bool,
+    kind: Kind,
     base: i64,
     terms: Value,
     json: Value,
@@ -1271,9 +1499,76 @@ fn lost_in_path(store: &HistoryStore, path: &str) -> Result<i64> {
         .map_err(err)
 }
 
-/// Proximity-channel suspects for `path:line` at the indexed HEAD.
+/// Suspects for `path:line` at the indexed HEAD from the store alone, without
+/// the channels that need the repository.
 pub fn suspects(store: &HistoryStore, q: &SuspectsQuery) -> Result<Value> {
-    rank(store, q, None)
+    rank(store, q, None, None)
+}
+
+/// The first-parent commit `git blame` names for each line of a file.
+/// `ignore_space` looks past commits that only changed whitespace.
+pub(crate) fn blame(
+    repo: &Path,
+    head: &str,
+    path: &str,
+    ignore_space: bool,
+) -> Result<Vec<String>> {
+    let mut args = vec!["blame", "--porcelain", "--first-parent"];
+    if ignore_space {
+        args.push("-w");
+    }
+    args.extend([head, "--", path]);
+    let out = git_bytes(repo, &args)?;
+    let mut lines = Vec::new();
+    let mut current = None;
+    for l in out.split(|b| *b == b'\n') {
+        if l.first() == Some(&b'\t') {
+            lines.push(current.take().ok_or("malformed blame output")?);
+        } else if current.is_none() {
+            let sha = l
+                .split(|b| *b == b' ')
+                .next()
+                .and_then(|w| std::str::from_utf8(w).ok())
+                .unwrap_or("");
+            if crate::pr::valid_oid(sha) {
+                current = Some(sha.to_string());
+            }
+        }
+    }
+    Ok(lines)
+}
+
+/// Distinct commits by how close to `line` blame last saw them, with that
+/// distance. Of two lines equally close, the one below goes first.
+pub(crate) fn nearest_blame(blame: &[String], line: i64) -> Vec<(&str, i64)> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for d in 0..=blame.len() as i64 {
+        for l in [line + d, line - d] {
+            if let Some(c) = usize::try_from(l - 1).ok().and_then(|i| blame.get(i)) {
+                if seen.insert(c.as_str()) {
+                    out.push((c.as_str(), d));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Commits that changed more than layout in `path`, newest first.
+fn recent(store: &HistoryStore, path: &str) -> Result<Vec<String>> {
+    let mut st = store
+        .conn
+        .prepare(
+            "SELECT sha FROM commits WHERE sha IN (
+               SELECT h.sha FROM anchors a JOIN seams s ON s.id = a.seam_id
+               JOIN hunks h ON h.id = s.hunk_id
+               WHERE a.path = ?1 AND h.whitespace_only = 0 AND h.generated = 0)
+             ORDER BY rowid DESC",
+        )
+        .map_err(err)?;
+    let rows = st.query_map(params![path], |r| r.get(0)).map_err(err)?;
+    rows.collect::<std::result::Result<_, _>>().map_err(err)
 }
 
 /// Weight of what a resolution did, on top of its distance (placeholders,
@@ -1289,9 +1584,14 @@ fn resolution_weight(outcome: &str, outside: bool) -> i64 {
     }
 }
 
-/// `repo` enables the resolution channel, which maps recorded resolutions to
-/// the indexed HEAD with git.
-fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<Value> {
+/// `repo` enables the resolution and function channels, which need git;
+/// `blamed` is [`blame`] of the file at the indexed HEAD.
+pub(crate) fn rank(
+    store: &HistoryStore,
+    q: &SuspectsQuery,
+    repo: Option<&Path>,
+    blamed: Option<&[String]>,
+) -> Result<Value> {
     if !(0..=MAX_RADIUS).contains(&q.radius) {
         return Err(format!("radius must be in 0..={MAX_RADIUS}"));
     }
@@ -1357,7 +1657,7 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
             sha: sha.clone(),
             committed_at: at,
             is_merge: merge,
-            structural: false,
+            kind: Kind::Seam,
             base: proximity + edge_w + ws + generated,
             terms: json!({"proximity": proximity, "edge": edge_w, "whitespace_only": ws, "generated": generated}),
             json: json!({
@@ -1401,13 +1701,15 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
             continue;
         }
         let (ws, generated) = flag_terms(&hunk);
+        // The commit wrote the block the line is in: as near as it gets.
+        let inside = W_PROXIMITY * (q.radius + 1);
         reasons.push(Reason {
             sha,
             committed_at: at,
             is_merge: merge,
-            structural: false,
-            base: W_INSIDE + ws + generated,
-            terms: json!({"inside": W_INSIDE, "whitespace_only": ws, "generated": generated}),
+            kind: Kind::Seam,
+            base: inside + ws + generated,
+            terms: json!({"inside": inside, "whitespace_only": ws, "generated": generated}),
             json: json!({
                 "channel": "proximity", "edge": "inside", "distance": 0,
                 "region": {"above": above, "below": below}, "hunk": hunk,
@@ -1440,7 +1742,7 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
                 sha: n.sha,
                 committed_at: n.committed_at,
                 is_merge: n.is_merge,
-                structural: false,
+                kind: Kind::Seam,
                 base: proximity + weight,
                 terms: json!({"proximity": proximity, "resolution": weight}),
                 json,
@@ -1451,6 +1753,64 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
     let mut gaps = vec![json!(
         "lines refer to the indexed HEAD, not to uncommitted edits"
     )];
+    // What is closest to the line: blame for the lines that exist, deletion
+    // points for those that no longer do, which blame cannot name. At the
+    // same distance the deletion goes first, and the newest of several.
+    let mut closest: Vec<(i64, i64, i64, String)> = reasons
+        .iter()
+        .filter(|r| {
+            r.json["edge"] == "deletion_point"
+                && r.json["hunk"]["whitespace_only"] == false
+                && r.json["hunk"]["generated"] == false
+        })
+        .filter_map(|r| {
+            let d = r.json["distance"].as_i64()?;
+            Some((d, -1, -r.committed_at, r.sha.clone()))
+        })
+        .collect();
+    let mut blame_state = "unavailable: needs the repository and a file git can blame";
+    if let Some(blamed) = blamed {
+        blame_state = "used";
+        let mut st = store
+            .conn
+            .prepare("SELECT committed_at, is_merge FROM commits WHERE sha = ?1")
+            .map_err(err)?;
+        for (sha, distance) in nearest_blame(blamed, q.line) {
+            if !allowed(sha) {
+                continue;
+            }
+            let known = st
+                .query_row(params![sha], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? == 1))
+                })
+                .optional()
+                .map_err(err)?;
+            let Some((committed_at, is_merge)) = known else {
+                blame_state = "partial: some lines are older than the indexed history";
+                continue;
+            };
+            closest.push((distance, closest.len() as i64, 0, sha.to_string()));
+            reasons.push(Reason {
+                sha: sha.to_string(),
+                committed_at,
+                is_merge,
+                kind: Kind::Blame,
+                base: 0,
+                terms: json!({}),
+                json: json!({
+                    "channel": "blame", "distance": distance,
+                    "basis": "derived", "certainty": "EXACT",
+                }),
+            });
+        }
+    }
+    closest.sort();
+    let mut seen = HashSet::new();
+    let nearest: Vec<String> = closest
+        .into_iter()
+        .map(|(.., sha)| sha)
+        .filter(|sha| seen.insert(sha.clone()))
+        .collect();
     let mut function = Value::Null;
     let (mut same_entity, mut upstream) = (
         "unavailable: needs the repository".to_string(),
@@ -1465,7 +1825,7 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
                 sha: f.sha,
                 committed_at: f.committed_at,
                 is_merge: f.is_merge,
-                structural: true,
+                kind: Kind::Structural,
                 base: f.base,
                 terms: f.terms,
                 json: f.json,
@@ -1483,23 +1843,60 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
     for r in reasons {
         by.entry(r.sha.clone()).or_default().push(r);
     }
+    for rs in by.values_mut() {
+        // Distance and function reasons first, strongest first.
+        rs.sort_by_key(|r| (r.kind == Kind::Blame, std::cmp::Reverse(r.base)));
+    }
+    // One list per kind: the best reason decides, further ones add little.
+    let listed = |kind: Kind| -> Vec<String> {
+        let mut l: Vec<(i64, i64, &String)> = by
+            .iter()
+            .filter_map(|(sha, rs)| {
+                let mut of_kind = rs.iter().filter(|r| r.kind == kind);
+                let best = of_kind.next()?;
+                let extra = (of_kind.count() as i64).min(MAX_ADDITIONAL_REASONS);
+                Some((best.base + extra * W_ADDITIONAL_REASON, best.committed_at, sha))
+            })
+            .collect();
+        l.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(b.2)));
+        l.into_iter().map(|(_, _, sha)| sha.clone()).collect()
+    };
+    let (seams, structural) = (listed(Kind::Seam), listed(Kind::Structural));
+    // How recently a commit changed the file orders commits already found
+    // near the line; it does not bring in others.
+    let near: HashSet<&String> = seams.iter().chain(&nearest).collect();
+    let recency: Vec<String> = recent(store, &q.path)?
+        .into_iter()
+        .filter(|c| near.contains(c))
+        .collect();
+    let points = fuse(&[&seams, &nearest, &recency]);
+    let mut text: Vec<String> = points.keys().cloned().collect();
+    let at = |sha: &String| by[sha][0].committed_at;
+    text.sort_by(|a, b| {
+        points[b]
+            .cmp(&points[a])
+            .then(at(b).cmp(&at(a)))
+            .then(a.cmp(b))
+    });
+    // Being near in text and being related by code are separate evidence and
+    // count the same, so a change in a called function is not buried under
+    // every commit that touched this file.
+    let scores = fuse(&[&text, &structural]);
+    let place = |l: &[String], sha: &String| l.iter().position(|c| c == sha).map(|i| i + 1);
+
     let mut out: Vec<(i64, i64, String, Value)> = Vec::new();
-    for (sha, mut rs) in by {
-        rs.sort_by_key(|r| std::cmp::Reverse(r.base));
-        // Near in text and related by code are separate evidence, so the best
-        // of each counts; further reasons of either kind add little.
+    for (sha, rs) in &by {
         let best = &rs[0];
-        let other = rs.iter().find(|r| r.structural != best.structural);
-        let used = 1 + i64::from(other.is_some());
-        let extra = (rs.len() as i64 - used).min(MAX_ADDITIONAL_REASONS) * W_ADDITIONAL_REASON;
-        let score = best.base + other.map_or(0, |o| o.base) + extra;
-        let mut terms = best.terms.clone();
-        if let Some(o) = other.and_then(|o| o.terms.as_object()) {
-            for (k, v) in o {
-                terms[k] = v.clone();
+        let mut terms = json!({});
+        for kind in [Kind::Seam, Kind::Structural] {
+            let first = rs.iter().find(|r| r.kind == kind);
+            if let Some(o) = first.and_then(|r| r.terms.as_object()) {
+                for (k, v) in o {
+                    terms[k] = v.clone();
+                }
             }
         }
-        terms["additional_reasons"] = json!(extra);
+        let score = scores[sha];
         let mut gaps = Vec::new();
         // Resolution detail only; the proximity hunks stay under `reasons`.
         let resolution: Vec<Value> = rs
@@ -1520,6 +1917,11 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
                 "sha": sha,
                 "score": score,
                 "score_terms": terms,
+                "ranks": {
+                    "seams": place(&seams, sha), "nearest": place(&nearest, sha),
+                    "recency": place(&recency, sha), "text": place(&text, sha),
+                    "functions": place(&structural, sha),
+                },
                 "committed_at": best.committed_at,
                 "is_merge": best.is_merge,
                 "reasons": rs.iter().take(MAX_LISTED_REASONS).map(|r| r.json.clone()).collect::<Vec<_>>(),
@@ -1550,12 +1952,13 @@ fn rank(store: &HistoryStore, q: &SuspectsQuery, repo: Option<&Path>) -> Result<
         "indexed_head": head,
         "channels": {
             "proximity": "used",
+            "blame": blame_state,
             "resolution": resolution_state,
             "same_entity": same_entity,
             "upstream": upstream,
         },
         "function": function,
-        "ranking": "placeholder weighted sum (docs/CHANGE_HISTORY_RFC.md#ranking); not yet evaluated",
+        "ranking": "reciprocal-rank fusion (docs/CHANGE_HISTORY_RFC.md#ranking); measured for text channels only, not for resolutions or functions",
         "candidates": candidates,
         "truncated": candidates > q.limit,
         "suspects": suspects,
@@ -1667,6 +2070,10 @@ pub fn suspects_in_repo(r: &SuspectsRequest<'_>) -> Result<Value> {
             Some((rev.to_string(), set))
         }
     };
+    // A path that is not a text file at the indexed HEAD has nothing to blame.
+    let blamed = store
+        .indexed_head()?
+        .and_then(|h| blame(r.repo, &h, &path, true).ok());
     let mut v = rank(
         &store,
         &SuspectsQuery {
@@ -1677,6 +2084,7 @@ pub fn suspects_in_repo(r: &SuspectsRequest<'_>) -> Result<Value> {
             since,
         },
         Some(r.repo),
+        blamed.as_deref(),
     )?;
     annotate_staleness(r.repo, &mut v);
     Ok(v)
