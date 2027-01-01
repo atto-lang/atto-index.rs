@@ -1229,11 +1229,46 @@ fn excerpt(ix: &Index<'_>, unit: i64, from: i64, to: i64) -> Result<String> {
 
 // ---------------------------------------------------------------- locate
 
+/// Tools that print JSON (`atto-borrow-check --format json`, a tool answer)
+/// keep the file and the line in separate fields. Write each such object as
+/// one `path:line:column: CODE message` line. Anything else stays as it is.
+fn findings_as_lines(text: &str) -> Option<String> {
+    fn walk(v: &Value, path: Option<&str>, out: &mut Vec<String>) {
+        match v {
+            Value::Array(a) => a.iter().for_each(|x| walk(x, path, out)),
+            Value::Object(o) => {
+                let own = ["path", "file", "unit"].iter().find_map(|k| o.get(*k)?.as_str());
+                let path = own.filter(|p| p.ends_with(".atto")).or(path);
+                let number = |k: &str| o.get(k).and_then(Value::as_u64);
+                if let (Some(p), Some(line)) = (path, number("line")) {
+                    let column = number("column").or(number("col")).map_or(String::new(), |c| format!(":{c}"));
+                    let word = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").replace('\n', " ");
+                    out.push(format!("{p}:{line}{column}: {} {}", word("code"), word("message")));
+                }
+                o.values().for_each(|x| walk(x, path, out));
+            }
+            // An MCP answer carries its JSON once more as text.
+            Value::String(s) if s.starts_with('{') => {
+                if let Ok(v) = serde_json::from_str(s) {
+                    walk(&v, path, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let values: Vec<Value> = serde_json::Deserializer::from_str(text).into_iter().collect::<std::result::Result<_, _>>().ok()?;
+    let mut out = Vec::new();
+    values.iter().filter(|v| v.is_object() || v.is_array()).for_each(|v| walk(v, None, &mut out));
+    (!out.is_empty()).then(|| out.join("\n"))
+}
+
 /// Map pasted output (a stack trace, compiler errors, a test log) to code.
 pub fn locate(ix: &Index<'_>, text: &str, limit: usize) -> Result<Value> {
     if text.len() > 256 * 1024 {
         return Err("paste at most 256 KiB".into());
     }
+    let lines = findings_as_lines(text);
+    let text = lines.as_deref().unwrap_or(text);
     let place = regex::Regex::new(r"([\w.+@~/\\-]+\.atto)(?::|\()(\d{1,9})(?:[:,]\s*(\d{1,9}))?").map_err(err)?;
     let named = regex::Regex::new(r"\b(?:at|in|fnc|function|method|actor)\s+`?([A-Za-z_]\w*(?:\.\w+)*)").map_err(err)?;
     let code = regex::Regex::new(r"\bE_[A-Z][A-Z0-9_]+\b").map_err(err)?;
