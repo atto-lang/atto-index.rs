@@ -76,6 +76,9 @@ USAGE
       against the source that printed them. Values are not stored.
   atto-index runs [RUN] | run-diff [BEFORE] [AFTER] | run-function FUNCTION [RUN]
       RUN is an ID, latest, last-good or last-failed.
+  atto-index races [TARGET] | races ingest REPORT.json   [--root DIR] [--db PATH] [--max N]
+      Races that `atto test --race` found; TARGET is an actor, Actor.field, file,
+      file:LINE or class. `atto test` stores its own report when there is an index.
   atto-index <tool> [ARGS...] [--db PATH] [--json]
       Run one query and print JSON. Tools and their positional args:
         resolve TARGET | describe TARGET | refs TARGET | callers TARGET [DEPTH]
@@ -747,6 +750,7 @@ fn run() -> Result<Value, String> {
     if matches!(raw.first().map(String::as_str), Some("runs" | "run-diff" | "run-function")) {
         return run_cli::ask(&raw);
     }
+    if raw.first().map(String::as_str) == Some("races") { return run_cli::races(&raw[1..]); }
     if raw.first().map(String::as_str) == Some("vector") { return vector_cli::run(&raw[1..]); }
     if matches!(raw.first().map(String::as_str), Some("diagnostics"|"errors-at"|"error")) {
         let request = match raw[0].as_str() {

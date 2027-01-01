@@ -88,6 +88,7 @@ fn fields(service: Service, name: &str) -> Option<&'static [Field]> {
             &[("message", Text, true), ("limit", Limit, false)]
         }
         (Service::Index, "atto_index_runs") => &[("run", Text, false), ("limit", Limit, false)],
+        (Service::Index, "atto_index_races") => &[("target", Text, false), ("limit", Limit, false)],
         (Service::Index, "atto_index_run_diff") => &[
             ("before", Text, false),
             ("after", Text, false),

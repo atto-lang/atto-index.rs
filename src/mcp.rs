@@ -151,6 +151,8 @@ pub fn tools() -> Value {
          "inputSchema": s(&[("before","string","Run ID or last-failed; default is the last good run of the same command"),("after","string","Run ID (default latest)"),("limit","integer","Max rows per list (default 50)")], &[])},
         {"name":"atto_index_run_function","description":"Did this function show up in the logs of a recorded run? Answers seen, not_seen (which does not prove it never ran) or cant_tell, with the reason.",
          "inputSchema": s(&[("target","string","Function name or Owner.method"),("run","string","Run ID, latest, last-good or last-failed (default latest)")], &["target"])},
+        {"name":"atto_index_races","description":"Race conditions that `atto test --race` or `--fuzz` made happen in compiled Atto programs: deadlocks, lost updates, stale decisions, messages lost at shutdown or to a full mailbox, results that depend on message order. Each has the source lines, the steps, both results, a schedule that repeats it, and whether it is open, fixed or from older source. Also lists which programs were tested and how completely.",
+         "inputSchema": s(&[("target","string","Actor, Actor.field, file.atto, file.atto:LINE or a class such as lost-update; omit for all"),("limit","integer","Max races (default 20)")], &[])},
         {"name":"atto_index_status","description":"Index freshness (stale/unindexed files when a root is known), rejected units, counts, compilers.",
          "inputSchema": s(&[], &[])},
     ])
@@ -309,6 +311,10 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
         "atto_index_runs" | "atto_index_run_diff" | "atto_index_run_function" => {
             let db = store.conn.path().filter(|p| !p.is_empty()).ok_or("runs need an index stored in a file")?;
             crate::runs::query(&crate::runs::path_beside(std::path::Path::new(db)), name, a)
+        }
+        "atto_index_races" => {
+            let db = store.conn.path().filter(|p| !p.is_empty()).ok_or("races need an index stored in a file")?;
+            crate::races::query(&crate::races::path_beside(std::path::Path::new(db)), Some(&store.conn), root, a)
         }
         "atto_index_actors" => ix.actors(a.get("name").and_then(Value::as_str)),
         "atto_index_impact" => {

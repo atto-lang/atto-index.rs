@@ -97,3 +97,39 @@ pub fn ask(raw: &[String]) -> Result<Value, String> {
     let db = db.unwrap_or_else(|| update::default_db(&root));
     query(&path_beside(&db), tool, &args)
 }
+
+const RACES: &str = "usage: atto-index races [TARGET] [--max N] | races ingest REPORT.json   [--root DIR] [--db PATH]";
+
+/// Stores a race report, or asks about the stored races.
+pub fn races(raw: &[String]) -> Result<Value, String> {
+    let mut words: Vec<&str> = Vec::new();
+    let (mut root, mut db, mut max) = (PathBuf::from("."), None, None);
+    let mut rest = raw.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--json" => {}
+            "--root" => root = PathBuf::from(rest.next().ok_or(RACES)?),
+            "--db" => db = Some(PathBuf::from(rest.next().ok_or(RACES)?)),
+            "--max" => max = Some(rest.next().and_then(|n| n.parse::<u64>().ok()).ok_or(RACES)?),
+            flag if flag.starts_with("--") => return Err(RACES.into()),
+            word => words.push(word),
+        }
+    }
+    let db = db.unwrap_or_else(|| update::default_db(&root));
+    let stored = atto_index::races::path_beside(&db);
+    if let ["ingest", report] = words[..] {
+        return atto_index::races::ingest(&stored, std::path::Path::new(report));
+    }
+    if words.len() > 1 || words == ["ingest"] {
+        return Err(RACES.into());
+    }
+    let mut args = json!({});
+    if let Some(target) = words.first() {
+        args["target"] = json!(target);
+    }
+    if let Some(max) = max {
+        args["limit"] = json!(max);
+    }
+    let index = if db.is_file() { Some(atto_index::store::Store::open_readonly(&db)?) } else { None };
+    atto_index::races::query(&stored, index.as_ref().map(|store| &store.conn), Some(&root), &args)
+}

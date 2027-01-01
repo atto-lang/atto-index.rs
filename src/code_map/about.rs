@@ -96,6 +96,13 @@ pub fn about(ix: &Index<'_>, target: &str, limit: usize) -> Result<Value> {
         v["implements"] = take(implements(ix, &s.name, false)?, limit);
         v["implementations"] = take(implements(ix, &s.name, true)?, limit);
     }
+    let owner = if s.callable() { parent(ix, &s)? } else { Some(s.clone()) };
+    if let Some(actor) = owner.filter(|o| matches!(o.kind.as_str(), "actor" | "supervisor")) {
+        let races = crate::races::of_actor(ix.conn, &actor.path, &actor.name)?;
+        if !races.is_empty() {
+            v["races"] = take(races, limit);
+        }
+    }
     finish(ix, v)
 }
 

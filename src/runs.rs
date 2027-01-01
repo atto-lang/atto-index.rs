@@ -436,7 +436,7 @@ fn succeeded(outcome: &str) -> bool {
 }
 
 /// Create an owner-only file, leaving an existing one alone.
-fn private_file(path: &Path) -> Result<bool> {
+pub(crate) fn private_file(path: &Path) -> Result<bool> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
