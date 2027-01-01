@@ -1,0 +1,1277 @@
+{
+ "corpus": "nodejs/node",
+ "labels": [
+  {
+   "fix": "897cec43c67d036f631e0538a8172a5a8f759611",
+   "causes": [
+    "4b9ba9b83390f351d4a9f32ffef7730f87b17d2b"
+   ],
+   "source": "stated",
+   "note": "fs: fix memory leak in WriteString"
+  },
+  {
+   "fix": "2e376184f27df759ecf84f2361c7921635aed00d",
+   "causes": [
+    "82bdf8fba2d3f197522e31ee49f3cc4f5f52bd53"
+   ],
+   "source": "stated",
+   "note": "fs: fix `createReadStream(\u2026, {end: n})` for non-seekable fds"
+  },
+  {
+   "fix": "6acb1a3df59222ae44e2848b76c91a72f7942360",
+   "causes": [
+    "1aa595e5bd64241451b3884d3029b9b9aa97c42d"
+   ],
+   "source": "stated",
+   "note": "process: fix reading zero-length env vars on win32"
+  },
+  {
+   "fix": "0812ebda88798e103498e78c8ae95497e0a4bad1",
+   "causes": [
+    "93eb68e6d23c66b85e8f79540500d5d9f0bbc396"
+   ],
+   "source": "stated",
+   "note": "http2: fix kUpdateTimer timer refresh"
+  },
+  {
+   "fix": "9f61c7038557de30d1d3618aa94d356c6a64b6cc",
+   "causes": [
+    "e8a26e783e2e33514d44d8b2725d5f048e1314ce"
+   ],
+   "source": "stated",
+   "note": "process: fix coverage generation"
+  },
+  {
+   "fix": "727339e9c276748d7b4efa066b72e05a1d60a4b9",
+   "causes": [
+    "90a43906ab5ca8bdf154fb7644d70da9e3acdf00"
+   ],
+   "source": "stated",
+   "note": "repl: fix util.inspect() coloring regression"
+  },
+  {
+   "fix": "df79b7d8214f61df1520c15f0b44d7ef7808d345",
+   "causes": [
+    "5886e204f04013879c00aca5ab653c16bef5befc"
+   ],
+   "source": "stated",
+   "note": "src: fix missing handlescope bug in inspector"
+  },
+  {
+   "fix": "662d803682a279508ff2f4434be50f5e268c260d",
+   "causes": [
+    "add4b0ab8cc0ec663cd4623e9032c14830873760"
+   ],
+   "source": "stated",
+   "note": "zlib: fix assert fail for bad write in object mode"
+  },
+  {
+   "fix": "8203ce8316358c91bce455bb0d309cb3b5289d15",
+   "causes": [
+    "727b2911eca9f00cb7fa6a5f4ee8a73c7e9c94f0"
+   ],
+   "source": "stated",
+   "note": "src: fix bad sizeof expression"
+  },
+  {
+   "fix": "421316dca17d72919a928f414af8d03e2f3a2476",
+   "causes": [
+    "70832bc3538d8b4e1c67ce8c49617c6e06fe3187"
+   ],
+   "source": "stated",
+   "note": "lib: fix version check in tick processor"
+  },
+  {
+   "fix": "e714c42eabb265d7f8a230de595eef12fddd58c9",
+   "causes": [
+    "ed8c89a07d159b72a2e351a76c92b8b6a15515bd"
+   ],
+   "source": "stated",
+   "note": "build: fix npm install with --shared"
+  },
+  {
+   "fix": "8e268c70dd5b5d98658544a5d46cd8d8d4b17481",
+   "causes": [
+    "c34ae48083b44f1da7be75c8d11abc9f3aa7ab19"
+   ],
+   "source": "stated",
+   "note": "test: fix common.PIPE path bug"
+  },
+  {
+   "fix": "d9d46e7757be0b76ab53c83e489e347511b10e97",
+   "causes": [
+    "af6af08482d2e7a4e20990bd67743e81a6be881c"
+   ],
+   "source": "stated",
+   "note": "src: fix windows-only build breakage"
+  },
+  {
+   "fix": "1403d28e7ded280e7582daa6e999164588d2234e",
+   "causes": [
+    "5723c4c5f06f1382cc7962c64f31a7f96ca8a668"
+   ],
+   "source": "stated",
+   "note": "tls: re-allow falsey option values"
+  },
+  {
+   "fix": "41a0dfcd97ade7b14625986df6c96876c5ec9071",
+   "causes": [
+    "727b2911eca9f00cb7fa6a5f4ee8a73c7e9c94f0"
+   ],
+   "source": "stated",
+   "note": "src: properly manage timer in cares ChannelWrap"
+  },
+  {
+   "fix": "85a5e5a1f29246f7386f43ea280f2fe0e6ad053a",
+   "causes": [
+    "dbfe8c4ea2fb30f7d3dc4f8e361e3059b0e1e50f"
+   ],
+   "source": "stated",
+   "note": "net: fix bytesWritten during writev"
+  },
+  {
+   "fix": "8cc8358ef74a2ac0d0a662383977c7c80c75ff94",
+   "causes": [
+    "53c88fa4111c05c3a4ad47c00eaa0fd7220b527a"
+   ],
+   "source": "stated",
+   "note": "tools: fix node args passing in test runner"
+  },
+  {
+   "fix": "53dae8383309b8d1a7ccdf81bbddd5e4e594b48d",
+   "causes": [
+    "c0bde73f1bbfedd4e77ddf87cf0bcec7bac9a61e"
+   ],
+   "source": "stated",
+   "note": "src: fix --abort_on_uncaught_exception arg parsing"
+  },
+  {
+   "fix": "6a1275dfec13960d182ada96752b30aac40e1e27",
+   "causes": [
+    "9d522225e7907b6cf631975b34f586984f698e33"
+   ],
+   "source": "stated",
+   "note": "src: add missing \"http_parser.h\" include"
+  },
+  {
+   "fix": "5ef6000afdd16f1c3a1f56cf64502f1f02c57fb4",
+   "causes": [
+    "aac79dfd78a20ac66d99a55f24ddf91f937a2388"
+   ],
+   "source": "stated",
+   "note": "src: don't call uv_run() after 'exit' event"
+  },
+  {
+   "fix": "7cd0d4f644e304d4c8239dca532ca4de50d981ba",
+   "causes": [
+    "4a86803f6005cc0b67a093fb852109b343cb8654"
+   ],
+   "source": "stated",
+   "note": "buffer: fix backwards incompatibility"
+  },
+  {
+   "fix": "3cf88a45e86f28dcc72c730adf4ead919ab882bd",
+   "causes": [
+    "be98f2691736e10053b9826fce42b0ab50604da7"
+   ],
+   "source": "stated",
+   "note": "test: add --use-bundled-ca to tls-cnnic-whitelist"
+  },
+  {
+   "fix": "9348f31c2aec996cf6cf7731244b2d76153440ea",
+   "causes": [
+    "a5f91ab230c574d561780b6867d00f06fcc1e4de"
+   ],
+   "source": "stated",
+   "note": "test: fix test-cli-syntax assertions on windows"
+  },
+  {
+   "fix": "9ff7ed23cd822dc810ddd99d63d4e2ca68635474",
+   "causes": [
+    "c5b07d4ec6de2cb362b887499e44655eaeb26cba"
+   ],
+   "source": "stated",
+   "note": "lib: fix event race condition with -e"
+  },
+  {
+   "fix": "99b27ce99a8bdd6bc733cde36a144a82cfea0b98",
+   "causes": [
+    "b610a4db1c2919f88711962f5797f25ecb1cd36b"
+   ],
+   "source": "stated",
+   "note": "url: prioritize toString when stringifying"
+  },
+  {
+   "fix": "0792d452e86e88e44dc77d983e9daad50fb2bbd0",
+   "causes": [
+    "98bb65f64117a3ab72a661e342a832ac2f10ec13"
+   ],
+   "source": "stated",
+   "note": "url: fix setting `url.search` to the empty string"
+  },
+  {
+   "fix": "833294f681db34dda78276f1f65dc9eb3badcd9e",
+   "causes": [
+    "b49b496a92118bf786176bc3c763a292b9bdff5d"
+   ],
+   "source": "stated",
+   "note": "async_wrap: clear destroy_ids vector"
+  },
+  {
+   "fix": "3295a7febad0502dd79ad9fdae4c0975d1fb271c",
+   "causes": [
+    "1aa595e5bd64241451b3884d3029b9b9aa97c42d"
+   ],
+   "source": "stated",
+   "note": "src: allow getting Symbols on process.env"
+  },
+  {
+   "fix": "9f779d351f6da185c2a36755b5dccb535d40b1de",
+   "causes": [
+    "34febfbf4dbe9a28cdc1e5423d7ed9b2bb2da45f"
+   ],
+   "source": "stated",
+   "note": "src: fix memory leak introduced in 34febfbf4"
+  },
+  {
+   "fix": "c5b07d4ec6de2cb362b887499e44655eaeb26cba",
+   "causes": [
+    "93a44d5228b2e1a885f6279f06c4175c174246be"
+   ],
+   "source": "stated",
+   "note": "lib: fix beforeExit not working with -e"
+  },
+  {
+   "fix": "3d9b379cd03b966a22a9bcbbbc49caa8e7acc248",
+   "causes": [
+    "69fc85dcb3ce6bcbd36cb2722fcea92b1177c922"
+   ],
+   "source": "stated",
+   "note": "inspector: fix request path nullptr dereference"
+  },
+  {
+   "fix": "8043ca79c556619741defe929d6a0c4b8e98922c",
+   "causes": [
+    "2e568d95bdd689494b163f1cfe8bbc38f32e45ed"
+   ],
+   "source": "stated",
+   "note": "streams: fix regression in `unpipe()`"
+  },
+  {
+   "fix": "6ef6d42cce8535aa3f25b07ede5942f74959033a",
+   "causes": [
+    "2996b5c975f58d61b6ef38e4fd70b32b02afa996"
+   ],
+   "source": "stated",
+   "note": "crypto: fix faulty logic in iv size check"
+  },
+  {
+   "fix": "79228300873595234df4fa7de81453622b393753",
+   "causes": [
+    "2a4b068acaa160a2d76ec5a3728e29ac6cdc715b"
+   ],
+   "source": "stated",
+   "note": "stream: fix `Writable` subclass instanceof checks"
+  },
+  {
+   "fix": "42158a03132568ce28cf94e73ba6b8039b208d5d",
+   "causes": [
+    "0ed8839a279ba2597ae9fc54517030b16116207d"
+   ],
+   "source": "stated",
+   "note": "timers: fix regression with clearImmediate()"
+  },
+  {
+   "fix": "774d737cdb9b66fe454fc1ee86fd39ed1d02299e",
+   "causes": [
+    "4b312387ead4ba11146b28b8ac05ed385919c4af"
+   ],
+   "source": "stated",
+   "note": "url: fix building when using --without-intl"
+  },
+  {
+   "fix": "2cc01da7f0f484c7cf8c98f3f8a9871ced377afc",
+   "causes": [
+    "15157c3c3d7594cefb7f5941cbe925657e7d88bd"
+   ],
+   "source": "stated",
+   "note": "repl: default useGlobal to true"
+  },
+  {
+   "fix": "ed3d8b13ee9a705d89f9e0397d9e96519e7e47ac",
+   "causes": [
+    "3546383cf0c9738019ecee88858b9f78c5202428"
+   ],
+   "source": "stated",
+   "note": "src: fix bad logic in uid/gid checks"
+  },
+  {
+   "fix": "c50e19220453039b08065f50eb2cd1713c402c4e",
+   "causes": [
+    "05d30d53965066583df352631226c6808558d960"
+   ],
+   "source": "stated",
+   "note": "src: fix memory leak in WriteBuffers() error path"
+  },
+  {
+   "fix": "da4c1c314d0b933810c03b368a9a3379b82481d3",
+   "causes": [
+    "5b8e1dabbc117b38c56f874f4e6d5b7e537cd3c1"
+   ],
+   "source": "stated",
+   "note": "src: fix use-after-return in zlib bindings"
+  },
+  {
+   "fix": "0c73c9fecef145d48e6a781dffad65c7ecd3add5",
+   "causes": [
+    "a766ebf5947215377ecb2b4415ad390c931c551e"
+   ],
+   "source": "stated",
+   "note": "src: fix --without-inspector build"
+  },
+  {
+   "fix": "6b48324363723dcd0e11444043b6c11f35d52ce2",
+   "causes": [
+    "54cc7212df320f1e489edf8dbeabb167a71cbe67"
+   ],
+   "source": "stated",
+   "note": "src: fix erroneous fallthrough in ParseEncoding()"
+  },
+  {
+   "fix": "3a3996315c39b377d19db03434acf27d1d83cb98",
+   "causes": [
+    "27e84ddd4e10cdb40d6e89d872277abe16830eb0"
+   ],
+   "source": "stated",
+   "note": "lib,src: reset zero fill flag on exception"
+  },
+  {
+   "fix": "572e28efa2e3cde78b5e7984b7760fd4c270f619",
+   "causes": [
+    "101dd1ed789175311ab22f9a32dfc480f127bc68"
+   ],
+   "source": "stated",
+   "note": "tools: fix regression in doctool"
+  },
+  {
+   "fix": "4f925dd1844f104e5a4e94ffc86783afcabeed82",
+   "causes": [
+    "3f69ea53fd800e1f884834e5d032dd89e58fa35c"
+   ],
+   "source": "stated",
+   "note": "tools: fix tools/doc/addon-verify.js regression"
+  },
+  {
+   "fix": "54dd7c38e507b35ee0ffadc41a716f1782b0d32f",
+   "causes": [
+    "b85a50b6da5bbd7e9c8902a13dfbe1a142fd786a"
+   ],
+   "source": "stated",
+   "note": "net: set ADDRCONFIG DNS hint in connections"
+  },
+  {
+   "fix": "0b1d89f35a43c27e4aa666c41defb39e586d39f2",
+   "causes": [
+    "89aeab901ac9e34c79be3854f1aa41f2a4fb6888"
+   ],
+   "source": "stated",
+   "note": "streams: support unlimited synchronous cork/uncork cycles"
+  },
+  {
+   "fix": "00c876dec54f9c515aeed78c75ce61a4e0206d95",
+   "causes": [
+    "21d66d621c5b1ce27498fcb1cb846fd34fce4234"
+   ],
+   "source": "stated",
+   "note": "src: fix ARRAY_SIZE() logic error"
+  },
+  {
+   "fix": "73fc4408703f20c314d9f799fa199280c4b89400",
+   "causes": [
+    "ebbbc5a790db6900653ad9c697c60861dc518589"
+   ],
+   "source": "stated",
+   "note": "buffer: fix buffer alignment restriction"
+  },
+  {
+   "fix": "3d3b45ae958f5bfc8cfdbdb30bcfd512a18740af",
+   "causes": [
+    "b212be08f62a48656c5befd8be0a82d691ea66e4"
+   ],
+   "source": "stated",
+   "note": "path: fix normalize for absolutes"
+  },
+  {
+   "fix": "66f4586dd031435984ed77837512531dfc4fe893",
+   "causes": [
+    "66fc8ca22b05036f88cf457873332e67f5b576b2"
+   ],
+   "source": "stated",
+   "note": "cluster: emit worker as first 'message' event arg"
+  },
+  {
+   "fix": "878bcd43f8f9d3ec0d3403cb1bbe1ba6201a6d84",
+   "causes": [
+    "27def4faf2fb0c759b7e8800f91627cbbca5fdba"
+   ],
+   "source": "stated",
+   "note": "querystring: check that maxKeys is finite"
+  },
+  {
+   "fix": "1e5a02628c50f9a1fc6b214aa0926769c03b7dd1",
+   "causes": [
+    "89f056bdf323a77a48997f14196b41ddf76f90b1"
+   ],
+   "source": "stated",
+   "note": "src: fix negative values in process.hrtime()"
+  },
+  {
+   "fix": "83524b3c186e2e1ba2975e3b009ec81b10b641ff",
+   "causes": [
+    "494227bb03df3fff4a59b58f86498ab262e7d46d"
+   ],
+   "source": "stated",
+   "note": "node: fix erroneously named function call"
+  },
+  {
+   "fix": "0b43c08f44f6927fb9325c18384314dd64e9624b",
+   "causes": [
+    "94b9948d634d488005281902a84abf18f5c43bd8"
+   ],
+   "source": "stated",
+   "note": "util: pass on additional error() args"
+  },
+  {
+   "fix": "213ede6ceef03079f2ca1a92dd006e92338a698a",
+   "causes": [
+    "ee72ee753118f2576bfd1ccf58fb2ff651e8bfb0"
+   ],
+   "source": "stated",
+   "note": "repl: fix require('3rdparty') regression"
+  },
+  {
+   "fix": "bde32f8a4d24cf5201b3178c275b1cda9d77003c",
+   "causes": [
+    "63644dd1cd6e6765b52f60d54b0f94f7c69a8f79"
+   ],
+   "source": "stated",
+   "note": "lib: fix undefined timeout regression"
+  },
+  {
+   "fix": "229a03f1bb779f27253d4934aa3a5c5d7072d345",
+   "causes": [
+    "1bc446863f9b44dfd40e8c49f489180d53cce80c"
+   ],
+   "source": "stated",
+   "note": "http_parser: do not dealloc during kOnExecute"
+  },
+  {
+   "fix": "921f2de6cf999b5a4663615e37967b4269d755fe",
+   "causes": [
+    "0af4c9ea7434e4f505dbe071357e4bc3b4ab2a8a"
+   ],
+   "source": "stated",
+   "note": "src: honor --abort_on_uncaught_exception flag"
+  },
+  {
+   "fix": "3b78b85426d1b8347a5c10219a86d38763593e01",
+   "causes": [
+    "74178a5682958d499896e0fa1af6bc0321ec1935"
+   ],
+   "source": "stated",
+   "note": "src: null env_ field from constructor"
+  },
+  {
+   "fix": "16f86d6c578ff7aec708c7d736558a199d290e9c",
+   "causes": [
+    "74178a5682958d499896e0fa1af6bc0321ec1935"
+   ],
+   "source": "stated",
+   "note": "buffer: always allocate typed arrays outside heap"
+  },
+  {
+   "fix": "9724047268afb96ba5435d98636ea745740fd12f",
+   "causes": [
+    "934bfe23a16556d05bfb1844ef4d53e8c9887c3d"
+   ],
+   "source": "stated",
+   "note": "timers: don't mutate unref list while iterating it"
+  },
+  {
+   "fix": "c95ca0ba5bd6ab16df1a0f375f5d2eb22cc98c46",
+   "causes": [
+    "75adde07f9a2de7f38a67bec72bd377d450bdb52"
+   ],
+   "source": "stated",
+   "note": "src: missing Exception::Error in node_http_parser"
+  },
+  {
+   "fix": "2d251e661a8c761e0c1bd809fdc6a29179950c00",
+   "causes": [
+    "5759722cfacf17cc79651c81801a5e03521db053"
+   ],
+   "source": "stated",
+   "note": "module: fix module preloading when cwd is ENOENT"
+  },
+  {
+   "fix": "a593cb7682df7e45550d1ebe26be310dc7bef6bd",
+   "causes": [
+    "1bbf8d0720a061e281718f9e6a542da4268160b8"
+   ],
+   "source": "stated",
+   "note": "src: don't use fopen() in require() fast path"
+  },
+  {
+   "fix": "60a974d200b8eeab2a92e0a68a8b2a98899f8e6d",
+   "causes": [
+    "e8734c034dde1ba11486627d09411531ec1de647"
+   ],
+   "source": "stated",
+   "note": "buffer: fix missing null/undefined check"
+  },
+  {
+   "fix": "ae731ec0fad423f4333d8194630ecd21a322739b",
+   "causes": [
+    "f29762f4dd5811464684f820286f1c90a694bdff"
+   ],
+   "source": "stated",
+   "note": "test: don't use arguments.callee"
+  },
+  {
+   "fix": "503b089dd86b8e165bfcd9815bebd3a579a1edb4",
+   "causes": [
+    "af249fa8a15bad8996187e73b480b30dcd881bad"
+   ],
+   "source": "stated",
+   "note": "net: don't throw on immediately destroyed socket"
+  },
+  {
+   "fix": "af249fa8a15bad8996187e73b480b30dcd881bad",
+   "causes": [
+    "1bef71747678c19c7214048de5b9e3848889248d"
+   ],
+   "source": "stated",
+   "note": "net: wrap connect in nextTick"
+  },
+  {
+   "fix": "9e890fe8b4da4c0eab922f1e0d0ce0f69015758a",
+   "causes": [
+    "3beb880716654dbb2bbb9e333758825172951775"
+   ],
+   "source": "stated",
+   "note": "crypto: fix VerifyCallback in case of verify error"
+  },
+  {
+   "fix": "873297753642e77fb556d13a0e4bc228f34171bd",
+   "causes": [
+    "5795e835a1021abdf803e1460501487adbac8d7c"
+   ],
+   "source": "stated",
+   "note": "tls: fix references to undefined `cb`"
+  },
+  {
+   "fix": "2a71f02988244b6299db8fe8ba3cc0491793acfc",
+   "causes": [
+    "80342f649d8df1f58c1e5ff222778749c1c539c1"
+   ],
+   "source": "stated",
+   "note": "tls: emit errors happening before handshake finish"
+  },
+  {
+   "fix": "76937051f852accd60c18b6a63277061d98d3909",
+   "causes": [
+    "b57cc51d8d3f4ad279591ae8fa6584ee22773b97"
+   ],
+   "source": "stated",
+   "note": "os: refine tmpdir() trailing slash stripping"
+  },
+  {
+   "fix": "1b22bad35fa461d59a1640fc429952181300aa35",
+   "causes": [
+    "fd90b33b94e6ce64fde193deca2e2aa6c774f558"
+   ],
+   "source": "stated",
+   "note": "build: fix logic for shared library flags"
+  },
+  {
+   "fix": "cca5efb086b0c9d0e78be3ce0b9690f16e6f0ad9",
+   "causes": [
+    "0d051238be2e07e671d7d9f4f444e0cc1efadf1b"
+   ],
+   "source": "stated",
+   "note": "timers: don't close interval timers when unrefd"
+  },
+  {
+   "fix": "36f017afaf034ff858b86ad0655032b229d9c8f8",
+   "causes": [
+    "2db758c562b4e480acc2d1a654e2c471a653a039"
+   ],
+   "source": "stated",
+   "note": "js2c: fix module id generation on windows"
+  },
+  {
+   "fix": "999fbe9d96cbdff9cd69f0d23c6671dc0d7f3e9e",
+   "causes": [
+    "671fbd5a9de03c5ede968ef6c6b365965a546a55"
+   ],
+   "source": "stated",
+   "note": "test: fix crypto-binary-default bad crypto check"
+  },
+  {
+   "fix": "c9aec2b7167a08dc88141fbe3be1c498f8c5b061",
+   "causes": [
+    "422d3c93bc7391e105cfb4363011088c27ec86a6"
+   ],
+   "source": "stated",
+   "note": "querystring: fix broken stringifyPrimitive"
+  },
+  {
+   "fix": "a89f5c21562fe75b083a270090eadfbe318e5954",
+   "causes": [
+    "85a92a37ef76059a4733c8e9462ff8da733dfb9e"
+   ],
+   "source": "stated",
+   "note": "querystring: parse numbers correctly"
+  },
+  {
+   "fix": "528d8786ff75ab2a88e6bd0d4980cef96bdacb26",
+   "causes": [
+    "d2b80b8a60bf1e966a4091e62bb603fb825a6ada"
+   ],
+   "source": "stated",
+   "note": "src: fix memory leak in fs.writeSync error path"
+  },
+  {
+   "fix": "506c7fd40b5d9fbdc965e1e2da948589ec3ca246",
+   "causes": [
+    "b5f25a963cada60ada3230124585ad1fc9a1ad7a"
+   ],
+   "source": "stated",
+   "note": "test: fix infinite spawn cycle in stdio test"
+  },
+  {
+   "fix": "d0b0bb4ae00f596042bebe1ae61ae685bfbebf7d",
+   "causes": [
+    "d75fecf6fd7a1ef9d3d84a70ab832e7c062f5880"
+   ],
+   "source": "stated",
+   "note": "dtrace: fix removal of unused probes"
+  },
+  {
+   "fix": "e9eb2ec1c491e82dda27fe07d0eaf14ff569351b",
+   "causes": [
+    "56668f54d11225b0bcdf93dc2fba846febdbb19f"
+   ],
+   "source": "stated",
+   "note": "process: fix regression in unlistening signals"
+  },
+  {
+   "fix": "e2558f02dfb671fc74f5768d4401a826efb5c117",
+   "causes": [
+    "3ac494195319efb9c923c0ee89b6e0f2617d53ef"
+   ],
+   "source": "stated",
+   "note": "net: fix error details in connect()"
+  },
+  {
+   "fix": "01736ddc0082572d28205ff97525a3b2418a0e4d",
+   "causes": [
+    "c80f8fa8f108d8db598b260ddf26bafd2ec8a1f8"
+   ],
+   "source": "stated",
+   "note": "process: reintroduce ares to versions"
+  },
+  {
+   "fix": "dd260d21521082fdc6d70da851e826b440b46b44",
+   "causes": [
+    "edaf7af30bddef699ea68726fedd7a28d1dc999a"
+   ],
+   "source": "stated",
+   "note": "test: fix `make test-addons` target"
+  },
+  {
+   "fix": "a1e54d6fb72ef0e0d3aab9ed2bf88d60a4a419d9",
+   "causes": [
+    "61204720361824881aefd64f5bccda7d7be6617a"
+   ],
+   "source": "stated",
+   "note": "url: fix parsing of ssh urls"
+  },
+  {
+   "fix": "9f45799dd249878de8827d911a8e01bebcb4e4ba",
+   "causes": [
+    "e1fe270fd7788836b562cf0ddf179584c2ec9bdf"
+   ],
+   "source": "stated",
+   "note": "build: fix `process.platform`"
+  },
+  {
+   "fix": "b5c9dcb6d73d97eb2763e368c693da4a62b2f362",
+   "causes": [
+    "b636ba8186d191c52ee36f2f2b1aebbbb4d95575"
+   ],
+   "source": "stated",
+   "note": "win,test: fix test-process-active-wraps.js"
+  },
+  {
+   "fix": "93533e98f76c2c9e577af3352b4eb709791f4d1e",
+   "causes": [
+    "1183ba47dfc2bc8b39f0c10d8dc9e9299a4470bf"
+   ],
+   "source": "stated",
+   "note": "src: fix windows build error"
+  },
+  {
+   "fix": "a60056df3cad2867d337fc1d7adeebe66f89031a",
+   "causes": [
+    "a38b9178215ae1e408e4218c26733f904d16bc5a"
+   ],
+   "source": "stated",
+   "note": "src: fix addon loader regression"
+  },
+  {
+   "fix": "78a7dc2b8f123f15be1a3ad05e1cb5b480983881",
+   "causes": [
+    "36777d2a5f4f8da938edf9290fb74e381bfdb644"
+   ],
+   "source": "stated",
+   "note": "module: fix regression in require ../"
+  },
+  {
+   "fix": "0fbe528243803b55188210d63fdb64a23f1c36aa",
+   "causes": [
+    "691d55fecaa5b15a5df25a4b9950585f82fade51"
+   ],
+   "source": "stated",
+   "note": "build: fix dtrace-enabled build on os x"
+  },
+  {
+   "fix": "a38b9178215ae1e408e4218c26733f904d16bc5a",
+   "causes": [
+    "c131c1f92043ed8cfaf7474178d54c7bc4a74226"
+   ],
+   "source": "stated",
+   "note": "node.cc: fix bad assert"
+  },
+  {
+   "fix": "b4d6203b3800327673a784bc41faaf8af6a0f0c9",
+   "causes": [
+    "e24fa83e69194f05999c4d559482ca87dda2af44"
+   ],
+   "source": "stated",
+   "note": "path: path.normalize no longer lower-cases drive letters"
+  },
+  {
+   "fix": "e13663d647d036d49872b7ab99a5fb7b9d9268df",
+   "causes": [
+    "f674b09f40d22915e15b6968aafc5d25ac8178a2"
+   ],
+   "source": "stated",
+   "note": "src: network interface names are UTF-8 encoded"
+  },
+  {
+   "fix": "7c3c51b8ff3d41a2714e6d3a1379f2357b5bebc7",
+   "causes": [
+    "4c9b30db675ba3094a733e2691e968b658105334"
+   ],
+   "source": "stated",
+   "note": "buffer: fix map and set parent to undefined"
+  },
+  {
+   "fix": "5086d6ef94d1ce2b67193781052be84bb6913e63",
+   "causes": [
+    "6ea5d1673145a8e8c554035f88f15ce4610be0fd"
+   ],
+   "source": "stated",
+   "note": "dns: throw if hostname is not string or falsey"
+  },
+  {
+   "fix": "807acf7f9871c6ee25915e7e159c9ea8b168028b",
+   "causes": [
+    "931cbc175f7664d785e6a59642b07471851826fb"
+   ],
+   "source": "stated",
+   "note": "src: require EventEmitter via NativeModule"
+  },
+  {
+   "fix": "6ea5d1673145a8e8c554035f88f15ce4610be0fd",
+   "causes": [
+    "e643fe4c4b79f2683914c6435f7166fc6be9f1a7"
+   ],
+   "source": "stated",
+   "note": "dns: always set variable family in lookup()"
+  },
+  {
+   "fix": "b5175003bca45e23bd20d9559096dafda3e0ad7c",
+   "causes": [
+    "3ae0b17c76f693dd2e68a46f78c7dc7f595b33c6"
+   ],
+   "source": "stated",
+   "note": "repl: fix multi-line input"
+  },
+  {
+   "fix": "4cd522d15796ac558a2be8c623ed3fc1d7dfe3a0",
+   "causes": [
+    "41b75ca9263f368db790fbdcc3963bb1a8c5cb7e"
+   ],
+   "source": "stated",
+   "note": "cluster: restore v0.10.x setupMaster() behaviour"
+  },
+  {
+   "fix": "4394c8a9b3889436fa957ea52955936a2640407b",
+   "causes": [
+    "e87ceb2b427a9b51a55af5898c2ef24b4cc08af2"
+   ],
+   "source": "stated",
+   "note": "smalloc: rework double free bug fix"
+  },
+  {
+   "fix": "e87ceb2b427a9b51a55af5898c2ef24b4cc08af2",
+   "causes": [
+    "ce04c726a31cd13be131915b1c8b8bc7a00a4d24"
+   ],
+   "source": "stated",
+   "note": "src: fix up smalloc weak persistent usage"
+  },
+  {
+   "fix": "2ca4d9d662f638beb1ac99856848a1ac08ba0997",
+   "causes": [
+    "3da36fe00e5d85414031ae812e473f16629d8645"
+   ],
+   "source": "stated",
+   "note": "net: fix listening on FDs on Windows"
+  },
+  {
+   "fix": "440b9e2245740af0168cf27c1af6bc681bbe5754",
+   "causes": [
+    "75adde07f9a2de7f38a67bec72bd377d450bdb52"
+   ],
+   "source": "stated",
+   "note": "src: node.cc use isolate->ThrowException"
+  },
+  {
+   "fix": "56ebf308dc9a641dbe432b38d7df257ffec855d5",
+   "causes": [
+    "828f14556e0daeae7fdac08fceaa90952de63f73"
+   ],
+   "source": "stated",
+   "note": "node: clear nextTickQueue when using domains"
+  },
+  {
+   "fix": "9be6470b534a9da0c93878fa87e6f9574a57acaf",
+   "causes": [
+    "2876141c4292791bc12c0b8701dbcc366dde7297"
+   ],
+   "source": "stated",
+   "note": "windows: fix dns lookup of localhost with ipv6"
+  },
+  {
+   "fix": "515607a740222f9a9d25009b739bcd572720b793",
+   "causes": [
+    "691b9ebc8c99acce9e8a57373b2b0daae3eadba0"
+   ],
+   "source": "stated",
+   "note": "fs: make fs.watch() non-recursive by default"
+  },
+  {
+   "fix": "406846fcc5193b587d724e0d9a516b581458d499",
+   "causes": [
+    "c79d5163e530892c62b08d8b814b588220c26ec8"
+   ],
+   "source": "stated",
+   "note": "zlib: fix write request reference counting"
+  },
+  {
+   "fix": "b011811a9ffec89721e6486e263e68db17546699",
+   "causes": [
+    "168a5557803b40b4930c3b4f9587b67a6d566b13"
+   ],
+   "source": "stated",
+   "note": "fs: fix fs.truncate() file content zeroing bug"
+  },
+  {
+   "fix": "60a1dbddd2a4f6341c0fbc26e3fcdf3f16bcbbe8",
+   "causes": [
+    "9ef9a9dee54a464a46739b14e8a348bec673c5a5"
+   ],
+   "source": "stated",
+   "note": "debugger: repeat last command"
+  },
+  {
+   "fix": "03738183c74d0be43846f96562cb89dce929a953",
+   "causes": [
+    "756b6222956b5d25b2e7db81f4e79033a3a4d20e"
+   ],
+   "source": "stated",
+   "note": "dns: fix c-ares error reporting regression"
+  },
+  {
+   "fix": "a0f79867dcc4e58e0753af0644759025ad6e9749",
+   "causes": [
+    "756b6222956b5d25b2e7db81f4e79033a3a4d20e"
+   ],
+   "source": "stated",
+   "note": "src: initialize c-ares task list on env init"
+  },
+  {
+   "fix": "00a1d3633c3ed71977a981105de189915eb70e6d",
+   "causes": [
+    "01f3b468a917ba89c3deab0e5f90e3f37f3dc169"
+   ],
+   "source": "stated",
+   "note": "benchmark: Fix execArgv handling"
+  },
+  {
+   "fix": "bc28acdd029687d24004f69f98617c7e171ca173",
+   "causes": [
+    "3a2f273bd73bc94a6e93f342d629106a9f022f2d"
+   ],
+   "source": "stated",
+   "note": "buffer: fix regression in Buffer(buf) constructor"
+  },
+  {
+   "fix": "e772a7deaf8e495160d9d3238387834b0871c434",
+   "causes": [
+    "8e29ce9f13f7e4b6c0296325287c05f78ff22ce0"
+   ],
+   "source": "stated",
+   "note": "build: fix --without-ssl build"
+  },
+  {
+   "fix": "015ec05272cf9742bcfaea1f8884e81c31285f5f",
+   "causes": [
+    "ed806385bfd6d7d0e7e31b49586a78dd33d82d37"
+   ],
+   "source": "stated",
+   "note": "src: fix process.getuid() return value"
+  },
+  {
+   "fix": "d74932e51837f87ef57c44204ccab2c3c2f05fa1",
+   "causes": [
+    "35e0d60d0cc654d88f05de6229ef7913bf2ba5e1"
+   ],
+   "source": "stated",
+   "note": "buffer: revert length and parent check"
+  },
+  {
+   "fix": "0181fee411e217236c4ec0bf22c61466df5a56b5",
+   "causes": [
+    "9b3de60d3537df657e75887436a5b1df5ed80c2d"
+   ],
+   "source": "stated",
+   "note": "build: don't enable --gc-sections on sunos"
+  },
+  {
+   "fix": "3c7945bda10567af23daf5302842d99d4f9f3db0",
+   "causes": [
+    "e0519ace315c7ce14278d5eaab8d1d72a0a0a054"
+   ],
+   "source": "stated",
+   "note": "net: Do not destroy socket mid-write"
+  },
+  {
+   "fix": "acbdabb74b1b8484671fd3c44cd9eb9a7ea11f41",
+   "causes": [
+    "707863c1fb13dacb48811b55801cdc83a4726904"
+   ],
+   "source": "stated",
+   "note": "configure: fix cross-compilation host_arch_cc()"
+  },
+  {
+   "fix": "4bb4f734b3dc3cd42ffd7c5d128fec2abd6b97dd",
+   "causes": [
+    "0bba59028381c146b90411d43425a18415d85f98"
+   ],
+   "source": "stated",
+   "note": "src: unexport node_isolate"
+  },
+  {
+   "fix": "f59ab10a6415e7dce7a6c3b6e734c213298ec205",
+   "causes": [
+    "64fc34b27005229487faba1c43ffdfa08ca4f982"
+   ],
+   "source": "stated",
+   "note": "buffer, crypto: fix default encoding regression"
+  },
+  {
+   "fix": "21bd45676390fd21ffa7c3cca91af4ad37ed3e5c",
+   "causes": [
+    "9352c1988574cbbc8649115007200315d8f79578"
+   ],
+   "source": "stated",
+   "note": "child_process: fix handle delivery"
+  },
+  {
+   "fix": "85e4fc4306055656f0acab0052ae6da73bfbeb1f",
+   "causes": [
+    "ddf4d1a32a404ee3789bc17276702bb5536b03f6"
+   ],
+   "source": "stated",
+   "note": "build: Makefile should respect configure --prefix"
+  },
+  {
+   "fix": "92023b4b37ad9bd1609b2dd2a13680dafc429f75",
+   "causes": [
+    "332fea5ac1816e498030109c4211bca24a7fa667"
+   ],
+   "source": "stated",
+   "note": "dgram: fix no address bind()"
+  },
+  {
+   "fix": "c93af860a079654becb3b1d06184ab7428dedffb",
+   "causes": [
+    "049903e333f843d7587e7c40845a7d51ea5955f8"
+   ],
+   "source": "stated",
+   "note": "stream: call write cb before finish event"
+  },
+  {
+   "fix": "2b5bc8e0d60209679d6b17de97e1f8ef29434aa4",
+   "causes": [
+    "77ed12fe7a16d3d97d637512db109f4273711bec"
+   ],
+   "source": "stated",
+   "note": "install: don't install man page twice"
+  },
+  {
+   "fix": "4231dab39f8d3769196fefede15e048f3ca09300",
+   "causes": [
+    "9901b69c8e372f39d6214fc0254b6465c4f329dc"
+   ],
+   "source": "stated",
+   "note": "crypto: fix base64 padding regression"
+  },
+  {
+   "fix": "7f303707d5bc43dba1d4b6cb9baa082cd40cf1cb",
+   "causes": [
+    "a77c29a0f981451dec3430d1e46bc77518e30ead"
+   ],
+   "source": "stated",
+   "note": "test: Fix regression in tls test"
+  },
+  {
+   "fix": "14a424505151486c5b58be4932e801fff8606e67",
+   "causes": [
+    "c4454d2efc144ed0ba2d1d8d3585932e58b869ae"
+   ],
+   "source": "stated",
+   "note": "net: don't suppress ECONNRESET"
+  },
+  {
+   "fix": "a6c18472cd31c1367dd85ca0d864b1136027811b",
+   "causes": [
+    "7e1cf84c9efd491d72b25968a70656458ecb6b7c"
+   ],
+   "source": "stated",
+   "note": "stream: Don't stop reading on zero-length decoded output"
+  },
+  {
+   "fix": "e26622bd18fc86033cea393125cad49c577b524b",
+   "causes": [
+    "b43e544140ccf68580c02e71c56d19b82e1e1d32"
+   ],
+   "source": "stated",
+   "note": "stream: Correct Transform class backpressure"
+  },
+  {
+   "fix": "2dd373894f76f768a72c9c08096c2598c0b8485b",
+   "causes": [
+    "9fe3734f15c822d6efc5d0e07d2a9dfd41632d7c"
+   ],
+   "source": "stated",
+   "note": "typed arrays: fix DataView endianness regression"
+  },
+  {
+   "fix": "d76eacd4e618d60714f2dd568d45bd6cd96019b6",
+   "causes": [
+    "8bf0c15a5b21755c4c66b54f5aad16e81a416c13"
+   ],
+   "source": "stated",
+   "note": "http: Handle end only when stream is not dumped"
+  },
+  {
+   "fix": "5fba3b85c5a50b6b8c9061d951dc09da8a221d40",
+   "causes": [
+    "168a5557803b40b4930c3b4f9587b67a6d566b13"
+   ],
+   "source": "stated",
+   "note": "fs: fix ReferenceError in truncateSync()"
+  },
+  {
+   "fix": "b2648934f013ccdf1a15bb74a5480d5a42a97943",
+   "causes": [
+    "202df30aabc78fa571cf77ad93146b3c4d99fc6e"
+   ],
+   "source": "stated",
+   "note": "build: unbreak ustack on smartos"
+  },
+  {
+   "fix": "a0add919873d6af805f3d70da57600f49a8f8cb3",
+   "causes": [
+    "f78ce087ba195540c8293f57a0a774c1de9e19bb"
+   ],
+   "source": "stated",
+   "note": "build: detect cc version with -dumpversion"
+  },
+  {
+   "fix": "c393853b4e04e0aae3b12f74ce2a06b482aea2e4",
+   "causes": [
+    "c9676c9147e088171e60b1977ac239ded4f327df"
+   ],
+   "source": "stated",
+   "note": "build: Set strict_aliasing on SunOS always"
+  },
+  {
+   "fix": "45b772d8cb3fb2c3a4a07f30056879bc054ee627",
+   "causes": [
+    "40b7302af84be97993c0b17432b331466e99f67c"
+   ],
+   "source": "stated",
+   "note": "fs.readFile: Emit 'close' if we don't expect a close later"
+  },
+  {
+   "fix": "1a9799864481c789950388b3c344110ff923e30a",
+   "causes": [
+    "19fd5301bf45b7055d090b6132aef7c833f29248"
+   ],
+   "source": "stated",
+   "note": "process: fix process.title setter"
+  },
+  {
+   "fix": "4053c01b53f6345b33ac1f377eb9f8d6a84a8b65",
+   "causes": [
+    "26bfb6bea45348d6aaa213b4ee38ac002c429394"
+   ],
+   "source": "stated",
+   "note": "First arg to fs.fchown is an int, not a string"
+  },
+  {
+   "fix": "09c296b44daedfd2b5da3a46120507ed7bd198e0",
+   "causes": [
+    "840229a8251955d2b791928875f36d35127dcad0"
+   ],
+   "source": "stated",
+   "note": "debugger: fix --debug-brk"
+  },
+  {
+   "fix": "8bd80f49117d6a772584a8d93dface0fb31ad931",
+   "causes": [
+    "4a899c92742583ca9e0bb7d16e09a66b08c9d033"
+   ],
+   "source": "stated",
+   "note": "fix test-sys for hash randomization"
+  },
+  {
+   "fix": "d8c178bc16295b11c445b6f25432e549ef624e77",
+   "causes": [
+    "348d8cd04abb8b38e5c308df8c393751467b354f"
+   ],
+   "source": "stated",
+   "note": "timers: fix performance regression"
+  },
+  {
+   "fix": "bb8f73419c27e05f65eb39655ae04bae3b815628",
+   "causes": [
+    "10d92b3dcd8dbe4e3fe7cce90f7e792fec3364d0"
+   ],
+   "source": "stated",
+   "note": "Fix make targets so they detect changes"
+  },
+  {
+   "fix": "0e8a55d2a22b88dc3b9b0165f344602b0fa8c977",
+   "causes": [
+    "de09168e5a3a1d8b18f73d79ea750074aa80e064"
+   ],
+   "source": "stated",
+   "note": "tls: does not emit 'end' from EncryptedStream"
+  },
+  {
+   "fix": "197628846dd4c9a281b60fc8a18cb4059511367d",
+   "causes": [
+    "65c27638ec6195b0a5d35f47bceec5777e7ca551"
+   ],
+   "source": "stated",
+   "note": "win: link to psapi.lib"
+  },
+  {
+   "fix": "bca6e35b2b533ce220376d5db43893e14bb8dbf3",
+   "causes": [
+    "4ab5476e89266194d82215214a1a870c9b79e295"
+   ],
+   "source": "stated",
+   "note": "Don't always enable debug on startup"
+  },
+  {
+   "fix": "1b3ebc32d7f64cf7a8b8a9cfc315d30bb74c04f6",
+   "causes": [
+    "09ee29318f32fdbe68d04188795bb6c760f4835c"
+   ],
+   "source": "stated",
+   "note": "Fix test-net-stream.js"
+  },
+  {
+   "fix": "f2dd8dd2b96c58e2c1a4b867c67355e674bbdd89",
+   "causes": [
+    "75db1995b6529cb71513a45299e2ba742e7afde9"
+   ],
+   "source": "stated",
+   "note": "Fix test/message/undefined_reference_in_new_context"
+  },
+  {
+   "fix": "f71e4d8b431f53dc68d729b8eae3c610663e06de",
+   "causes": [
+    "f9f0e5c75c6a6fa32dd91f242c7463d467f6dcd4"
+   ],
+   "source": "stated",
+   "note": "Fix process.assert problem"
+  },
+  {
+   "fix": "ebe2721cbfdb2a9b7ed177d45b3c7eed92f18837",
+   "causes": [
+    "b29f78772ec183b4e4aee0f67f95c599a7d8060b"
+   ],
+   "source": "stated",
+   "note": "Don't use sys.debug, it gets preprocessed out"
+  },
+  {
+   "fix": "55ab9b4541b2507f4e5491dd07437fab10867425",
+   "causes": [
+    "3bb7ad6fea42545e9d84ba5cbef8b48e470790fc"
+   ],
+   "source": "stated",
+   "note": "Bug fix for deep process.mixin array handling"
+  },
+  {
+   "fix": "490cac0d7e9b455de74eb6038e555a60a2fafe13",
+   "causes": [
+    "80ace36e4cb287c36b44c6b986c5e5dea2b1c825"
+   ],
+   "source": "stated",
+   "note": "Fix Promise.wait() for fired promises"
+  },
+  {
+   "fix": "0981e7f663c9f6cfbccb49aa2956df499a63e60d",
+   "causes": [
+    "bfa36136dac787793bc5106da57cccbb8db1ce14"
+   ],
+   "source": "stated",
+   "note": "Fix test-readdir.js"
+  },
+  {
+   "fix": "d1a13bdd35e6a404b15d229fefdb361ac43a5d81",
+   "causes": [
+    "8eb1294f87ca9e82c66d124762bd33430686108c"
+   ],
+   "source": "stated",
+   "note": "Fix default encoding for outgoing HTTP messages"
+  },
+  {
+   "fix": "733ee426dcb6a2d3a8210b9d283cc6d85ffc1f17",
+   "causes": [
+    "afd9e714d3937288de51116a45234c1e86a9444f"
+   ],
+   "source": "stated",
+   "note": "Fix slowness in debug run of test-tcp-many-clients"
+  }
+ ]
+}

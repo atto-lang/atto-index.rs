@@ -1,0 +1,30 @@
+{
+ "corpus": "atto-lang/atto-source.llvm",
+ "labels": [
+  {
+   "fix": "4c7e677cafe4087ed2b0b6fec43bf847e5655d53",
+   "causes": [
+    "77825982279ca4f0dc9e96c43d5c841fc9498942",
+    "c6bef9c1b482b780fc85828b237e095ba6833fad"
+   ],
+   "source": "stated",
+   "note": "fix: repair merge damage that broke the main build"
+  },
+  {
+   "fix": "e03f3f65fe7307a77faa4a93b37742746cd28f50",
+   "causes": [
+    "9b5cd5f01fb1cc23a9d92ad5be9ddb606e690e2b"
+   ],
+   "source": "stated",
+   "note": "fix(ci): repair broken affine pin workflow and compare receipt counts"
+  },
+  {
+   "fix": "0a78628d5b39a5592b5a90cca846ae1747e6b0cf",
+   "causes": [
+    "26b841f3f92dea2be5197691bc8628f33fceb77d"
+   ],
+   "source": "stated",
+   "note": "Fix the GCC build of the borrow report target"
+  }
+ ]
+}

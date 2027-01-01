@@ -1,0 +1,13 @@
+{
+ "corpus": "atto-lang/atto-source.forge",
+ "labels": [
+  {
+   "fix": "a4da5ce3f8c17264ed91fba98aaefdcd1031f2f9",
+   "causes": [
+    "2fcf7c10119735509afbc9cde5593cbbf3212301"
+   ],
+   "source": "stated",
+   "note": "fix: repair the three failing Forge tests on main"
+  }
+ ]
+}

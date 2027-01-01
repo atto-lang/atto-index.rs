@@ -1,0 +1,37 @@
+{
+ "corpus": "atto-lang/atto-source.cranelift",
+ "labels": [
+  {
+   "fix": "01abe5726d4bd7c6b283eb8524bdbdd6aa228c74",
+   "causes": [
+    "5e1c51cde8b87e81cf6e204e0d6010c23a14211e"
+   ],
+   "source": "stated",
+   "note": "fix: restore format and clippy gates on main"
+  },
+  {
+   "fix": "1fb289da1c1d592bea59cc4647c0283157c4cc5b",
+   "causes": [
+    "507fb23d079daa070fd5aee7f4591297ad928998"
+   ],
+   "source": "stated",
+   "note": "fix(test): repair Rust 2024 lifecycle witness parsing and formatting"
+  },
+  {
+   "fix": "da5ecd1c04f936c448425809555841be02c23cb8",
+   "causes": [
+    "6e0dac0cea90555bfc959e14c3cb3b1004ce0412"
+   ],
+   "source": "stated",
+   "note": "fix(cranelift): handle terminal value-block contract case correctly"
+  },
+  {
+   "fix": "1b6666f1b7a0791956644ae16d9c362db9a4d979",
+   "causes": [
+    "f3acf27fc2af85662b295cd5d8698dec1aded8e1"
+   ],
+   "source": "stated",
+   "note": "Repair main native all-target test and strict CI gates"
+  }
+ ]
+}

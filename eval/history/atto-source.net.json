@@ -1,0 +1,13 @@
+{
+ "corpus": "atto-lang/atto-source.net",
+ "labels": [
+  {
+   "fix": "55b18d17674d5441d084494986fbec3e0dae7b5b",
+   "causes": [
+    "06050c1b6399ed11056dc48e5d8ed8d1b4367cf6"
+   ],
+   "source": "stated",
+   "note": "fix: repair stale .NET gates and checked-source XOR emission"
+  }
+ ]
+}
