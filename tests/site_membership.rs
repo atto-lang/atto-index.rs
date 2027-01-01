@@ -1,4 +1,4 @@
-use atto_index::{coverage::manifest_report, dependency_store::{capture_fact_digest, capture_site_snapshot, site_membership}, facts, ingest::{PreparedUnit, apply_refresh_with_identity}, store::Store, update::hex_sha256};
+use atto_index::{coverage::manifest_report, dependency_store::{capture_fact_digest, capture_site_snapshot, site_membership, site_pins}, facts, ingest::{PreparedUnit, apply_refresh_with_identity}, store::Store, update::hex_sha256};
 
 fn fixture(site: &str) -> Store {
     let mut unit = facts::parse(include_str!("fixtures/pay.jsonl")).unwrap();
@@ -52,4 +52,29 @@ fn exported_manifest_material_preserves_existing_digest_and_pins() {
     assert!(site_membership(&b, &pins.manifest_sha256, &pins.facts_sha256, &pins.config_sha256,
         "src/pay.atto", "calculate_tax/1/site/0").is_err());
     assert!(capture_site_snapshot(&Store::open_memory().unwrap()).is_err());
+}
+
+#[test]
+fn site_pins_bind_sites_and_sources_to_one_snapshot() {
+    let (a, b) = (fixture("calculate_tax/1/site/0"), fixture("calculate_tax/1/site/1"));
+    let pins = capture_site_snapshot(&a).unwrap();
+    let report = site_pins(&a, &["src/pay.atto"]).unwrap();
+    assert_eq!(report["schema"], "atto-index-site-pins-v1");
+    assert_eq!((report["manifest_sha256"].as_str(), report["facts_sha256"].as_str(), report["config_sha256"].as_str()),
+        (Some(pins.manifest_sha256.as_str()), Some(pins.facts_sha256.as_str()), Some(pins.config_sha256.as_str())));
+    let unit = &report["units"]["src/pay.atto"];
+    assert_eq!(unit["source_sha256"], hex_sha256(include_bytes!("fixtures/src/pay.atto")));
+    // The listed sites are exactly the members.
+    let sites = |report: &serde_json::Value| report["units"]["src/pay.atto"]["sites"].as_array().unwrap().iter()
+        .map(|s| s.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert!(sites(&report).contains(&"src/pay.atto::calculate_tax/1/site/0".into()));
+    for site in sites(&report) {
+        let (path, local) = site.split_once("::").unwrap();
+        assert!(site_membership(&a, &pins.manifest_sha256, &pins.facts_sha256, &pins.config_sha256, path, local).unwrap());
+    }
+    let other = site_pins(&b, &["src/pay.atto"]).unwrap();
+    assert!(other["facts_sha256"] != report["facts_sha256"] && sites(&other) != sites(&report));
+    for units in [&[][..], &["src/other.atto"], &["../pay.atto"], &["src/pay.atto", "src/other.atto"]] {
+        assert!(site_pins(&a, units).is_err(), "{units:?}");
+    }
 }

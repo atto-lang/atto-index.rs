@@ -64,6 +64,9 @@ USAGE
       Compare declared full position-free facts against exact source bytes.
   atto-index ingest FACTS.jsonl... [--db PATH] [--source FILE]
       Ingest atto-index-facts-v1 files produced by `attoc --index`.
+  atto-index site-pins UNIT... [--db PATH]
+      For a tool that binds probes to this index: its manifest, facts and
+      compiler digests, and the source digest and statement sites of each UNIT.
   atto-index columnar export TABLE OUT [--db PATH]
       Export an allowlisted table (calls, functions, bindings, flows, guards,
       sites) to a checksummed ACOL columnar file. Derived; rebuild anytime.
@@ -1263,6 +1266,10 @@ fn run() -> Result<Value, String> {
                 "compare-runs" => ("atto_index_compare_runs",json!({"map_id":need(1,"MAP_ID")?,"left_run":need(2,"LEFT_RUN")?,"right_run":need(3,"RIGHT_RUN")?,"after":p(4).map(|v|v.parse::<i64>()).transpose().map_err(|e|e.to_string())?.unwrap_or(-1)})),
                 "fault-localization" => ("atto_index_fault_localization",json!({"map_id":need(1,"MAP_ID")?})),
                 "site-test-evidence" => ("atto_index_site_test_evidence",json!({"map_id":need(1,"MAP_ID")?,"semantic_id":need(2,"SITE_ID")?,"after":p(3).unwrap_or_default()})),
+                "site-pins" => {
+                    let units: Vec<&str> = a.pos.iter().skip(1).map(String::as_str).collect();
+                    return atto_index::dependency_store::site_pins(&store, &units);
+                }
                 "coverage-manifest" => ("atto_index_coverage_manifest", json!({})),
                 "coverage-maps" => ("atto_index_coverage_maps", json!({})),
                 "coverage-links" => (

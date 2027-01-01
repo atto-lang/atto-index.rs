@@ -33,7 +33,7 @@ echo "$unit" >> "$here/log"
 cp "$here/facts/$unit.jsonl" "$out" || exit 2
 grep -q '"outcome":"accepted"' "$out"
 "#;
-const PROBE: &str = "fnc main(): int {\n  return 0;\n}\n";
+const PROBE: &str = "pub fnc main(): int {\n  return 0;\n}\n";
 
 /// Facts for a file of one function that calls `callees`, which live in the
 /// files named by `imports`.

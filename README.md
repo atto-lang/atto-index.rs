@@ -62,7 +62,7 @@ atto-index parity tests/parity/pay.rs.jsonl tests/parity/pay.java.jsonl
 
 The fixture comparison is not a fresh compiler execution. Use a separate database for fixture experiments and real projects.
 
-From an Atto workspace, select an independently built compiler that supports the facts-v1 protocol. The updater probes `attoc --check FILE --index FACTS` and uses `--index-unit` for project-relative unit identities during refresh; not every Atto backend supports this contract.
+From an Atto workspace, select an independently built compiler that supports the facts-v1 protocol. The updater probes `attoc --check FILE --index FACTS` and uses `--index-unit` for project-relative unit identities during refresh; not every Atto backend supports this contract. atto-source.rs does, and atto-source.cranelift from its `--check` interface on. Use the compiler that builds the project: atto-source.rs refuses much of what native actor programs do, and Cranelift refuses imports and generic declarations.
 
 ```sh
 export ATTOC=/path/to/attoc
@@ -76,6 +76,8 @@ atto-index serve --mcp --root . --auto-refresh
 ```
 
 The default database is `.atto/index/static.sqlite` under the workspace root; override with `--db PATH`. The updater hashes source content (mtime/size alone are insufficient), recompiles changed units in parallel and publishes updates transactionally; removed units are deleted. It is presently a unit/file-level index, not a complete linked-package incremental compiler. `--force` refreshes all units; `--attoc PATH` overrides ATTOC. Alternatively import compiler facts with `atto-index ingest FACTS.jsonl --db PATH` (optional `--source FILE`).
+
+`atto-index site-pins UNIT...` prints the digests that identify an index made by `update`, with the source digest and the statement sites of each unit. [atto-debugger](https://github.com/atto-lang/atto-debugger.rs/blob/main/docs/NATIVE_ACTOR_EVENTS.md) uses it to tie what the actors of a native program did to this index.
 
 ### Query interfaces
 

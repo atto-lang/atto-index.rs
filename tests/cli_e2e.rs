@@ -391,3 +391,14 @@ fn coverage_manifest_is_deterministic() {
     assert_eq!(via_query["static_manifest_sha256"], a["static_manifest_sha256"]);
     drop(t);
 }
+
+#[test]
+fn site_pins_need_an_index_that_update_made() {
+    let (t, db) = ingested("site-pins");
+    // Ingested facts do not say how the compiler was called.
+    let (code, out, err) = run_code(&db, &["site-pins", "src/pay.atto"]);
+    assert!(code == 1 && out.trim().is_empty() && err.contains("run update"), "got: {err}");
+    let (code, _, err) = run_code(&db, &["site-pins"]);
+    assert!(code == 1 && err.contains("at least one unit"), "got: {err}");
+    drop(t);
+}
