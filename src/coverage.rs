@@ -630,10 +630,11 @@ pub fn compare_runs(store:&Store,map:&str,left:&str,right:&str,after:i64,limit:u
         for id in [left,right] {
             let (test,complete,passed,lost,saturated):(String,bool,bool,String,bool)=tx.query_row(
                 "SELECT r.test_id,r.complete,r.passed,r.lost_events,
-                 EXISTS(SELECT 1 FROM runtime.cov_hits h WHERE h.map_id=r.map_id AND h.run_id=r.run_id AND h.count>=4294967295)
-                 FROM runtime.cov_runs r WHERE r.map_id=?1 AND r.run_id=?2",
+                 EXISTS(SELECT 1 FROM runtime.cov_hits h WHERE h.map_id=r.map_id AND h.run_id=r.run_id AND (typeof(h.count)<>'integer' OR h.count NOT BETWEEN 1 AND 4294967294))
+                 FROM runtime.cov_runs r WHERE r.map_id=?1 AND r.run_id=?2
+             AND r.complete=1 AND r.passed IN (0,1)",
                 params![map,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(err)?;
-            if !complete||lost!="0"||saturated||test.len()>512||test.chars().any(char::is_control){
+            if !complete||lost!="0"||saturated||test.is_empty()||test.len()>512||test.chars().any(char::is_control){
                 return Err("run comparison requires complete loss-free unsaturated receipts".into());
             }
             runs.push(json!({"run_id":id,"test_id":test,"passed":passed}));
@@ -754,6 +755,22 @@ pub fn coverage_slice(store: &Store, map: &str, run: &str, site: &str,
     })
 }
 
+// Attached databases can be supplied independently of the producer schema.
+// Never allow query_row to choose an arbitrary identity among competing rows.
+fn validate_runtime_seed(db:&Connection,map:&str,run:&str,site:&str,ordinal:i64)->Result<()> {
+    let valid:bool = db.query_row(
+        "SELECT
+         (SELECT count(*) FROM runtime.cov_index_maps_v1 WHERE map_id=?1)=1
+         AND (SELECT count(*) FROM runtime.cov_runs WHERE map_id=?1 AND run_id=?2)=1
+         AND (SELECT count(*) FROM runtime.cov_sites WHERE map_id=?1
+              AND (semantic_id=?3 OR ordinal=?4))=1
+         AND EXISTS(SELECT 1 FROM runtime.cov_sites WHERE map_id=?1 AND semantic_id=?3 AND ordinal=?4)
+         AND (SELECT count(*) FROM runtime.cov_hits WHERE map_id=?1 AND run_id=?2 AND ordinal=?4)<=1",
+        params![map,run,site,ordinal],|r|r.get(0)).map_err(err)?;
+    if !valid { return Err("ambiguous runtime seed identity".into()); }
+    Ok(())
+}
+
 fn coverage_slice_read(tx:&Connection,map:&str,run:&str,site:&str,
                        depth:u32,limit:u32,failure:bool,digest:&str)->Result<Value>{
         let binding:Option<String>=tx.query_row(
@@ -762,8 +779,9 @@ fn coverage_slice_read(tx:&Connection,map:&str,run:&str,site:&str,
         if binding.as_deref()!=Some(digest){return Err("missing or stale static manifest binding".into());}
         let (test,complete,passed,lost,saturated):(String,bool,bool,String,bool)=tx.query_row(
             "SELECT r.test_id,r.complete,r.passed,r.lost_events,
-             EXISTS(SELECT 1 FROM runtime.cov_hits h WHERE h.map_id=r.map_id AND h.run_id=r.run_id AND h.count>=4294967295)
-             FROM runtime.cov_runs r WHERE r.map_id=?1 AND r.run_id=?2",
+             EXISTS(SELECT 1 FROM runtime.cov_hits h WHERE h.map_id=r.map_id AND h.run_id=r.run_id AND (typeof(h.count)<>'integer' OR h.count NOT BETWEEN 1 AND 4294967294))
+             FROM runtime.cov_runs r WHERE r.map_id=?1 AND r.run_id=?2
+             AND r.complete=1 AND r.passed IN (0,1)",
             params![map,run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(err)?;
         if !complete || lost!="0" || saturated || test.is_empty() || test.len()>512 || test.chars().any(char::is_control) {
             return Err("slice requires complete loss-free unsaturated run".into());
@@ -778,6 +796,7 @@ fn coverage_slice_read(tx:&Connection,map:&str,run:&str,site:&str,
             file.chars().any(char::is_control) || line<=0 || col<=0 || ordinal<0 {
             return Err("slice seed requires a supported explicit region/error site".into());
         }
+        validate_runtime_seed(tx,map,run,site,ordinal)?;
         if failure && hit.is_none() {return Err("failure seed has no recorded hit".into());}
         let matched={
             let mut q=tx.prepare(include_str!("coverage_site_candidates.sql")).map_err(err)?;
@@ -795,6 +814,7 @@ fn coverage_slice_read(tx:&Connection,map:&str,run:&str,site:&str,
         let mut annotations=Vec::new();
         let mut q=tx.prepare(include_str!("coverage_slice_sites.sql")).map_err(err)?;
         for stmt in stmts {
+            crate::query_budget::check()?;
             let loc=stmt["at"].as_str().ok_or("invalid slice location")?;
             let (unit,pos)=loc.rsplit_once(':').ok_or("invalid slice coordinates")?;
             let row=pos.parse::<i64>().map_err(err)?;
@@ -836,6 +856,8 @@ fn coverage_slice_read(tx:&Connection,map:&str,run:&str,site:&str,
         let report=json!({"schema":if failure{"atto-failure-investigation-seed-v1"}else{"atto-coverage-slice-v1"},
             "map_id":map,"static_manifest_sha256":digest,"run_id":run,"test_id":test,"passed":passed,
             "seed":{"semantic_id":site,"ordinal":ordinal,"kind":kind,"file":file,"line":line,"column":col,"hit_count":hit},
+            "evidence_basis":{"location":"exact_site_key_and_coordinates","context":"static_backward_slice",
+                "counter":if hit.is_some() {"observed_hit"} else {"no_recorded_hit"},"causality_established":false},
             "static_slice":slice,"runtime_annotations":annotations,"seed_assertions":contracts,
             "seed_assertions_truncated":more,"can_skip_tests":false,"merge_eligible":false,
             "scope":"line-granular backward static slice with co-located exact-key site observations; not dynamic causality, complete dependency analysis, proof or release qualification"});
@@ -1216,5 +1238,32 @@ mod differential_assertion_tests{
         let bad=json!({"seed_assertions":[],"seed_assertions_truncated":true});
         assert!(assertion_differences(&left,&bad).is_err());
 
+    }
+}
+
+#[test]
+fn runtime_seed_requires_one_identity_in_both_directions() {
+    let db=Connection::open_in_memory().unwrap();
+    db.execute_batch("ATTACH ':memory:' AS runtime;
+        CREATE TABLE runtime.cov_index_maps_v1(map_id);
+        CREATE TABLE runtime.cov_runs(map_id,run_id);
+        CREATE TABLE runtime.cov_sites(map_id,semantic_id,ordinal);
+        CREATE TABLE runtime.cov_hits(map_id,run_id,ordinal);
+        INSERT INTO runtime.cov_index_maps_v1 VALUES('m');
+        INSERT INTO runtime.cov_runs VALUES('m','r');
+        INSERT INTO runtime.cov_sites VALUES('m','s',1),('other','s',1);
+        INSERT INTO runtime.cov_hits VALUES('m','r',1);").unwrap();
+    for mutation in [
+        "INSERT INTO runtime.cov_index_maps_v1 VALUES('m')",
+        "INSERT INTO runtime.cov_runs VALUES('m','r')",
+        "INSERT INTO runtime.cov_sites VALUES('m','s',2)",
+        "INSERT INTO runtime.cov_sites VALUES('m','other',1)",
+        "INSERT INTO runtime.cov_hits VALUES('m','r',1)",
+    ] {
+        validate_runtime_seed(&db,"m","r","s",1).unwrap();
+        db.execute_batch("SAVEPOINT fixture").unwrap();
+        db.execute(mutation,[]).unwrap();
+        assert!(validate_runtime_seed(&db,"m","r","s",1).is_err());
+        db.execute_batch("ROLLBACK TO fixture; RELEASE fixture").unwrap();
     }
 }
