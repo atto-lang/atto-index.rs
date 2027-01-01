@@ -1,0 +1,13 @@
+{
+ "corpus": "atto-lang/atto-common-source",
+ "labels": [
+  {
+   "fix": "fe7f6aa06b37949c39bda6f5a1d90b2a1a026f7c",
+   "causes": [
+    "29870422a6388f61a6b2b54d56e5bced14e2d6a8"
+   ],
+   "source": "stated",
+   "note": "Accept generated interface files in the stdlib file tests"
+  }
+ ]
+}

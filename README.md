@@ -169,7 +169,7 @@ ATTOC=/path/to/attoc atto-index pr --base main --head feature [--repo DIR] [--ru
 atto-index pr --pr 42 [--remote origin]     # uses the local gh and git logins only
 ```
 
-## Change history (H0, H1 and part of H2, experimental)
+## Change history (H0, H1, H3 and part of H2, experimental)
 
 Milestone H0 of the change-history RFC ([docs/CHANGE_HISTORY_RFC.md](docs/CHANGE_HISTORY_RFC.md)) answers "which commits could have introduced a defect near this line?" from git alone. H1 adds the functions each commit changed, using compiler facts.
 
@@ -180,15 +180,19 @@ atto-index hist seams src/pay.atto[:A-B] [--limit K]
 atto-index hist facts [--attoc PATH] [--max-commits N] [--jobs N]     # after hist update; compiles old versions
 atto-index hist fn (src/pay.atto::fee/1 | fee | src/pay.atto:142) [--limit K]
 atto-index hist resolutions [--merge SHA] [--path PATH] [--outcome rewritten] [--limit K]
+atto-index hist cochange src/pay.atto [--limit K]     # what usually changes with it
+atto-index hist labels [--rev REF]                    # fixes whose message names the cause
+atto-index hist eval LABELS.json [--jobs N]           # how well suspects ranks those causes
 atto-index hist record-resolution     # during a conflicted merge or rebase, before committing or continuing
 ```
 
 - `hist update` walks first-parent history into an append-only `.atto/index/history.sqlite` (separate from `static.sqlite`, rebuildable from git). Each commit's `-U0` hunks against its first parent are recorded with their seams: the unchanged line above, the one below, or the `deletion_point` a pure deletion collapsed onto, which `git blame` cannot see. Whitespace-only hunks and `linguist-generated` or `--generated` paths are flagged and ranked down.
 - Seams are carried forward to the indexed HEAD as anchors. Lines below an edit shift, lines inside a rewritten region become `lost` with `lost_at_sha`, and renames are followed but marked `MAY`.
-- `hist suspects` ranks commits by **proximity**, including recorded conflict resolutions: seams within `--radius` lines, plus hunks whose region still encloses the line. After `hist facts` it also uses **same_entity** (commits that changed the enclosing function, at any distance) and **upstream** (commits that changed a function it calls, up to three calls deep, or a function in the line's backward slice, which needs a fresh `atto-index update`). Each result lists its `reasons` with `basis`, `certainty` and the score terms. The ranking weights are placeholders that have not been evaluated, and a suspect is a lead for bisecting, not a verdict. `channels` says which evidence was used and `gaps` what is missing.
+- `hist suspects` ranks commits by **proximity**, including recorded conflict resolutions: seams within `--radius` lines, plus hunks whose region still encloses the line. After `hist facts` it also uses **same_entity** (commits that changed the enclosing function, at any distance) and **upstream** (commits that changed a function it calls, up to three calls deep, or a function in the line's backward slice, which needs a fresh `atto-index update`). Text evidence is ranked by distance, by the nearest line or deletion, and by how recently a commit changed the file. Each result lists its `reasons` with `basis` and `certainty`, and its place in each list (`ranks`). **Measured on 149 Node.js fixes, the known cause was in the top 1, 5 and 10 for 54%, 68% and 77% of places, against 49%, 67% and 71% for a list made from `git blame`** ([docs/HISTORY_EVALUATION.md](docs/HISTORY_EVALUATION.md)). The function channels have not been measured. A suspect is a lead for bisecting, not a verdict. `channels` says which evidence was used and `gaps` what is missing.
 - `hist facts` compiles both sides of every changed `.atto` file, next to the other files of the same commit so that imports resolve as they did then, and records which functions changed and how: `signature`, `guard`, `call_edge`, `effect`, `flow`, `literal_only`, `body` or `formatting`. It works in a scratch directory, never your worktree, takes the newest 200 commits per run and continues where it stopped.
 - **The compiler must accept a file for its functions to be tracked.** Commits touching a rejected file are `partial` and listed as gaps with the compiler's reason, never as unchanged. A different compiler revisits only those commits.
 - `hist fn` lists every recorded change of one function, following file renames and arity changes. A renamed function starts a new history.
+- `hist cochange` lists files (or functions, by `UNIT::NAME/ARITY`) that change in the same commits. It is an association, not a dependency, and `suspects` does not use it.
 - `hist resolutions` shows how conflicts were resolved: `ours`, `theirs`, `both`, `base`, `dropped`, `rewritten` or `markers_committed`, plus `edited` for changes git's own merge does not explain. `hist update` rebuilds every reachable two-parent merge with `git merge-tree`, so outcomes are `certainty: MAY`. Repositories that configure a merge driver are skipped.
 - `hist record-resolution` captures a merge, rebase, cherry-pick or revert while it is in progress. A finished rebase leaves no trace of its conflicts, so this is the only way to keep them.
 - MCP tools `atto_index_hist_suspects`, `atto_index_hist_seams`, `atto_index_hist_fn` and `atto_index_hist_resolutions` are listed only with the same trust opt-in as `atto_index_pr` (`serve --mcp --root DIR --allow-pr`).
