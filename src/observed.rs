@@ -137,11 +137,9 @@ impl<'a> Index<'a> {
     /// Why did this line not execute in the observed runs?
     pub fn explain_non_execution(&self, at: &str) -> Result<Value> {
         let obs = self.observations()?;
-        let target = self
-            .resolve(at)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| format!("no indexed entity matches '{at}'"))?;
+        let Some(target) = self.resolve(at)?.into_iter().next() else {
+            return Err(self.unmatched(at)?);
+        };
         let Target::Location { unit, line, .. } = target else {
             return Err("explain_non_execution needs a file.atto:LINE location".into());
         };

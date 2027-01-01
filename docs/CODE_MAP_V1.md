@@ -10,7 +10,7 @@ rejected. Extraction is in `src/code_scan.rs`, storage and queries in
 | `outline` | `outline [PATH]` | Declarations in a file, or a directory's contents |
 | `map` | `map [FOCUS]` | Most depended-on declarations, within a token budget |
 | `relations` | `relations [RELATION TARGET [forward\|reverse]]` | Two-way relations; run without arguments to list them |
-| `locate` | `locate TEXT` | Stack traces and compiler output mapped to code |
+| `locate` | `locate TEXT` | Stack traces, compiler output and JSON findings (`atto-borrow-check --format json`) mapped to code |
 | `brief` | `brief TASK` | Where to start on a task, and which task words the code never mentions |
 | `about` | `about TARGET [--repo DIR]` | Everything known about one declaration |
 | `what_if` | `what-if TARGET CHANGE` | What must or may change |
@@ -42,3 +42,13 @@ Whether a name match points at the right declaration was not measured.
 
 The deadlock relation reports cycles to inspect, not proven deadlocks. These
 tools are not registered in AQL.
+
+## Files the compiler rejects
+
+A rejected file has no compiler facts. Tools that need facts (`callers`,
+`callees`, `impact`, `context`, `effects`, `paths`) then name the file and its
+diagnostic instead of saying that nothing matches. `about`, `search`,
+`outline` and `locate` still answer, because they read the source.
+
+Calls made in a rejected file are missing from the call graph. `callers` and
+`impact` list such files in `rejected_files_calling_this_name`, matched by name.

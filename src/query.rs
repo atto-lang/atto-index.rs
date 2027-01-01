@@ -391,10 +391,79 @@ impl<'a> Index<'a> {
     fn resolve_one(&self, input: &str) -> Result<(Target, Vec<Target>)> {
         let mut c = self.resolve(input)?;
         if c.is_empty() {
-            return Err(format!("no indexed entity matches '{input}'"));
+            return Err(self.unmatched(input)?);
         }
         let first = c.remove(0);
         Ok((first, c))
+    }
+
+    /// Why nothing matches `input`. Files the compiler rejected have no facts,
+    /// so a name declared in one is there but cannot be answered for.
+    pub(crate) fn unmatched(&self, input: &str) -> Result<String> {
+        let name = input.trim().rsplit("::").next().unwrap_or("");
+        let name = name.split(['#', '/']).next().unwrap_or("");
+        let last = name.rsplit('.').next().unwrap_or(name);
+        let rows = self.all(
+            "SELECT DISTINCT u.path, s.line, u.diagnostic FROM code_symbols_v1 s JOIN units u ON u.id=s.unit_id
+             WHERE u.outcome='rejected' AND s.name=?1 AND (?2 IN (s.name, s.qname) OR s.qname LIKE ?3 ESCAPE '\\') ORDER BY u.path, s.line",
+            &[&last, &name, &format!("%.{}", like_escape(name))],
+        )?;
+        let Some(first) = rows.first() else {
+            return Ok(format!("no indexed entity matches '{input}'"));
+        };
+        let more = match rows.len() {
+            1 => String::new(),
+            n => format!(" ({} more declarations in rejected files)", n - 1),
+        };
+        Ok(format!(
+            "no compiler facts for '{input}': it is declared at {}:{}{more}, but {}",
+            sv(first, "path"),
+            iv(first, "line"),
+            Self::rejection(first)
+        ))
+    }
+
+    /// Why no function contains `unit:line`.
+    fn no_function(&self, unit: &str, line: i64) -> Result<String> {
+        let row = self.one(
+            "SELECT path, diagnostic FROM units WHERE path=?1 AND outcome='rejected'",
+            &[&unit],
+        )?;
+        Ok(match row {
+            Some(r) => format!("no compiler facts at {unit}:{line}: {}", Self::rejection(&r)),
+            None => "no function at that location".into(),
+        })
+    }
+
+    fn rejection(unit: &Row) -> String {
+        let d: Value = serde_json::from_str(sv(unit, "diagnostic")).unwrap_or(Value::Null);
+        let at = d["line"].as_i64().map_or(String::new(), |l| format!(" at line {l}"));
+        let message: String = d["message"].as_str().unwrap_or("no message").chars().take(300).collect();
+        format!(
+            "the compiler rejected that file: {}{at}: {message}. Fix it and update the index; until then atto_index_about, atto_index_search and atto_index_locate answer from the source",
+            d["code"].as_str().unwrap_or("no code")
+        )
+    }
+
+    /// Rejected files that call something named like `key`. Their calls are
+    /// missing from the graph, so a caller list without them looks complete.
+    fn rejected_uses(&self, key: &str) -> Result<Vec<Value>> {
+        let Some(f) = self.function_row(key)? else {
+            return Ok(Vec::new());
+        };
+        let name = sv(&f, "qname").rsplit('.').next().unwrap_or("").to_string();
+        Ok(self
+            .all(
+                "SELECT u.path, min(x.line) line, u.diagnostic FROM code_uses_v1 x JOIN units u ON u.id=x.unit_id
+                 WHERE u.outcome='rejected' AND x.kind='call' AND x.name=?1 GROUP BY u.id ORDER BY u.path LIMIT 20",
+                &[&name],
+            )?
+            .iter()
+            .map(|r| {
+                let d: Value = serde_json::from_str(sv(r, "diagnostic")).unwrap_or(Value::Null);
+                json!({"at": format!("{}:{}", sv(r, "path"), iv(r, "line")), "code": d["code"]})
+            })
+            .collect())
     }
 
     /// Innermost function containing `unit:line`.
@@ -568,9 +637,10 @@ impl<'a> Index<'a> {
         let (t, others) = self.resolve_one(input)?;
         let fkey = match &t {
             Target::Function(k) => k.clone(),
-            Target::Location { unit, line, .. } => self
-                .function_at(unit, *line)?
-                .ok_or("no function at that location")?,
+            Target::Location { unit, line, .. } => match self.function_at(unit, *line)? {
+                Some(f) => f,
+                None => return Err(self.no_function(unit, *line)?),
+            },
             Target::Binding(k) | Target::Field(k) => {
                 let mut v = self.node(k)?;
                 let refs = self.all(
@@ -652,9 +722,10 @@ impl<'a> Index<'a> {
         let (t, others) = self.resolve_one(input)?;
         let k = match t {
             Target::Function(k) => k,
-            Target::Location { unit, line, .. } => self
-                .function_at(&unit, line)?
-                .ok_or("no function at that location")?,
+            Target::Location { unit, line, .. } => match self.function_at(&unit, line)? {
+                Some(f) => f,
+                None => return Err(self.no_function(&unit, line)?),
+            },
             Target::Binding(k) | Target::Field(k) => self
                 .all("SELECT fn FROM bindings WHERE key=?1", &[&k])?
                 .first()
@@ -715,8 +786,9 @@ impl<'a> Index<'a> {
             .filter(|r| sv(r, "coverage") != "full")
             .map(|r| json!({"fn": sv(&r, "qname"), "gaps": serde_json::from_str::<Value>(sv(&r, "gaps")).unwrap_or(Value::Null)}))
             .collect();
+        let unseen = if reverse { self.rejected_uses(&root)? } else { Vec::new() };
         Ok(
-            json!({"root": self.fn_label(&root)?, "root_key": root, "direction": if reverse {"callers"} else {"callees"},
+            json!({"root": self.fn_label(&root)?, "root_key": root, "rejected_files_calling_this_name": unseen, "direction": if reverse {"callers"} else {"callees"},
             "edges": edges, "truncated": truncated, "partial_coverage": partial,
             "note": if reverse { "callers are structural candidates; accepted units can still have partial functions and unmodeled calls" } else { "" },
             "other_matches": others.iter().take(10).map(Target::json).collect::<Vec<_>>(), "snapshot": self.snapshot()?}),
@@ -735,9 +807,9 @@ impl<'a> Index<'a> {
         let (t, _) = self.resolve_one(to)?;
         let (target_fn, target_conditions, target_desc) = match &t {
             Target::Location { unit, line, .. } => {
-                let f = self
-                    .function_at(unit, *line)?
-                    .ok_or("no function at that location")?;
+                let Some(f) = self.function_at(unit, *line)? else {
+                    return Err(self.no_function(unit, *line)?);
+                };
                 let g = self.guard_at(unit, *line)?;
                 (
                     f,
@@ -1238,7 +1310,8 @@ impl<'a> Index<'a> {
         }
         fns.remove("");
         Ok(
-            json!({"target": t.json(), "affected_functions": fns, "callers": callers.map(|c| c["edges"].clone()),
+            json!({"target": t.json(), "affected_functions": fns, "rejected_files_calling_this_name": callers.as_ref().map(|c| c["rejected_files_calling_this_name"].clone()),
+            "callers": callers.map(|c| c["edges"].clone()),
             "downstream_values": lineage["related"], "truncated": lineage["truncated"], "snapshot": self.snapshot()?}),
         )
     }

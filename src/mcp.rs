@@ -131,7 +131,7 @@ pub fn tools() -> Value {
          "inputSchema": s(&[("focus","string","optional symbol, file or directory"),("max_tokens","integer","default 2000")], &[])},
         {"name":"atto_index_relations","description":"Two-way relations: calls, types, implements, imports, mutates, effects, messages, supervises, tests, diagnostics, deadlocks. Omit relation to list them.",
          "inputSchema": s(&[("relation","string","relation name"),("target","string","symbol, file, message type or code"),("direction","string","forward | reverse (default reverse)"),("limit","integer","default 100")], &[])},
-        {"name":"atto_index_locate","description":"Paste a stack trace, compiler output or test log: maps each frame to code, checks that neighbouring frames call each other and lists tests to run.",
+        {"name":"atto_index_locate","description":"Paste a stack trace, compiler output, borrow checker findings (text or JSON) or test log: maps each frame to code, checks that neighbouring frames call each other and lists tests to run.",
          "inputSchema": s(&[("text","string","pasted output"),("limit","integer","max frames (default 50)")], &["text"])},
         {"name":"atto_index_brief","description":"Where to start on a task described in words: ranked declarations, related code, existing implementations, tests, and task words the code never mentions.",
          "inputSchema": s(&[("task","string","the feature or bug in words"),("max_tokens","integer","default 6000")], &["task"])},

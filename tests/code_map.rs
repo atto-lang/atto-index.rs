@@ -97,3 +97,54 @@ fn history_dates_a_declaration_from_its_merge_and_follows_renames() {
     assert_eq!((v["on_main"].as_bool(), v["first_on_main"].is_null()), (Some(false), true));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A file the compiler refused: no facts, only its diagnostic and its source.
+fn refused(path: &str, source: &str) -> PreparedUnit {
+    let header = json!({"kind":"unit","schema":"atto-index-facts-v1","unit":path,"source_sha256":sha256(source),"compiler":"t","compiler_version":"1",
+        "compiler_git_sha":null,"outcome":"rejected","diagnostic":{"code":"E_MOVED","message":"`box` was moved","line":2,"col":5},"precision":"start-pos","lines":3});
+    PreparedUnit { size: source.len() as i64, mtime_ns: 1, unit: facts::parse(&format!("{header}\n")).unwrap(), source: source.into() }
+}
+
+#[test]
+fn a_refused_file_is_named_with_its_diagnostic() {
+    let mut s = Store::open_memory().unwrap();
+    let broken = refused("src/broken.atto", "fnc helper(): int {\n  return process(1, 2);\n}\n");
+    apply_refresh(&mut s, 0, &[unit("pay"), broken], &[]).unwrap();
+    let ask = |tool: &str, a: Value| mcp::call_tool(&s, None, &format!("atto_index_{tool}"), &a);
+
+    for (tool, target) in [("callers", "helper"), ("callees", "helper"), ("impact", "helper"), ("context", "helper"), ("effects", "helper"), ("callers", "src/broken.atto:2")] {
+        let e = ask(tool, json!({"target": target})).unwrap_err();
+        assert!(e.contains("src/broken.atto") && e.contains("E_MOVED at line 2: `box` was moved"), "{tool} {target}: {e}");
+    }
+    assert_eq!(ask("callers", json!({"target": "nope"})).unwrap_err(), "no indexed entity matches 'nope'");
+
+    // The call in the refused file is missing from the graph; say so.
+    let missing = json!([{"at": "src/broken.atto:2", "code": "E_MOVED"}]);
+    assert_eq!(ask("callers", json!({"target": "process"})).unwrap()["rejected_files_calling_this_name"], missing);
+    assert_eq!(ask("impact", json!({"target": "process"})).unwrap()["rejected_files_calling_this_name"], missing);
+    assert_eq!(ask("callers", json!({"target": "charge"})).unwrap()["rejected_files_calling_this_name"], json!([]));
+}
+
+#[test]
+fn locate_reads_json_findings_like_text() {
+    let mut s = Store::open_memory().unwrap();
+    apply_refresh(&mut s, 0, &[unit("pay")], &[]).unwrap();
+    let locate = |text: String| mcp::call_tool(&s, None, "atto_index_locate", &json!({"text": text})).unwrap();
+    let plain = locate("src/pay.atto:15:3: E_BORROW a loan\nsrc/pay.atto:26:13: E_MOVED gone".into());
+    assert_eq!(plain["frames"].as_array().unwrap().len(), 2, "{plain}");
+
+    // The reference checker's report, and the same report inside an MCP answer.
+    let report = json!({"schema":"atto-borrow-check-v1","files":[{"path":"src/pay.atto","findings":[
+        {"code":"E_BORROW","severity":"error","line":15,"column":3,"message":"a loan"},
+        {"path":"src/pay.atto","code":"E_MOVED","severity":"error","line":26,"column":13,"message":"gone"}]}],"summary":{"errors":2}});
+    assert_eq!(locate(report.to_string()), plain);
+    assert_eq!(locate(json!({"content":[{"type":"text","text":report.to_string()}],"isError":false}).to_string()), plain);
+    // JSON without places, and broken JSON, are read as text.
+    assert_eq!(locate(r#"{"at":"src/pay.atto:15:3"}"#.into())["frames"].as_array().unwrap().len(), 1);
+    assert_eq!(locate("{ at src/pay.atto:15:3".into())["frames"].as_array().unwrap().len(), 1);
+}
+
+fn sha256(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text).iter().map(|b| format!("{b:02x}")).collect()
+}
