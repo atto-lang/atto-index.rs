@@ -51,3 +51,5 @@ When a full fresh compiler export is accepted under the same refresh identity an
 `schema/operational_signals_v1.sql` adds `op_scans_v1`, `op_functions_v1`, `op_sites_v1` and `op_calls_v1`. They are read from `units.source`, replaced in the same transaction as the unit's facts, and removed with the unit. They are lexical evidence and are never joined into a fact table. `update` fills them in for units indexed earlier without advancing the generation. As with every additive table, a database from an older version must be opened once by a writer (`atto-index update`) before read-only commands accept it. See [OPERATIONAL_QUESTIONS_V1.md](OPERATIONAL_QUESTIONS_V1.md).
 
 `schema/runs_v1.sql` is not part of this database. It defines `runs.sqlite`, which sits beside it and is written only by `atto-index run`; see [LOCAL_RUNS_V1.md](LOCAL_RUNS_V1.md).
+
+`schema/races_v1.sql` defines `races.sqlite`, also beside it, written only by `atto-index races ingest`; see [RACES_V1.md](RACES_V1.md).

@@ -117,6 +117,7 @@ Static and runtime databases are physically separate; the proofs database and co
 - [docs/STORE.md](docs/STORE.md): SQLite schema and the incrementality contract
 - [docs/QUERIES.md](docs/QUERIES.md): tools, certainty vocabulary, MCP
 - [docs/LOCAL_RUNS_V1.md](docs/LOCAL_RUNS_V1.md): record a local program, compare it with its last good run, and trace its log lines to source
+- [docs/RACES_V1.md](docs/RACES_V1.md): races that `atto test --race` found, by actor, field or line, and whether they are fixed
 - [docs/OPERATIONAL_QUESTIONS_V1.md](docs/OPERATIONAL_QUESTIONS_V1.md): 40 questions SREs and coding agents ask, and what the index can answer
 - [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md): 1.0 release acceptance criteria and their tests
 - [docs/PR.md](docs/PR.md): PR-scoped semantic diff, conflict and impact report (`atto index pr`)

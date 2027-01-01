@@ -7,6 +7,7 @@ function check(source) {
     Coverage: {list_coverage_maps:{after:"Cursor?",limit:"Limit?"},coverage_summary:{map_id:"Digest!"},find_uncovered_sites:{map_id:"Digest!",after:"Ordinal?",limit:"Limit?"},find_tests_covering:{map_id:"Digest!",semantic_id:"Text!",after:"Cursor?",limit:"Limit?"}},
     Index:{
       atto_index_runs:{run:"Text?",limit:"Limit?"},
+      atto_index_races:{target:"Text?",limit:"Limit?"},
       atto_index_run_diff:{before:"Text?",after:"Text?",limit:"Limit?"},
       atto_index_run_function:{target:"Text!",run:"Text?"},
       atto_index_questions:{audience:"Text?"},
