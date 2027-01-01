@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+use crate::agents::Recorder;
 use crate::query::Index;
 use crate::store::Store;
 use crate::Result;
@@ -25,6 +26,8 @@ pub struct ServeOptions {
     pub attach: Vec<(String, PathBuf)>,
     /// Expose PR analysis only with operator opt-in.
     pub allow_pr: bool,
+    /// Record this session and its tool calls for the local console.
+    pub agent_log: bool,
 }
 
 fn s(props: &[(&str, &str, &str)], required: &[&str]) -> Value {
@@ -516,36 +519,39 @@ fn encode_bounded(value: &Value, limit: usize) -> std::io::Result<Vec<u8>> {
     Ok(buf.bytes)
 }
 
+/// The bytes sent, and whether they carry `result` rather than a budget error.
 fn reply(
     out: &mut impl Write,
     id: &Value,
     result: std::result::Result<Value, (i64, String)>,
-) -> std::io::Result<()> {
+) -> std::io::Result<(usize, bool)> {
     let msg = match result {
         Ok(r) => json!({"jsonrpc":"2.0","id":id,"result":r}),
         Err((code, m)) => json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":m}}),
     };
-    let bytes = match encode_bounded(&msg, MAX_REPLY_BYTES - 1) {
-        Ok(bytes) => bytes,
+    let (bytes, whole) = match encode_bounded(&msg, MAX_REPLY_BYTES - 1) {
+        Ok(bytes) => (bytes, true),
         Err(_) => {
             let bounded_error = json!({
                 "jsonrpc":"2.0","id":id,
                 "error":{"code":-32000,"message":"response exceeds 256 KiB wire budget; reduce query budget"}
             });
-            match encode_bounded(&bounded_error, MAX_REPLY_BYTES - 1) {
+            let bytes = match encode_bounded(&bounded_error, MAX_REPLY_BYTES - 1) {
                 Ok(bytes) => bytes,
                 Err(_) => encode_bounded(
                     &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"response exceeds wire budget"}}),
                     MAX_REPLY_BYTES - 1,
                 )?,
-            }
+            };
+            (bytes, false)
         }
     };
     // Never emit a partial JSON frame merely because serialization exceeded
     // the budget. Transport I/O failures still terminate the session.
     out.write_all(&bytes)?;
     out.write_all(b"\n")?;
-    out.flush()
+    out.flush()?;
+    Ok((bytes.len() + 1, whole))
 }
 
 fn tool_response(result: Result<Value>) -> Value {
@@ -720,7 +726,7 @@ mod reply_budget_tests {
 }
 
 // One operator capability decision governs both discovery and invocation.
-fn available_tools(allow_pr: bool, has_root: bool) -> Value {
+pub(crate) fn available_tools(allow_pr: bool, has_root: bool) -> Value {
     let mut catalog = tools();
     if allow_pr && has_root {
         if let Some(entries) = catalog.as_array_mut() {
@@ -1029,6 +1035,8 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
             "inputSchema":{"type":"object","properties":{"code":{"type":"string","maxLength":128},"backend":{"type":"string","maxLength":512}},"required":["code"],"additionalProperties":false}
         }));
     }
+    let started_ms = crate::runs::now_ms();
+    let mut log: Option<Recorder> = None;
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     let mut input = stdin.lock();
@@ -1039,6 +1047,9 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
             let buf = input.fill_buf().map_err(crate::err)?;
             if buf.is_empty() {
                 if line.is_empty() {
+                    if let Some(log) = log {
+                        log.end("closed");
+                    }
                     return Ok(());
                 }
                 return Err("unterminated MCP message".into());
@@ -1084,6 +1095,19 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                 .map_err(crate::err)?;
             continue;
         }
+        if let Some(id) = &id {
+            if log.as_ref().is_some_and(Recorder::revoked) {
+                reply(&mut stdout, id, Err((DISCONNECTED, "this session was disconnected from the AttoIndex console; restart the MCP server to connect again".into())))
+                    .map_err(crate::err)?;
+                if let Some(log) = log {
+                    log.end("disconnected");
+                }
+                return Ok(());
+            }
+            if let Some(log) = &log {
+                log.request();
+            }
+        }
         if req.get("params").is_some_and(|p| !p.is_object()) {
             if let Some(id) = &id {
                 reply(&mut stdout, id, Err((-32602, "invalid MCP parameters".into())))
@@ -1112,6 +1136,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
             SessionAction::Initialize | SessionAction::Dispatch => {}
         }
         let Some(id) = id else { continue };
+        let mut call = None;
         let result = match method {
             "initialize" => Ok(json!({
                 "protocolVersion": match req.pointer("/params/protocolVersion").and_then(Value::as_str) {Some("2025-03-26")=>"2025-03-26",_=>"2025-06-18"},
@@ -1133,6 +1158,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     .pointer("/params/arguments")
                     .cloned()
                     .unwrap_or(json!({}));
+                call = Some((name.clone(), crate::runs::now_ms(), std::time::Instant::now()));
                 let r = (|| -> Result<Value> {
                     if let Some(result) = crate::agent_profile::discovery_tool(&name, &args) {
                         return result;
@@ -1198,9 +1224,21 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
             }
             _ => Err((-32601, format!("method not found: {method}"))),
         };
-        reply(&mut stdout, &id, result).map_err(crate::err)?;
+        let answered = result.as_ref().is_ok_and(|r| r["isError"] != true);
+        let (bytes, whole) = reply(&mut stdout, &id, result).map_err(crate::err)?;
+        if method == "initialize" && opts.agent_log {
+            log = Recorder::start(&opts.db, &req["params"], opts.auto_refresh, opts.allow_pr, started_ms);
+        }
+        if let (Some(log), Some((name, at, begun))) = (&mut log, call) {
+            // A name from the client is free text; only real tool names are stored.
+            let known = catalog.as_array().is_some_and(|all| all.iter().any(|t| t["name"] == name.as_str()));
+            log.call(if known { &name } else { "unknown tool" }, at, begun.elapsed(), answered && whole, bytes);
+        }
     }
 }
+
+/// JSON-RPC code of the last reply to a client the operator disconnected.
+const DISCONNECTED: i64 = -32010;
 
 fn pr_tool() -> Value {
     json!({"name":"atto_index_pr",

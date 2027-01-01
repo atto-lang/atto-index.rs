@@ -373,7 +373,7 @@ fn validate_mcp_serve(raw: &[String]) -> Result<(), String> {
             return Err(format!("duplicate MCP serve flag: {flag}"));
         }
         match flag.as_str() {
-            "--mcp" | "--auto-refresh" | "--allow-pr" => {}
+            "--mcp" | "--auto-refresh" | "--allow-pr" | "--no-agent-log" => {}
             "--db" | "--root" | "--attoc" | "--attach" => {
                 let value = args.next().ok_or("missing MCP serve flag value")?;
                 if value.is_empty() || value.starts_with('-') {
@@ -414,7 +414,7 @@ mod mcp_startup_policy_tests {
         assert!(check(&["serve", "--mcp"]));
         assert!(check(&[
             "serve", "--mcp", "--root", ".", "--auto-refresh", "--allow-pr",
-            "--attoc", "/opt/atto/attoc", "--db", "index.sqlite",
+            "--no-agent-log", "--attoc", "/opt/atto/attoc", "--db", "index.sqlite",
             "--attach", "runtime=runtime.sqlite", "--attach", "proofs=proofs.sqlite",
         ]));
     }
@@ -1100,7 +1100,7 @@ fn run() -> Result<Value, String> {
                 return Err("unexpected serve argument".into());
             }
             for (flag, value) in &a.flags {
-                let boolean = matches!(flag.as_str(), "--mcp" | "--auto-refresh" | "--allow-pr");
+                let boolean = matches!(flag.as_str(), "--mcp" | "--auto-refresh" | "--allow-pr" | "--no-agent-log");
                 let valued = matches!(flag.as_str(), "--db" | "--root" | "--attoc" | "--attach");
                 if boolean {
                     if value.is_some() || !seen.insert(flag.as_str()) {
@@ -1136,6 +1136,7 @@ fn run() -> Result<Value, String> {
                     .unwrap_or_else(update::default_attoc),
                 attach,
                 allow_pr: a.has("--allow-pr"),
+                agent_log: !a.has("--no-agent-log"),
             })?;
             Ok(Value::Null)
         }
