@@ -1,0 +1,13 @@
+{
+ "corpus": "atto-lang/atto-source.java",
+ "labels": [
+  {
+   "fix": "896f30caaac1128366545b659dd779973932a112",
+   "causes": [
+    "b86986e23787747f33294219ac902e17be8d9095"
+   ],
+   "source": "stated",
+   "note": "fix(scheduler): qualify outer scheduler identity in discardable turn"
+  }
+ ]
+}

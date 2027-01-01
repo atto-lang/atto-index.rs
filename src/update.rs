@@ -32,7 +32,7 @@ use crate::{err, Result};
 /// dependencies it cannot verify. That says nothing about any other file, so
 /// the file is indexed from its source and the refresh continues.
 const DECLINED_CODE: &str = "E_INDEX_DEPENDENCY_UNVERIFIED";
-const DECLINED: &str = "E_INDEX_DEPENDENCY_UNVERIFIED:";
+pub(crate) const DECLINED: &str = "E_INDEX_DEPENDENCY_UNVERIFIED:";
 
 enum Outcome {
     /// Facts file, and whether attoc accepted the unit.
@@ -200,7 +200,7 @@ pub fn scan(root: &Path) -> Result<Vec<FileStat>> {
     Ok(out)
 }
 
-fn resolve_attoc(path: &Path) -> Result<PathBuf> {
+pub(crate) fn resolve_attoc(path: &Path) -> Result<PathBuf> {
     if path.components().count() > 1 || path.is_absolute() {
         return path.canonicalize().map_err(err);
     }
@@ -216,7 +216,7 @@ fn resolve_attoc(path: &Path) -> Result<PathBuf> {
     }
     Err("compiler not found; supply --attoc".into())
 }
-fn compiler_digest(path: &Path) -> Result<String> {
+pub(crate) fn compiler_digest(path: &Path) -> Result<String> {
     let mut file = std::fs::File::open(path).map_err(err)?;
     if !file.metadata().map_err(err)?.is_file() {
         return Err("compiler must be a regular file".into());
@@ -257,7 +257,7 @@ pub(crate) fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
 pub(crate) fn read_text_bounded(path: &Path, limit: usize) -> Result<String> {
     String::from_utf8(read_bounded(path, limit)?).map_err(|_| "expected UTF-8 text".into())
 }
-fn read_facts(path: &Path) -> Result<crate::facts::Unit> {
+pub(crate) fn read_facts(path: &Path) -> Result<crate::facts::Unit> {
     let bytes = read_bounded(path, FACTS_LIMIT)?;
     let text = std::str::from_utf8(&bytes).map_err(err)?;
     crate::facts::parse(text)

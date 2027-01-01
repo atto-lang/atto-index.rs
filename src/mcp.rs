@@ -567,16 +567,20 @@ fn tool_response(result: Result<Value>) -> Value {
 const HIST_SUSPECTS: &str = "atto_index_hist_suspects";
 const HIST_SEAMS: &str = "atto_index_hist_seams";
 const HIST_RESOLUTIONS: &str = "atto_index_hist_resolutions";
+const HIST_FN: &str = "atto_index_hist_fn";
 const ABOUT: &str = "atto_index_about";
 
 fn hist_tools() -> Vec<Value> {
     vec![
         json!({"name": HIST_SUSPECTS,
-            "description": "Which commits could have introduced a defect near file:LINE? Reads the git-only history store (.atto/index/history.sqlite): seams (edges of each first-parent hunk, including deletion points blame cannot see) carried forward to the indexed HEAD, ranked by proximity with explained reasons (basis, certainty, score terms). Candidates narrow a bisect; they are not verdicts. Same-entity and upstream channels are not available yet.",
+            "description": "Which commits could have introduced a defect near file:LINE? Reads the history store (.atto/index/history.sqlite): seams (edges of each first-parent hunk, including deletion points blame cannot see) carried forward to the indexed HEAD, git blame of the lines around it, how recently each commit changed the file and, once `atto-index hist facts` has run, commits that changed the enclosing function (same_entity) or something it depends on (upstream). Every reason has a basis and certainty, and `ranks` gives its place in each list. Candidates narrow a bisect; they are not verdicts. Read `channels` and `gaps`: a file the compiler rejected has no function history.",
             "inputSchema": s(&[("loc","string","file:LINE at the indexed HEAD"),("radius","integer","seam distance in lines (default 5)"),("since","string","only commits after this ref"),("limit","integer","max suspects (default 20)")], &["loc"])}),
         json!({"name": HIST_SEAMS,
             "description": "Seams currently anchored in a file or line range (PATH or PATH:A-B), with the commit and hunk that made each.",
             "inputSchema": s(&[("range","string","PATH or PATH:A-B"),("limit","integer","max seams (default 200)")], &["range"])}),
+        json!({"name": HIST_FN,
+            "description": "Every recorded commit that changed a function, newest first, and how: signature, guard, call_edge, effect, flow, literal_only, body or formatting. Follows file renames and arity changes. Needs `atto-index hist facts`; commits without facts are listed under gaps.",
+            "inputSchema": s(&[("fn","string","UNIT::NAME/ARITY, an unambiguous NAME, or PATH:LINE"),("limit","integer","max changes (default 50)")], &["fn"])}),
         json!({"name": HIST_RESOLUTIONS,
             "description": "How merge, rebase and cherry-pick conflicts were resolved: ours, theirs, both, base, dropped, rewritten, or markers_committed, plus edits a clean merge does not explain (outside_conflict). Merges are reconstructed with git merge-tree, so outcomes are certainty MAY; rebases appear only if captured with `atto-index hist record-resolution`.",
             "inputSchema": s(&[("merge","string","only this commit"),("path","string","only this file"),("outcome","string","only this outcome"),("limit","integer","max regions (default 50)")], &[])}),
@@ -613,6 +617,13 @@ fn hist_call(opts: &ServeOptions, name: &str, a: &Value) -> Result<Value> {
                 outcome: optional_text("outcome")?,
                 limit: num(a, "limit", crate::history_merge::DEFAULT_LIMIT),
             },
+        )
+    } else if name == HIST_FN {
+        crate::history_fn::fn_in_repo(
+            root,
+            &db,
+            text(a, "fn")?,
+            num(a, "limit", crate::history_fn::DEFAULT_FN_LIMIT),
         )
     } else if name == HIST_SUSPECTS {
         crate::history::suspects_in_repo(&crate::history::SuspectsRequest {
@@ -724,7 +735,7 @@ fn available_tools(allow_pr: bool, has_root: bool) -> Value {
 // database or performing opt-in refresh. Nested future schemas require
 // their own validation; this is not a general JSON Schema implementation.
 fn admit_tool(catalog: &Value, name: &str, args: &Value) -> Result<()> {
-    if [HIST_SUSPECTS, HIST_SEAMS, HIST_RESOLUTIONS].contains(&name)
+    if [HIST_SUSPECTS, HIST_SEAMS, HIST_RESOLUTIONS, HIST_FN].contains(&name)
         && !catalog
             .as_array()
             .is_some_and(|entries| entries.iter().any(|entry| entry["name"].as_str() == Some(name)))
@@ -1107,7 +1118,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                         let query = crate::aql::parse(crate::aql::Service::Index, crate::aql::query_text(&args)?)?;
                         admit_tool(&catalog, &query.name, &query.args)?;
                     }
-                    if [HIST_SUSPECTS, HIST_SEAMS, HIST_RESOLUTIONS].contains(&name.as_str()) {
+                    if [HIST_SUSPECTS, HIST_SEAMS, HIST_RESOLUTIONS, HIST_FN].contains(&name.as_str()) {
                         return hist_call(&opts, &name, &args);
                     }
                     if name == "atto_index_pr" {

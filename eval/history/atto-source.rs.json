@@ -1,0 +1,53 @@
+{
+ "corpus": "atto-lang/atto-source.rs",
+ "labels": [
+  {
+   "fix": "df5f3f4f3c7a1be0a5284932a852bcd28fe4855f",
+   "causes": [
+    "2aeddf7450b3e42f446b53d1abf2f0e4c87c31ad"
+   ],
+   "source": "stated",
+   "note": "Repair the compiler CI steps that fail on main"
+  },
+  {
+   "fix": "3852fc625c1b3eb8e88abb49bc43cfa5c04c0ad3",
+   "causes": [
+    "c7f3106e5ebb3730ec4a91c4af5f89cef9096f51"
+   ],
+   "source": "stated",
+   "note": "fix: restore a buildable main rebuilt from e87fa1bc6"
+  },
+  {
+   "fix": "369655e086f78d416f9830f5c357258cf60ce12b",
+   "causes": [
+    "9b04a6d8abee6db7e75e881a327d904ae8a4ab3c"
+   ],
+   "source": "stated",
+   "note": "fix(rs): recover compiler library exports after stale actor spawn merge"
+  },
+  {
+   "fix": "b37ffd1f7cc2e602da4f1196b2ab7aa249d5a500",
+   "causes": [
+    "6420ab168c141952717877c289bb28ffabe6dc54"
+   ],
+   "source": "stated",
+   "note": "fix(rs): restore physical receipt and Loom registry after regression"
+  },
+  {
+   "fix": "94300d770a9308a1723ec3f2894a6e577482ca40",
+   "causes": [
+    "76b1ad8776e82cec930a940aa01907e10415cf48"
+   ],
+   "source": "stated",
+   "note": "fix(actor): traverse refinement checks in stack admission after integration"
+  },
+  {
+   "fix": "026739474d0702d55b02b9772f8b13a7c7b461b0",
+   "causes": [
+    "eb7539742c660a1c3379de2de09f76bd72c9ee1e"
+   ],
+   "source": "stated",
+   "note": "fix(tuple): constructor fields and Array preflight, 116 Rust tests + 29-case proof"
+  }
+ ]
+}

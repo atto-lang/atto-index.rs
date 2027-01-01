@@ -1,6 +1,6 @@
 # Change history, diff boundaries and conflict resolutions (RFC)
 
-**Status: H0 is implemented (#212), and so is the git-only part of H2 (see [What H2 implements](#what-h2-implements)). H1, H3 and H4 are proposals.** [ACCEPTANCE.md](ACCEPTANCE.md) places "semantic history" and "embeddings" beyond 1.0; this RFC describes what they would be, so that 1.0 work does not close doors on them. All tooling proposed here is Rust, under the organization's Rust-first rule.
+**Status: H0 (#212), H1 (#254, see [What H1 implements](#what-h1-implements)), the git-only part of H2 (#252, see [What H2 implements](#what-h2-implements)) and H3 (see [What H3 implements](#what-h3-implements)) are implemented. H4 is a proposal.** [ACCEPTANCE.md](ACCEPTANCE.md) places "semantic history" and "embeddings" beyond 1.0; this RFC describes what they would be, so that 1.0 work does not close doors on them. All tooling proposed here is Rust, under the organization's Rust-first rule.
 
 **Relationship to other work.** This RFC extends [SEMANTIC_HISTORY_V1.md](SEMANTIC_HISTORY_V1.md) (merged in #194), which proposes `atto index hist <path-or-qname>`: walk first-parent history and report the revisions where a function's behavioural fingerprint changed, with a delta class. That note's `hist` is the function-level query here (`hist fn`); this RFC adds line seams, a persistent store, conflict-resolution records and a statistical layer around it, and uses its command name and delta classes. The embedding parts reuse the vector contract and `jev` rank fusion already on main (#206–#208, [VECTORS_JEV.md](VECTORS_JEV.md)) rather than defining a second one, and pick up learned embeddings when the provider work in draft #54 lands.
 
@@ -147,6 +147,21 @@ A seam is recorded in the coordinates of the commit that made it. Line 142 at HE
 
 A lost line anchor whose entity anchor is still valid is still a candidate, ranked by entity relation rather than line distance.
 
+### What H1 implements
+
+`src/history_fn.rs`. It differs from the sketches above in these ways:
+
+- **A separate command.** `hist facts` runs the compiler; `hist update` stays git-only and fast. It takes commits newest first, 200 per run by default, and stores each one as it finishes.
+- **Files are compiled inside their commit.** The `pr` blob cache compiles each file alone, which cannot work for a file with imports. `hist facts` writes the commit's `.atto` files to a scratch directory and compiles there. Facts are reused while the file, the compiler and every file the compiler read are the same.
+- **Tables.** `fact_units` and `fact_deps` hold function summaries per file content, `fact_commits` the state and gaps of each commit, and `fn_changes` one row per function a commit changed. `fn_changes` replaces `hunk_entities`: a change belongs to a commit and a function, not to one hunk, and site keys are not stored. `commits.facts_state` stays `none` because that table is append-only.
+- **Aspects** are `signature`, `guard`, `call_edge`, `effect`, `flow`, then `literal_only` or `body` when no fact differs but the text does, and `formatting` when only whitespace or comments do. Formatting and plain moves get no weight in `suspects`.
+- **Rejected files.** The compiler publishes no functions for a file it rejects, so its commits are `partial` with the reason. A different compiler revisits only commits with gaps.
+- **Identity.** A function is followed through a file rename git detects, and through an arity change when its name is otherwise unique in the file. A renamed function starts a new history.
+- **`upstream`** follows calls three deep in the facts at the indexed HEAD. The backward slice comes from `static.sqlite` and is used only for files whose indexed content is the content at that HEAD. Both describe HEAD, so these reasons are `MAY`.
+- **Score.** Text and function-level evidence are ranked apart and then fused as equals (see [Ranking](#ranking)).
+
+Not covered: a change outside every function, such as a constant that a function reads, is not attributed to that function.
+
 ## Recording conflict resolutions
 
 ### Reconstructing past merges
@@ -222,16 +237,22 @@ Each result explains itself:
 
 ### Ranking
 
-The default ranker is a transparent weighted sum, so every rank can be explained term by term:
+The ranker fuses ranked lists by reciprocal rank, with the constant `jev` uses (60), so every rank can be explained by its place in each list (`ranks`):
+
+- **text**: seams and resolutions by distance; the nearest line (`git blame -w`) or deletion point; and, among the commits those two found, the latest to change the file;
+- **functions**: same entity and upstream, once `hist facts` has run.
+
+Text and functions then count the same, so a change in a called function is not buried under every commit to this file. Without function facts the order is the text list, which is what [HISTORY_EVALUATION.md](HISTORY_EVALUATION.md) measures.
+
+Within the seam and function lists, a weighted sum decides:
 
 - channel: same entity > upstream (by slice depth) > proximity;
 - seam distance (closer is higher; `deletion_point` and `below` edges slightly above `above`);
 - aspect: guard and signature changes above body-only changes;
 - resolution: `rewritten`, `outside_conflict` and unaddressed semantic conflicts boost; `ours` / `theirs` do not;
-- recency, as a tiebreaker only;
 - `whitespace_only` and `generated` hunks sink.
 
-Initial weights are placeholders until the evaluation set below exists. A learned ranker may replace them only if it beats the hand-weighted one on that set, and its output must still list the reasons it was given.
+The function and resolution weights are still unmeasured. A learned ranker may replace any of this only if it beats it on the evaluation set, and its output must still list the reasons it was given.
 
 ## Statistical relations and embeddings
 
@@ -288,6 +309,18 @@ No ranking or statistical feature is described as effective until measured. The 
 
 The statistical layer earns a default-on place only by beating the structural ranker on this measure, and results are published with the executed commands and corpus, not as projections.
 
+### What H3 implements
+
+`src/history_eval.rs` and `src/history_cochange.rs`. Results are in [HISTORY_EVALUATION.md](HISTORY_EVALUATION.md).
+
+- **`hist labels`** drafts labels from commit messages: reverts, `Fixes: <commit>` and phrases such as "introduced in". `#N` is resolved through merge and squash subjects. Issue trackers and `git bisect` logs are not read.
+- **`hist eval`** replays each labelled fix as of its parent and compares `suspects` with three baselines. It builds the history of only the files it asks about; a test checks that this ranks exactly as a full store does.
+- **The text ranking was replaced** because the first measurement showed the H0 one was no better than blame.
+- **`hist cochange`** counts files, or functions with facts, that change in the same commits. It is `statistical` and is not used by `suspects`, because it found few of the causes `suspects` misses.
+- **SZZ labels are not stored.** Tracing a fix's lines with blame named the right commit about half the time.
+
+Open: labels in `.atto` code, without which the function channels cannot be measured; a refactoring-aware SZZ; seam and resolution fragility.
+
 ## Cost and backfill
 
 - Hunks, seams and anchors need only git and are cheap; a full history backfill is one pass of `git log -p`-equivalent work.
@@ -314,9 +347,9 @@ The statistical layer earns a default-on place only by beating the structural ra
 | Milestone | Scope | Depends on |
 | --- | --- | --- |
 | H0 | `history.sqlite`, hunks, seams, carried anchors, `suspects` by proximity, `seams` (implemented, #212) | git only |
-| H1 | Entity mapping from the `pr` blob cache, `hist fn`, same-entity and upstream (`slice`) channels | compiler facts |
+| H1 | Entity mapping, `hist fn`, same-entity and upstream (callees and `slice`) channels (implemented) | compiler facts |
 | H2 | Merge reconstruction, resolution outcomes, evil-merge edits, `record-resolution` (implemented); semantic-conflict follow-up, patch-id identity (open) | H0 |
-| H3 | Fix labels, SZZ, co-change, the evaluation harness and baseline numbers | H1 |
+| H3 | Fix labels, co-change, the evaluation harness and baseline numbers (implemented); function channels measured on `.atto` labels (open) | H1 |
 | H4 | `hist_vectors` for hunks and resolution regions on main's vector contract; `hist similar`; `jev` fusion in `suspects`; measured against H3 | H3 (learned embeddings later, via #54) |
 
 Each milestone ships with tests on synthetic repositories built in the test (as `tests/git_artifact_policy.rs` does) covering renames, deletions, merges with each outcome, evil merges and rebased commits.
