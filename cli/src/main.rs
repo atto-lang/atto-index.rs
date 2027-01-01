@@ -1091,6 +1091,7 @@ fn run() -> Result<Value, String> {
                     .parse::<u16>()
                     .map_err(|_| "invalid port")?;
                 local_web::serve(port, "AttoIndex", atto_index::web_queries::schema(), |q| {
+                    if q == ":sessions" { return atto_index::sessions::snapshot(); }
                     atto_index::web_queries::query(&store, q)
                 })?;
                 return Ok(Value::Null);
