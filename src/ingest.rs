@@ -174,7 +174,8 @@ fn same_facts(tx: &rusqlite::Transaction<'_>, unit: &Unit, source: Option<&str>)
         if digest != fact_receipt(unit)? {
             return Err("same source/compiler identity supplied divergent semantic facts".into());
         }
-        return Ok(old_source.as_deref() == source);
+        return Ok(old_source.as_deref() == source
+            && crate::diagnostics::reusable(tx, unit, &digest)?);
     }
     Ok(false)
 }

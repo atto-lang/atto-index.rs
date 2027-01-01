@@ -130,3 +130,6 @@ pub mod diagnostics;
 
 #[cfg(test)]
 mod htap_grouped_tests;
+
+#[cfg(test)]
+mod publication_tests;

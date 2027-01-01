@@ -933,6 +933,25 @@ impl Session {
     }
 }
 
+fn valid_ready_params(params: Option<&Value>) -> bool {
+    params.is_none_or(|v| {
+        v.as_object().is_some_and(|p| {
+            p.iter().all(|(key, value)| key == "_meta" && value.is_object())
+        })
+    })
+}
+
+#[test]
+fn ready_notification_accepts_only_optional_metadata() {
+    assert!(valid_ready_params(None));
+    for params in [json!({}), json!({"_meta":{"trace":"ok"}})] {
+        assert!(valid_ready_params(Some(&params)));
+    }
+    for params in [Value::Null, json!([]), json!({"_meta":false}), json!({"name":"unexpected"})] {
+        assert!(!valid_ready_params(Some(&params)));
+    }
+}
+
 fn valid_initialize(params: Option<&Value>) -> bool {
     let Some(p) = params.and_then(Value::as_object) else {
         return false;
@@ -1056,6 +1075,8 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         let valid_id = id.as_ref().is_none_or(|id| id.is_string() || id.is_i64() || id.is_u64());
         if !req.is_object()
             || req.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+            || req.get("result").is_some()
+            || req.get("error").is_some()
             || method.is_empty()
             || !valid_id
         {
@@ -1068,6 +1089,12 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                 reply(&mut stdout, id, Err((-32602, "invalid MCP parameters".into())))
                     .map_err(crate::err)?;
             }
+            continue;
+        }
+        // A malformed notification must never transition Negotiated to Ready.
+        if method == "notifications/initialized" && id.is_none()
+            && !valid_ready_params(req.get("params"))
+        {
             continue;
         }
         match session.admit(method, id.is_some(), valid_initialize(req.get("params"))) {
@@ -1152,7 +1179,10 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     for (alias, path) in &opts.attach {
                         store.attach_readonly(alias, path)?;
                     }
-                    let mut reply = call_tool(&store, opts.root.as_deref(), &name, &args)?;
+                    let control = crate::QueryControl::new(
+                        std::time::Instant::now() + std::time::Duration::from_secs(10),
+                    );
+                    let mut reply = call_tool_controlled(&store, opts.root.as_deref(), &name, &args, &control)?;
                     if name == ABOUT {
                         match &opts.root {
                             Some(root) if opts.allow_pr => {
