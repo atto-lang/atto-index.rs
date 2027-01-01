@@ -99,7 +99,8 @@ pub fn site_pins(store: &Store, units: &[&str]) -> Result<Value> {
 /// Read a compiler-issued site key against the same pinned fact snapshot.
 /// This is declared membership in a trusted local index, not producer
 /// authentication, source equivalence or proof of guest execution.
-/// Missing or mismatched snapshot pins are errors; a missing key is false.
+/// The key names a statement, `<function>/site/<n>`, or a function. Missing or
+/// mismatched snapshot pins are errors; a missing key is false.
 pub fn site_membership(store: &Store, expected_manifest: &str,
     expected_facts: &str, expected_config: &str, unit: &str,
     local_site: &str) -> Result<bool> {
@@ -113,17 +114,27 @@ pub fn site_membership(store: &Store, expected_manifest: &str,
         local_site.chars().any(char::is_control) {
         return Err("invalid site identity".into());
     }
-    let (owner, ordinal) = local_site.rsplit_once("/site/").ok_or("invalid site identity")?;
-    if owner.is_empty() || ordinal.is_empty() || !ordinal.bytes().all(|b| b.is_ascii_digit()) ||
-        (ordinal.len() > 1 && ordinal.starts_with('0')) || ordinal.parse::<u64>().is_err() {
-        return Err("invalid site identity".into());
-    }
+    let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit()) &&
+        (s.len() == 1 || !s.starts_with('0')) && s.parse::<u64>().is_ok();
+    let statement = local_site.rsplit_once("/site/");
+    let valid = match statement {
+        Some((owner, ordinal)) => !owner.is_empty() && number(ordinal),
+        None => local_site.split_once('/').is_some_and(|(name, arity)| !name.is_empty() &&
+            arity.split_once('~').map_or(number(arity), |(arity, n)| number(arity) && number(n))),
+    };
+    if !valid { return Err("invalid site identity".into()); }
+    let owner = statement.map_or(local_site, |(owner, _)| owner);
     let key = format!("{unit}::{local_site}");
     let owner = format!("{unit}::{owner}");
     store.with_query_budget(|| store.read_snapshot(|s| {
         if crate::coverage::manifest(&s.conn)? != expected_manifest ||
             fact_digest(&s.conn)? != expected_facts || config(&s.conn)? != expected_config {
             return Err("stale or mismatched site snapshot".into());
+        }
+        if statement.is_none() {
+            return s.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM functions f JOIN units u ON u.id=f.unit_id WHERE u.path=?1 AND f.key=?2 AND u.outcome='accepted' AND f.rejected IS NULL)",
+                params![unit,key], |r| r.get(0)).map_err(err);
         }
         let found: bool = s.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM site_keys k JOIN units u ON u.id=k.unit_id JOIN functions f ON f.unit_id=k.unit_id AND f.key=k.fn WHERE u.path=?1 AND k.key=?2 AND k.fn=?3 AND u.outcome='accepted' AND f.rejected IS NULL)",

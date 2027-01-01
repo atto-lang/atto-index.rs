@@ -27,6 +27,14 @@ fn membership_requires_exact_facts_not_only_unit_manifest() {
     assert!(!site_membership(&a, manifest, &facts_a, &config, "src/pay.atto", "calculate_tax/1/site/1").unwrap());
     assert!(!site_membership(&b, manifest, &facts_b, &config, "src/pay.atto", "calculate_tax/1/site/0").unwrap());
     assert!(site_membership(&b, manifest, &facts_b, &config, "src/pay.atto", "calculate_tax/1/site/1").unwrap());
+    // A function is a site too: an actor's turn starts before its first statement.
+    assert!(site_membership(&a, manifest, &facts_a, &config, "src/pay.atto", "calculate_tax/1").unwrap());
+    assert!(!site_membership(&a, manifest, &facts_a, &config, "src/pay.atto", "calculate_tax/2").unwrap());
+    assert!(!site_membership(&a, manifest, &facts_a, &config, "src/other.atto", "calculate_tax/1").unwrap());
+    assert!(site_membership(&a, manifest, &facts_b, &config, "src/pay.atto", "calculate_tax/1").is_err());
+    for key in ["", "calculate_tax", "calculate_tax/", "/1", "calculate_tax/01", "calculate_tax/1/2", "calculate_tax/1~"] {
+        assert!(site_membership(&a, manifest, &facts_a, &config, "src/pay.atto", key).is_err(), "{key}");
+    }
     assert!(site_membership(&b, manifest, &facts_a, &config, "src/pay.atto", "calculate_tax/1/site/0").is_err());
     assert!(site_membership(&a, &"f".repeat(64), &facts_a, &config, "src/pay.atto", "calculate_tax/1/site/0").is_err());
     assert!(site_membership(&a, manifest, &facts_a, &hex_sha256(b"other"), "src/pay.atto", "calculate_tax/1/site/0").is_err());
