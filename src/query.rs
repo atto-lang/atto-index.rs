@@ -703,14 +703,40 @@ impl<'a> Index<'a> {
     }
 
     pub fn references(&self, input: &str, limit: usize) -> Result<Value> {
+        // Keep resolution, count, page, source snippets and generation together.
+        // MCP already owns a snapshot. Direct library users may not.
+        let tx = self.conn.is_autocommit()
+            .then(|| self.conn.unchecked_transaction()).transpose().map_err(err)?;
+        let result = self.reference_page(input, limit)?;
+        if let Some(tx) = tx {
+            tx.commit().map_err(err)?;
+        }
+        Ok(result)
+    }
+
+    fn reference_page(&self, input: &str, limit: usize) -> Result<Value> {
         let (t, others) = self.resolve_one(input)?;
-        let rows = match &t {
-            Target::Binding(k) => self.all("SELECT r.access, r.line, r.col, r.guard, u.path unit FROM refs r JOIN units u ON u.id=r.unit_id WHERE r.binding=?1 ORDER BY r.line, r.col", &[k])?,
-            Target::Field(k) => self.all("SELECT r.access, r.line, r.col, r.guard, r.fn, u.path unit FROM field_refs r JOIN units u ON u.id=r.unit_id WHERE r.field=?1 ORDER BY u.path, r.line", &[k])?,
-            Target::Function(k) => self.all("SELECT 'call' access, c.line, c.col, c.guard, c.fn, c.call_kind, u.path unit FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.callee=?1 ORDER BY u.path, c.line", &[k])?,
+        let (key, fields, source, order) = match &t {
+            Target::Binding(k) => (k, "r.access, r.line, r.col, r.guard, u.path unit",
+                "refs r JOIN units u ON u.id=r.unit_id WHERE r.binding=?1", "r.line, r.col"),
+            Target::Field(k) => (k, "r.access, r.line, r.col, r.guard, r.fn, u.path unit",
+                "field_refs r JOIN units u ON u.id=r.unit_id WHERE r.field=?1", "u.path, r.line"),
+            Target::Function(k) => (k, "'call' access, c.line, c.col, c.guard, c.fn, c.call_kind, u.path unit",
+                "calls c JOIN units u ON u.id=c.unit_id WHERE c.callee=?1", "u.path, c.line"),
             Target::Location { .. } => return Err("references needs a binding, field or function, not a location".into()),
         };
-        let total = rows.len();
+        // Only fixed fragments above enter SQL. Bind the target and page size.
+        let total: i64 = self.conn.query_row(&format!("SELECT count(*) FROM {source}"),
+            [key], |row| row.get(0)).map_err(err)?;
+        let total = usize::try_from(total).map_err(err)?;
+        let page = limit.min(total);
+        if page > MAX_MATERIALIZED_ROWS {
+            return Err("index row budget exhausted".into());
+        }
+        let rows = if page == 0 { Vec::new() } else {
+            self.all(&format!("SELECT {fields} FROM {source} ORDER BY {order} LIMIT ?2"),
+                &[key, &(page as i64)])?
+        };
         let mut items = Vec::new();
         for mut r in rows.into_iter().take(limit) {
             let g = r.get("guard").and_then(Value::as_str).map(str::to_string);
