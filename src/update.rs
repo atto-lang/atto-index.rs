@@ -85,6 +85,9 @@ impl ScratchDir {
     pub(crate) fn new(prefix: &str) -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let mut last: Option<std::io::Error> = None;
+        // The real path: a compiler may refuse sources behind a symbolic link,
+        // and the temporary directory of macOS is behind one.
+        let base = std::env::temp_dir().canonicalize().map_err(err)?;
         for _ in 0..8 {
             let stamp = std::time::SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -95,8 +98,7 @@ impl ScratchDir {
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed),
             ));
-            let path = std::env::temp_dir()
-                .join(format!("{prefix}-{}-{entropy:016x}", std::process::id()));
+            let path = base.join(format!("{prefix}-{}-{entropy:016x}", std::process::id()));
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             {
@@ -234,7 +236,8 @@ pub(crate) fn compiler_digest(path: &Path) -> Result<String> {
 }
 pub(crate) const SOURCE_LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) const FACTS_LIMIT: usize = 64 * 1024 * 1024;
-const PROBE_SOURCE: &str = "fnc main(): int {\n  return 0;\n}\n";
+/// `pub`, because not every compiler lets `main` be private.
+pub(crate) const PROBE_SOURCE: &str = "pub fnc main(): int {\n  return 0;\n}\n";
 
 pub(crate) fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let file = std::fs::File::open(path).map_err(err)?;
@@ -842,6 +845,11 @@ mod watchdog_tests {
         assert_eq!(supervise(&mut shell("head -c 65536 /dev/zero >&2"),t).unwrap().1.len(),65536);
         assert!(supervise(&mut shell("head -c 65537 /dev/zero >&2"),t).is_err());
         assert!(supervise(&mut shell("head -c 2000000 /dev/zero"),t).is_ok());
+    }
+    #[test]
+    fn a_compiler_gets_sources_without_symbolic_links() {
+        let scratch = ScratchDir::new("atto-index-real-path").unwrap();
+        assert_eq!(scratch.path(), scratch.path().canonicalize().unwrap());
     }
     #[test]
     fn nonterminating_compiler_is_killed() {

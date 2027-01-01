@@ -4,6 +4,7 @@
 //! NOT linked package support or compiler attestation.
 use crate::{err,Result,dependencies::{self,Dependency,Dimension,Entry,Fingerprints,Manifest},store::Store};
 use rusqlite::{params,Connection,OptionalExtension};
+use serde_json::Value;
 use std::collections::{BTreeMap,BTreeSet};
 
 #[derive(Debug,Clone,Eq,PartialEq)]
@@ -52,18 +53,46 @@ pub struct SiteSnapshotPins {
 }
 
 pub fn capture_site_snapshot(store: &Store) -> Result<SiteSnapshotPins> {
+    store.with_query_budget(|| store.read_snapshot(|s| site_snapshot(s)))
+}
+fn site_snapshot(s: &Store) -> Result<SiteSnapshotPins> {
+    let manifest_bytes = crate::coverage::manifest_bytes(&s.conn)?;
+    if manifest_bytes.len() > 16 * 1024 * 1024 {
+        return Err("site manifest byte budget exceeded".into());
+    }
+    let manifest_sha256 = crate::update::hex_sha256(&manifest_bytes);
+    Ok(SiteSnapshotPins {
+        manifest_bytes,
+        manifest_sha256,
+        facts_sha256: fact_digest(&s.conn)?,
+        config_sha256: config(&s.conn)?,
+    })
+}
+
+/// What another tool needs to bind its probes to this index, from one read
+/// snapshot: the pins, and for each unit the digest of its source and the keys
+/// of its statement sites. Neither authenticates the compiler nor proves a run.
+pub fn site_pins(store: &Store, units: &[&str]) -> Result<Value> {
+    const MAX_SITES: usize = 10_000;
+    if units.is_empty() { return Err("site pins need at least one unit".into()); }
     store.with_query_budget(|| store.read_snapshot(|s| {
-        let manifest_bytes = crate::coverage::manifest_bytes(&s.conn)?;
-        if manifest_bytes.len() > 16 * 1024 * 1024 {
-            return Err("site manifest byte budget exceeded".into());
+        let pins = site_snapshot(s)?;
+        let (mut listed, mut total) = (serde_json::Map::new(), 0);
+        for unit in units {
+            crate::facts::validate_unit_path(unit)?;
+            let (id, source): (i64, String) = s.conn.query_row(
+                "SELECT id,sha256 FROM units WHERE path=?1 AND outcome='accepted'", [unit], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional().map_err(err)?.ok_or_else(|| format!("the index has no accepted unit {unit}"))?;
+            let mut q = s.conn.prepare("SELECT k.key FROM site_keys k JOIN functions f ON f.unit_id=k.unit_id AND f.key=k.fn
+                WHERE k.unit_id=?1 AND f.rejected IS NULL ORDER BY k.key COLLATE BINARY LIMIT ?2").map_err(err)?;
+            let sites = q.query_map(params![id, (MAX_SITES + 1 - total) as i64], |r| r.get::<_, String>(0)).map_err(err)?
+                .collect::<std::result::Result<Vec<_>, _>>().map_err(err)?;
+            total += sites.len();
+            if total > MAX_SITES { return Err(format!("more than {MAX_SITES} sites; name fewer units")); }
+            listed.insert((*unit).into(), serde_json::json!({"source_sha256": source, "sites": sites}));
         }
-        let manifest_sha256 = crate::update::hex_sha256(&manifest_bytes);
-        Ok(SiteSnapshotPins {
-            manifest_bytes,
-            manifest_sha256,
-            facts_sha256: fact_digest(&s.conn)?,
-            config_sha256: config(&s.conn)?,
-        })
+        Ok(serde_json::json!({"schema": "atto-index-site-pins-v1", "manifest_sha256": pins.manifest_sha256,
+            "facts_sha256": pins.facts_sha256, "config_sha256": pins.config_sha256, "units": listed}))
     }))
 }
 

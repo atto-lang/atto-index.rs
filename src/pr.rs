@@ -256,7 +256,7 @@ fn atto_blobs(repo: &Path, commit: &str) -> Result<BTreeMap<String, String>> {
     Ok(m)
 }
 
-const PR_PROBE_SOURCE: &str = "fnc main(): int {\n  return 0;\n}\n";
+use crate::update::PROBE_SOURCE as PR_PROBE_SOURCE;
 
 fn pr_compiler_probe(compiler: &Path, scratch: &Path) -> Result<Unit> {
     let probe = scratch.join("probe.atto");
