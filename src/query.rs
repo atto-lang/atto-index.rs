@@ -97,6 +97,20 @@ pub(crate) fn with_materialization_budget<T>(query: impl FnOnce() -> Result<T>) 
     materialization_scope(MAX_REQUEST_MATERIALIZATION_CHARGE, query)
 }
 
+// Count work before cloning paths. A pop limit alone does not bound fanout.
+// This is cumulative allocation accounting, including paths already consumed.
+#[derive(Default)]
+struct GraphBudget(usize);
+
+impl GraphBudget {
+    fn reserve(&mut self, bytes: usize) -> Result<()> {
+        crate::query_budget::check()?;
+        self.0 = charge(self.0, bytes, 16 * 1024 * 1024)
+            .map_err(|_| "index graph copy budget exhausted")?;
+        scoped_charge(bytes)
+    }
+}
+
 fn preflight_row(
     row: &rusqlite::Row<'_>,
     names: &[String],
@@ -232,16 +246,13 @@ impl<'a> Index<'a> {
     pub fn all(&self, sql: &str, params: &[&dyn ToSql]) -> Result<Vec<Row>> {
         let mut st = self.conn.prepare_cached(sql).map_err(err)?;
         let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
-        let mut rows = st.query(params).map_err(err)?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next().map_err(err)? {
+        collect_bounded(&mut st, params, |r| {
             let mut m = Map::new();
             for (i, n) in names.iter().enumerate() {
-                m.insert(n.clone(), to_json(r.get_ref(i).map_err(err)?));
+                m.insert(n.clone(), to_json(r.get_ref(i)?));
             }
-            out.push(m);
-        }
-        Ok(out)
+            Ok(m)
+        })
     }
 
     fn one(&self, sql: &str, params: &[&dyn ToSql]) -> Result<Option<Row>> {
@@ -782,7 +793,8 @@ impl<'a> Index<'a> {
                 break;
             }
         }
-        let partial: Vec<Value> = seen.iter().filter_map(|k| self.function_row(k).ok().flatten())
+        let partial: Vec<Value> = seen.iter().map(|k| self.function_row(k))
+            .collect::<Result<Vec<_>>>()?.into_iter().flatten()
             .filter(|r| sv(r, "coverage") != "full")
             .map(|r| json!({"fn": sv(&r, "qname"), "gaps": serde_json::from_str::<Value>(sv(&r, "gaps")).unwrap_or(Value::Null)}))
             .collect();
@@ -853,9 +865,11 @@ impl<'a> Index<'a> {
         let mut queue: VecDeque<(String, Vec<Hop>)> =
             VecDeque::from([(target_fn.clone(), Vec::new())]);
         let mut found: Vec<(String, Vec<Hop>, &'static str)> = Vec::new();
+        let mut copies = GraphBudget::default();
         let mut expansions = 0usize;
         let mut truncated = false;
         while let Some((f, hops)) = queue.pop_front() {
+            crate::query_budget::check()?;
             if found.len() >= max_paths {
                 truncated = true;
                 break;
@@ -878,10 +892,8 @@ impl<'a> Index<'a> {
                 None
             };
             if let Some(kind) = entry {
-                found.push((f.clone(), hops.clone(), kind));
-                if is_from || kind == "main" {
-                    continue;
-                }
+                found.push((f, hops, kind));
+                continue;
             }
             if hops.len() >= max_depth {
                 truncated = true;
@@ -895,6 +907,13 @@ impl<'a> Index<'a> {
                 if caller == target_fn || hops.iter().any(|h| h.caller == caller) {
                     continue;
                 } // no cycles
+                let previous = hops.iter().fold(0usize, |sum, h| {
+                    sum.saturating_add(384 + h.caller.len() + h.callee.len() + h.kind.len()
+                        + h.certainty.len() + h.unit.len() + h.guard.as_ref().map_or(0, String::len))
+                });
+                copies.reserve(previous.saturating_add(512 + 2 * caller.len() + f.len()
+                    + sv(&c, "guard").len() + sv(&c, "unit").len()
+                    + sv(&c, "call_kind").len() + sv(&c, "certainty").len()))?;
                 let mut h = hops.clone();
                 h.push(Hop {
                     caller: caller.clone(),
@@ -940,7 +959,7 @@ impl<'a> Index<'a> {
                 .collect();
             let partial: Vec<String> = fns
                 .iter()
-                .filter_map(|k| self.function_row(k).ok().flatten())
+                .map(|k| self.function_row(k)).collect::<Result<Vec<_>>>()?.into_iter().flatten()
                 .filter(|r| sv(r, "coverage") != "full")
                 .map(|r| sv(&r, "qname").to_string())
                 .collect();
@@ -994,6 +1013,7 @@ impl<'a> Index<'a> {
         };
         let mut out = Vec::new();
         let mut truncated = false;
+        let mut copies = GraphBudget::default();
         for dir in match direction {
             "up" => vec!["up"],
             "down" => vec!["down"],
@@ -1003,6 +1023,7 @@ impl<'a> Index<'a> {
             let mut queue: VecDeque<(String, usize, Vec<Value>)> =
                 seeds.iter().map(|s| (s.clone(), 0, Vec::new())).collect();
             while let Some((n, d, path)) = queue.pop_front() {
+                crate::query_budget::check()?;
                 if d >= max_depth {
                     truncated = true;
                     continue;
@@ -1017,6 +1038,12 @@ impl<'a> Index<'a> {
                     if !seen.insert(other.clone()) {
                         continue;
                     }
+                    let cost = path.iter().fold(0usize, |sum, hop| {
+                        sum.saturating_add(512 + ["rel","from","to","at"].iter()
+                            .filter_map(|k| hop[*k].as_str()).map(str::len).sum::<usize>())
+                    });
+                    copies.reserve(cost.saturating_add(512 + other.len() + n.len()
+                        + sv(&r, "rel").len() + sv(&r, "unit").len()))?;
                     let mut p = path.clone();
                     p.push(json!({"rel": sv(&r, "rel"), "from": if dir == "up" { &other } else { &n },
                         "to": if dir == "up" { &n } else { &other }, "at": format!("{}:{}", sv(&r, "unit"), iv(&r, "line"))}));
@@ -1095,6 +1122,7 @@ impl<'a> Index<'a> {
         let mut queue: VecDeque<(String, usize)> = seeds.iter().map(|s| (s.clone(), 0)).collect();
         let mut truncated = false;
         while let Some((n, d)) = queue.pop_front() {
+            crate::query_budget::check()?;
             if d >= max_depth {
                 truncated = true;
                 continue;
@@ -1173,7 +1201,9 @@ impl<'a> Index<'a> {
         let mut direct = Vec::new();
         let mut transitive: BTreeMap<String, Value> = BTreeMap::new();
         let mut unknown = Vec::new();
+        let mut copies = GraphBudget::default();
         while let Some((f, via)) = queue.pop_front() {
+            crate::query_budget::check()?;
             let fr = self.function_row(&f)?;
             let mut effs: Vec<(String, i64)> = Vec::new();
             if fr.as_ref().is_some_and(|r| iv(r, "suspends") == 1) {
@@ -1212,6 +1242,7 @@ impl<'a> Index<'a> {
                         // Asynchronous causality: the receiver's effects happen in
                         // another actor, later. Follow it, but mark the hop.
                         if via.len() <= depth && seen.insert(callee.clone()) {
+                            copies.reserve(via.iter().map(|s| 32 + s.len()).sum())?;
                             let mut v = via.clone();
                             v.push(format!("~> {} (async message)", self.fn_label(&callee)?));
                             queue.push_back((callee, v));
@@ -1224,6 +1255,7 @@ impl<'a> Index<'a> {
                             );
                         }
                         if via.len() <= depth && seen.insert(callee.clone()) {
+                            copies.reserve(via.iter().map(|s| 32 + s.len()).sum())?;
                             let mut v = via.clone();
                             v.push(self.fn_label(&callee)?);
                             queue.push_back((callee, v));
@@ -1234,6 +1266,9 @@ impl<'a> Index<'a> {
             for (e, line) in effs {
                 if f == root {
                     direct.push(json!({"effect": e, "line": line}));
+                }
+                if !transitive.contains_key(&e) {
+                    copies.reserve(via.iter().map(|s| 32 + s.len()).sum())?;
                 }
                 transitive
                     .entry(e)
@@ -1496,5 +1531,36 @@ mod like_escape_tests {
         assert!(!matches("1000", "0%"));
         assert!(matches("100%", "0%"));
         assert!(matches("a\\b", "a\\b"));
+    }
+}
+
+#[cfg(test)]
+mod graph_budget_checks {
+    use super::*;
+
+    #[test]
+    fn generic_queries_preflight_rows_and_reset_after_errors() {
+        let db = Connection::open_in_memory().unwrap();
+        let ix = Index::new(&db);
+        let sql = "WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<16385) SELECT i FROM x";
+        assert!(ix.all(sql, &[]).unwrap_err().contains("row budget"));
+        assert!(ix.all("SELECT printf('%.*c',1048577,'a')", &[]).unwrap_err().contains("cell budget"));
+        assert!(materialization_scope(10, || ix.all("SELECT 1", &[])).is_err());
+        assert_eq!(ix.all("SELECT 1 AS n", &[]).unwrap()[0]["n"], 1);
+    }
+
+    #[test]
+    fn traversal_charges_before_copy_and_honors_cancellation() {
+        let mut budget = GraphBudget::default();
+        budget.reserve(16 * 1024 * 1024).unwrap();
+        assert!(budget.reserve(1).is_err());
+        let db = Connection::open_in_memory().unwrap();
+        let ctrl = crate::QueryControl::new(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        assert!(crate::query_budget::controlled(&db, &ctrl, || {
+            ctrl.cancel();
+            assert!(GraphBudget::default().reserve(1).is_err());
+            Ok(())
+        }).is_err());
+        GraphBudget::default().reserve(1).unwrap();
     }
 }

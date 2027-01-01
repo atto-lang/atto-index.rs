@@ -1179,7 +1179,10 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     for (alias, path) in &opts.attach {
                         store.attach_readonly(alias, path)?;
                     }
-                    let mut reply = call_tool(&store, opts.root.as_deref(), &name, &args)?;
+                    let control = crate::QueryControl::new(
+                        std::time::Instant::now() + std::time::Duration::from_secs(10),
+                    );
+                    let mut reply = call_tool_controlled(&store, opts.root.as_deref(), &name, &args, &control)?;
                     if name == ABOUT {
                         match &opts.root {
                             Some(root) if opts.allow_pr => {
