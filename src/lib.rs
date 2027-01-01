@@ -21,6 +21,7 @@ pub mod agents;
 pub mod code_map;
 pub mod code_scan;
 pub mod columnar;
+pub mod console;
 pub mod coverage;
 pub mod dependencies;
 pub mod scalar_impact;

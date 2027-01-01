@@ -1,14 +1,20 @@
-//! Bounded, loopback-only HTTP/1.1 preview. No HTTP MCP endpoint yet.
+//! Bounded, loopback-only HTTP/1.1 for the local console. No HTTP MCP endpoint.
+//! This file decides who may ask; `atto_index::console` decides what is answered.
+use atto_index::{agents::random_hex, console};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
     net::{TcpListener, TcpStream},
+    sync::Arc,
     time::{Duration, Instant},
 };
 const HEADER: usize = 8192;
 const BODY: usize = 16384;
 const RESPONSE: usize = 262144;
+/// Browsers open several connections at once and keep some of them silent.
+const CONNECTIONS: usize = 32;
+const PAGES: [&str; 4] = ["/", "/app.js", "/style.css", "/icon.svg"];
 struct Request {
     method: String,
     path: String,
@@ -44,10 +50,7 @@ fn parse_head(b: &[u8]) -> io::Result<(String, String, BTreeMap<String, String>,
     let method = first.next().unwrap_or("");
     let path = first.next().unwrap_or("");
     if !matches!(method, "GET" | "POST")
-        || !matches!(
-            path,
-            "/" | "/app.js" | "/style.css" | "/api/query" | "/api/schema"
-        )
+        || !(PAGES.contains(&path) || console::ENDPOINTS.contains(&path))
         || first.next() != Some("HTTP/1.1")
         || first.next().is_some()
     {
@@ -180,7 +183,7 @@ fn authorized(r: &Request, port: u16, token: &str) -> bool {
             .is_none_or(|v| v == "same-origin")
 }
 fn send(s: &mut TcpStream, status: &str, ty: &str, body: &[u8]) -> io::Result<()> {
-    let head=format!("HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n\r\n",body.len());
+    let head=format!("HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n\r\n",body.len());
     let end = Instant::now() + Duration::from_secs(3);
     for mut bytes in [head.as_bytes(), body] {
         while !bytes.is_empty() {
@@ -219,13 +222,33 @@ fn reply(s: &mut TcpStream, status: &str, v: Value) -> io::Result<()> {
     }
     send(s, status, "application/json", &out.0)
 }
+fn status_line(status: u16) -> &'static str {
+    match status {
+        200 => "200 OK",
+        202 => "202 Accepted",
+        400 => "400 Bad Request",
+        403 => "403 Forbidden",
+        404 => "404 Not Found",
+        409 => "409 Conflict",
+        _ => "503 Service Unavailable",
+    }
+}
+/// The operator's token, or a new one that lives as long as this process.
+fn session_token() -> Result<String, String> {
+    match std::env::var("ATTO_WEB_TOKEN") {
+        Ok(token) if token_valid(&token) => Ok(token),
+        Ok(_) => Err("ATTO_WEB_TOKEN must be 32 to 128 letters, digits, - or _".into()),
+        Err(std::env::VarError::NotPresent) => random_hex(32)
+            .map_err(|e| format!("{e}; set ATTO_WEB_TOKEN to a random base64url token")),
+        Err(e) => Err(format!("invalid ATTO_WEB_TOKEN: {e}")),
+    }
+}
 fn handle(
     s: &mut TcpStream,
     port: u16,
     token: &str,
     title: &str,
-    schema: &Value,
-    query: &impl Fn(&str) -> Result<Value, String>,
+    answer: &impl Fn(&str, &Value) -> (u16, Value),
 ) -> io::Result<()> {
     let r = match request(s) {
         Ok(r) => r,
@@ -253,7 +276,8 @@ fn handle(
             "text/css; charset=utf-8",
             include_bytes!("web/style.css"),
         ),
-        ("POST", "/api/schema" | "/api/query") => {
+        ("GET", "/icon.svg") => send(s, "200 OK", "image/svg+xml", include_bytes!("web/icon.svg")),
+        ("POST", path) if console::ENDPOINTS.contains(&path) => {
             if !authorized(&r, port, token) {
                 return send(s, "403 Forbidden", "text/plain", b"unauthorized");
             }
@@ -262,46 +286,40 @@ fn handle(
                 Ok(v) => v,
                 Err(_) => return reply(s, "400 Bad Request", json!({"error":"invalid JSON"})),
             };
-            if r.path == "/api/schema" {
-                return if v.is_null() {
-                    reply(s, "200 OK", schema.clone())
-                } else {
-                    reply(s, "400 Bad Request", json!({"error":"expected null"}))
-                };
-            }
-            let Some(q) = v.as_str() else {
-                return reply(
-                    s,
-                    "400 Bad Request",
-                    json!({"error":"expected query string"}),
-                );
-            };
-            match query(q) {
-                Ok(data) => reply(s, "200 OK", json!({"data":data})),
-                Err(e) => reply(s, "400 Bad Request", json!({"error":e})),
-            }
+            let (status, data) = answer(path, &v);
+            reply(s, status_line(status), data)
         }
         _ => send(s, "404 Not Found", "text/plain", b"not found"),
     }
 }
-pub fn serve(
-    port: u16,
-    title: &str,
-    schema: Value,
-    query: impl Fn(&str) -> Result<Value, String>,
-) -> Result<(), String> {
-    let token = std::env::var("ATTO_WEB_TOKEN")
-        .map_err(|_| "set ATTO_WEB_TOKEN to a cryptographically random base64url token")?;
-    if !token_valid(&token) {
-        return Err("invalid ATTO_WEB_TOKEN format".into());
-    }
+pub fn serve(port: u16, title: &str, console: console::Console) -> Result<(), String> {
+    let token = session_token()?;
     let listener =
         TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    eprintln!("{title}: http://127.0.0.1:{port}/");
+    // The fragment stays in the browser: it is never part of a request.
+    // Not `eprintln!`, which panics when nobody reads the other end.
+    let _ = writeln!(
+        io::stderr(),
+        "{title}: http://127.0.0.1:{port}/#token={token}\nOpen that link. Anyone who has it can use this console until you stop it."
+    );
+    let shared = Arc::new((token, title.to_owned(), console));
     for stream in listener.incoming() {
-        let mut s = stream.map_err(|e| e.to_string())?;
-        let _ = handle(&mut s, port, &token, title, &schema, &query);
+        let Ok(mut s) = stream else {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        // Each running connection holds one reference.
+        if Arc::strong_count(&shared) > CONNECTIONS {
+            continue;
+        }
+        let shared = shared.clone();
+        let _ = std::thread::Builder::new().spawn(move || {
+            let (token, title, console) = &*shared;
+            let _ = handle(&mut s, port, token, title, &|path, body| {
+                console.handle(path, body)
+            });
+        });
     }
     Ok(())
 }
@@ -416,14 +434,17 @@ mod socket_tests {
             let calls = AtomicUsize::new(0);
             for _ in 0..4 {
                 let (mut socket, _) = listener.accept().unwrap();
-                handle(&mut socket, port, &worker_token, "Atto", &json!({}), &|q| {
+                handle(&mut socket, port, &worker_token, "Atto", &|path, body| {
                     calls.fetch_add(1, Ordering::Relaxed);
-                    assert_eq!(q, "FROM coverage.maps");
-                    Ok(json!([{"ok":true}]))
+                    assert_eq!(path, "/api/query");
+                    match body.as_str() {
+                        Some("FROM coverage.maps") => (200, json!({"data":[{"ok":true}]})),
+                        _ => (400, json!({"error":"unexpected"})),
+                    }
                 })
                 .unwrap();
             }
-            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            assert_eq!(calls.load(Ordering::Relaxed), 2);
         });
         let exchange = |origin: &str, bearer: &str, body: &str| {
             let mut s = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
@@ -457,10 +478,7 @@ mod socket_tests {
         let port = listener.local_addr().unwrap().port();
         let worker = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            handle(&mut socket, port, "x", "<b>t</b>", &json!({}), &|_| {
-                Ok(json!({}))
-            })
-            .unwrap();
+            handle(&mut socket, port, "x", "<b>t</b>", &|_, _| (200, json!({}))).unwrap();
         });
         let mut s = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
         write!(s, "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
