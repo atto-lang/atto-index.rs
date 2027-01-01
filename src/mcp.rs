@@ -1033,6 +1033,8 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
     let mut stdout = std::io::stdout().lock();
     let mut input = stdin.lock();
     let mut session = Session::New;
+    let mut client = Value::Null;
+    let mut _lease = None;
     loop {
         let mut line = Vec::new();
         loop {
@@ -1098,7 +1100,12 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
             continue;
         }
         match session.admit(method, id.is_some(), valid_initialize(req.get("params"))) {
-            SessionAction::Ignore => continue,
+            SessionAction::Ignore => {
+                if method == "notifications/initialized" && session == Session::Ready && _lease.is_none() {
+                    _lease = crate::sessions::start(&client, opts.auto_refresh, opts.allow_pr);
+                }
+                continue;
+            }
             SessionAction::Reject(code) => {
                 let message = match code {
                     -32002 => "MCP session is not initialized",
@@ -1109,7 +1116,8 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                     .map_err(crate::err)?;
                 continue;
             }
-            SessionAction::Initialize | SessionAction::Dispatch => {}
+            SessionAction::Initialize => client = req["params"]["clientInfo"].clone(),
+            SessionAction::Dispatch => {}
         }
         let Some(id) = id else { continue };
         let result = match method {
