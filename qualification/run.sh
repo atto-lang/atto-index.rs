@@ -19,6 +19,7 @@ case "$1" in
     bash qualification/companions.sh
     ;;
   edits)
+    node --test qualification/receipt.test.mjs
     cargo test --locked --test console
     cargo test --locked --test qualification_cases --test qualification_churn \
       --test qualification_snapshot -- --include-ignored --nocapture
