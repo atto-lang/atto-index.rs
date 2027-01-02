@@ -399,16 +399,16 @@ impl Console {
             setups(&args)
         });
         json!({"name": "atto-index", "version": env!("CARGO_PKG_VERSION"), "transport": "stdio",
-            "protocols": ["2025-06-18", "2025-03-26"], "tools": catalog(),
+            "protocols": ["2025-06-18", "2025-03-26"], "tools": catalog(&o.attach),
             "setup": plain, "setup_refreshing": refreshing})
     }
 }
 
 /// Every tool the MCP server can offer, and whether the operator has to allow
 /// it with `--allow-pr`.
-fn catalog() -> Value {
+fn catalog(attach: &[(String, PathBuf)]) -> Value {
     let list = |v: Value| v.as_array().cloned().unwrap_or_default();
-    let always = list(crate::mcp::available_tools(false, true));
+    let always = list(crate::mcp::configured_tools(false, true, attach));
     let describe = |t: &Value| {
         let schema = &t["inputSchema"];
         let arguments: Vec<&String> = schema["properties"]
@@ -419,7 +419,7 @@ fn catalog() -> Value {
         json!({"name": t["name"], "description": t["description"], "arguments": arguments, "required": schema["required"],
             "needs_allow_pr": !always.iter().any(|a| a["name"] == t["name"])})
     };
-    list(crate::mcp::available_tools(true, true))
+    list(crate::mcp::configured_tools(true, true, attach))
         .iter()
         .map(describe)
         .collect()

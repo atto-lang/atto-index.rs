@@ -2,10 +2,9 @@
 //!
 //! `atto-index serve --mcp --db PATH [--root DIR] [--auto-refresh --attoc P]`
 //!
-//! Tools never modify source code. With `--auto-refresh`, each tool call
-//! first runs an incremental `update` (only changed units are recompiled),
-//! so answers are never silently stale; otherwise every answer carries the
-//! store `snapshot` and `atto_index_status` reports staleness.
+//! Tools never modify source code. With `--auto-refresh`, ordinary queries
+//! run an incremental update. Agent evidence and incident queries keep the
+//! caller's existing snapshot. `atto_index_status` reports staleness.
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -742,6 +741,19 @@ pub(crate) fn available_tools(allow_pr: bool, has_root: bool) -> Value {
     catalog
 }
 
+/// Keep the setup page and the running server on the same discovery policy.
+pub(crate) fn configured_tools(
+    allow_pr: bool,
+    has_root: bool,
+    attach: &[(String, PathBuf)],
+) -> Value {
+    let mut catalog = available_tools(allow_pr, has_root);
+    if !attach.iter().any(|(alias, _)| alias.eq_ignore_ascii_case("runtime")) {
+        catalog.as_array_mut().unwrap().retain(|tool| tool["name"] != "atto_index_incident");
+    }
+    catalog
+}
+
 // Validate the current catalog's flat argument schemas before opening a
 // database or performing opt-in refresh. Nested future schemas require
 // their own validation; this is not a general JSON Schema implementation.
@@ -1030,10 +1042,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
     if (opts.allow_pr || opts.auto_refresh) && opts.root.is_none() {
         return Err("MCP execution options require an explicit root".into());
     }
-    let mut catalog = available_tools(opts.allow_pr, opts.root.is_some());
-    if !opts.attach.iter().any(|(alias,_)|alias.eq_ignore_ascii_case("runtime")) {
-        catalog.as_array_mut().unwrap().retain(|tool|tool["name"]!="atto_index_incident");
-    }
+    let mut catalog = configured_tools(opts.allow_pr, opts.root.is_some(), &opts.attach);
     let history = std::env::var_os("ATTO_INDEX_DIAGNOSTIC_HISTORY")
         .map(crate::diagnostic_editor::open_history).transpose()?;
     if history.is_some() {

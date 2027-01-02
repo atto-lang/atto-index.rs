@@ -5,6 +5,7 @@ on:
       - 'src/**'
       - 'cli/**'
       - 'tests/qualification*/**'
+      - 'tests/console.rs'
       - 'tests/qualification_*.rs'
       - 'qualification/**'
       - 'formal/**'

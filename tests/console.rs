@@ -777,3 +777,17 @@ fn the_shown_setup_starts_a_working_server() {
         assert!(c.finish().0);
     }
 }
+
+#[test]
+fn incident_discovery_follows_the_runtime_attachment() {
+    let w = Workspace::new();
+    w.index();
+    let runtime = w.root().join("example.sqlite");
+    rusqlite::Connection::open(&runtime).unwrap().execute_batch("CREATE TABLE fixture(n)").unwrap();
+    let listed = |flags: &[&str]| {
+        let web = w.console(flags);
+        web.get("/api/server")["tools"].as_array().unwrap().iter().any(|t| t["name"] == "atto_index_incident")
+    };
+    assert!(!listed(&[]));
+    assert!(listed(&["--attach", &format!("runtime={}", runtime.display())]));
+}
