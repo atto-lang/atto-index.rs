@@ -22,6 +22,9 @@ atto-index: incremental, compiler-native semantic index for AttoLang
 
 USAGE
   atto-index diagnostics DB REQUEST.json | errors-at DB UNIT LINE | error DB CODE
+  atto-index scalar-impact --graph OLD NEW                     Explain changes across two oresc build receipts.
+  atto-index scalar-impact --save-graph DB OLD                 Save a checked build receipt.
+  atto-index scalar-impact --from-graph DB ID NEW              Compare against a saved build receipt.
   atto-index scalar-impact BEFORE_JSON AFTER_JSON CALLERS_JSON   Plan native scalar caller invalidation.
   atto-index scalar-impact --save DB BEFORE_JSON CALLERS_JSON   Save a validated snapshot.
   atto-index scalar-impact --from DB SNAPSHOT AFTER_JSON        Plan from a saved snapshot.

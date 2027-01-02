@@ -400,3 +400,31 @@ For a Linux fan-out benchmark, run
 `bash tools/scalar-impact-scale.sh PATH_TO_ATTO_INDEX PATH_TO_ORESC`.
 It checks exact selections for 100, 500 and 1000 clients of one package
 and prints wall times in milliseconds including process startup and I/O.
+
+### Compare native build graphs
+
+Use complete, trusted `oresc --build-scalar` receipts to explain the impact
+of a package update. These commands do not execute build plans or objects.
+
+```sh
+atto-index scalar-impact --graph cold/receipt.json warm/receipt.json
+id=$(atto-index scalar-impact --save-graph history.db cold/receipt.json | jq -er .snapshot)
+atto-index scalar-impact --from-graph history.db "$id" warm/receipt.json
+```
+
+The saved ID is the SHA-256 of the exact receipt bytes. Compare it against
+the ID retained by the build owner. Saving an arbitrary file does not make
+it trusted. Read-only loading verifies the ID again. Use a dedicated local
+database. The graph table coexists with the earlier two-report snapshots.
+
+The graph must contain one app and 1–16 declared modules on one target.
+The reader rejects cycles, missing or unused dependencies, duplicate keys,
+unknown exports, calls through indirect edges and receipts over 4 MiB.
+It compares direct calls against independently validated declaration shapes.
+`recheck` and `recompile` describe affected source units across two complete
+builds. `refresh_pins` identifies units whose dependency pins changed,
+including wrappers whose own machine code can be retained. `external_changes`
+covers replaced binary dependencies. `relink` signals changed inputs.
+A linker can still run on a warm build. Only the compiler's `action` fields
+report the work performed. The index cannot authenticate a release, inspect
+inside an opaque binary or authorize reuse.

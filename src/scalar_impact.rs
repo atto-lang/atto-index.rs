@@ -1,5 +1,6 @@
 //! First-round caller invalidation for trusted oresc --describe-header output.
 //! Never authorizes artifact loading or infers completeness of supplied edges.
+mod graph;
 use crate::{
     dependencies::{round_frontier, Dependency, Dimension, Entry, Fingerprints, Manifest},
     strict_json,
@@ -16,21 +17,27 @@ use std::{
 
 const LIMIT: u64 = 1024 * 1024;
 fn read(path: &str) -> Result<String> {
+    read_bounded(path, LIMIT)
+}
+fn read_bounded(path: &str, limit: u64) -> Result<String> {
     let mut text = String::new();
     let file = File::open(path).map_err(crate::err)?;
     if !file.metadata().map_err(crate::err)?.is_file() {
         return Err("expected regular impact input".into());
     }
-    file.take(LIMIT + 1)
+    file.take(limit + 1)
         .read_to_string(&mut text)
         .map_err(crate::err)?;
-    if text.len() as u64 > LIMIT {
+    if text.len() as u64 > limit {
         return Err("impact input too large".into());
     }
     Ok(text)
 }
 pub fn run(args: &[String]) -> Result<Value> {
     match args {
+        [mode, before, after] if mode == "--graph" => graph::compare(&graph::read(before)?, &graph::read(after)?),
+        [mode, db, receipt] if mode == "--save-graph" => graph::save(db,&graph::read(receipt)?),
+        [mode, db, id, after] if mode == "--from-graph" => graph::compare(&graph::load(db,id)?,&graph::read(after)?),
         [mode, db, before, callers] if mode == "--save" => {
             let before = read(before)?;
             let callers = read(callers)?;
@@ -58,7 +65,7 @@ pub fn run(args: &[String]) -> Result<Value> {
             plan(&before, &read(after)?, &callers)
         }
         [before, after, callers] => plan(&read(before)?, &read(after)?, &read(callers)?),
-        _ => Err("usage: atto-index scalar-impact BEFORE AFTER CALLERS | --save DB BEFORE CALLERS | --from DB SNAPSHOT AFTER".into()),
+        _ => Err("usage: atto-index scalar-impact BEFORE AFTER CALLERS | --save DB BEFORE CALLERS | --from DB SNAPSHOT AFTER | --graph OLD NEW | --save-graph DB OLD | --from-graph DB ID NEW".into()),
     }
 }
 

@@ -103,3 +103,78 @@ fn snapshots_bind_the_caller_inventory_and_reject_corruption() {
     assert!(save().is_ok());
     fs::remove_dir_all(root).unwrap();
 }
+
+fn build_receipt() -> Value {
+    let p = "a".repeat(64);
+    let h = "c".repeat(64);
+    json!({"schema":"atto-scalar-build-v1","compiler_sha256":h,"program_sha256":h,"units":{
+        "zed:@acme.demo.math:math":{"action":"external","pin":p,"object_sha256":h,
+        "input_sha256":null,"source_sha256":null,"declarations":report(),"requires":[],"calls":null},
+        "app":{"action":"compiled","pin":null,"object_sha256":h,"source_sha256":h,"input_sha256":h,"declarations":null,
+        "requires":[p],"calls":{"zed:@acme.demo.math:math":["a"]}}
+    }})
+}
+
+#[test]
+fn complete_build_graph_validates_before_persistence_and_rechecks_only_consumed_members() {
+    use atto_index::scalar_impact::run;
+    use std::fs;
+    let root = std::env::temp_dir().join(format!(
+        "atto-graph-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let path = |name: &str| root.join(name).to_str().unwrap().to_owned();
+    let old = build_receipt();
+    let provider = "zed:@acme.demo.math:math";
+    fs::write(path("old"), old.to_string()).unwrap();
+    let save = || run(&["--save-graph".into(), path("db"), path("old")]);
+    let id = hex_sha256(old.to_string().as_bytes());
+    assert_eq!(save().unwrap()["snapshot"], id);
+    let load = |next: &Value| {
+        fs::write(path("new"), next.to_string()).unwrap();
+        run(&["--from-graph".into(), path("db"), id.clone(), path("new")])
+    };
+    assert_eq!(load(&old).unwrap()["relink"], false);
+    let mut next = old.clone();
+    next["units"][provider]["pin"] = json!("b".repeat(64));
+    assert!(load(&next).is_err());
+    next["units"]["app"]["requires"] = json!(["b".repeat(64)]);
+    next["units"][provider]["declarations"]["exports"]["b"] = declaration(2, "changed");
+    let result = load(&next).unwrap();
+    assert_eq!(result["refresh_pins"], json!(["app"]));
+    assert_eq!(result["recompile"], json!([]));
+    assert_eq!(result["relink"], true);
+    next["units"][provider]["declarations"]["exports"]["a"]["symbol"] = json!("other");
+    let result = load(&next).unwrap();
+    assert_eq!(result["recheck"], json!([]));
+    assert_eq!(result["recompile"], json!(["app"]));
+    next["units"][provider]["declarations"]["exports"]["a"] = declaration(0, "zero");
+    assert_eq!(load(&next).unwrap()["recheck"], json!(["app"]));
+    for uses in [json!(["a", "a"]), json!(["missing"]), json!([])] {
+        let mut bad = old.clone();
+        bad["units"]["app"]["calls"][provider] = uses;
+        assert!(load(&bad).is_err());
+    }
+    let mut bad = old.clone();
+    bad["units"][provider]["requires"] = json!(["a".repeat(64)]);
+    assert!(load(&bad).is_err());
+    let mut bad = old.clone();
+    bad["units"]["app"]["requires"] = json!([]);
+    bad["units"]["app"]["calls"] = json!({});
+    assert!(load(&bad).is_err());
+    let mut bad = old.clone();
+    bad["units"][provider]["declarations"]["module"] = json!("evil");
+    assert!(load(&bad).is_err());
+    rusqlite::Connection::open(path("db"))
+        .unwrap()
+        .execute("UPDATE scalar_builds_v1 SET receipt=?1", [next.to_string()])
+        .unwrap();
+    assert!(load(&old).unwrap_err().contains("digest mismatch"));
+    assert!(save().is_err());
+    fs::remove_dir_all(root).unwrap();
+}
