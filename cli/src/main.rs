@@ -8,7 +8,13 @@ mod vector_cli;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use atto_index::{mcp, store::Store, update};
+use atto_index::{
+    agents::AgentLog,
+    console::{self, Console},
+    mcp,
+    store::Store,
+    update,
+};
 use serde_json::{json, Value};
 
 const USAGE: &str = "\
@@ -72,8 +78,12 @@ USAGE
       sites) to a checksummed ACOL columnar file. Derived; rebuild anytime.
   atto-index columnar scan FILE [COL=VALUE] [--columns a,b]
       Scan a columnar file, optionally filtering one column and projecting.
-  atto-index serve --mcp [--db PATH] [--root DIR] [--auto-refresh] [--attoc PATH] [--attach NAME=DB]
-      Read-only MCP server on stdio.\n  atto index serve [--db PATH] [--port PORT] [--attach runtime=DB]\n      Local web console.\n  atto index aql AQL [--db PATH] [--attach runtime=DB]
+  atto-index serve --mcp [--db PATH] [--root DIR] [--auto-refresh] [--attoc PATH] [--attach NAME=DB] [--agent-history | --no-agent-log]
+      Read-only MCP server on stdio. The local web console lists it while it runs.
+      --agent-history keeps a record afterwards; --no-agent-log lists nothing.
+  atto-index serve [--root DIR] [--db PATH] [--port PORT] [--attach runtime=DB] [--allow-control] [--attoc PATH]
+      Local web console: the index, connected agents, MCP tools and queries.
+      --allow-control lets it refresh the index and disconnect agents.\n  atto index aql AQL [--db PATH] [--attach runtime=DB]
   atto-index run [--root DIR] [--label TEXT] [--run-id ID] [--keep-text] [--keep-runs N] [--max-mb N] -- COMMAND [ARGS...]
       Run a program, pass its output through and record its log lines and spans
       against the source that printed them. Values are not stored.
@@ -373,7 +383,7 @@ fn validate_mcp_serve(raw: &[String]) -> Result<(), String> {
             return Err(format!("duplicate MCP serve flag: {flag}"));
         }
         match flag.as_str() {
-            "--mcp" | "--auto-refresh" | "--allow-pr" => {}
+            "--mcp" | "--auto-refresh" | "--allow-pr" | "--agent-history" | "--no-agent-log" => {}
             "--db" | "--root" | "--attoc" | "--attach" => {
                 let value = args.next().ok_or("missing MCP serve flag value")?;
                 if value.is_empty() || value.starts_with('-') {
@@ -412,9 +422,10 @@ mod mcp_startup_policy_tests {
     #[test]
     fn accepts_explicit_operator_configuration() {
         assert!(check(&["serve", "--mcp"]));
+        assert!(check(&["serve", "--mcp", "--no-agent-log"]));
         assert!(check(&[
             "serve", "--mcp", "--root", ".", "--auto-refresh", "--allow-pr",
-            "--attoc", "/opt/atto/attoc", "--db", "index.sqlite",
+            "--agent-history", "--attoc", "/opt/atto/attoc", "--db", "index.sqlite",
             "--attach", "runtime=runtime.sqlite", "--attach", "proofs=proofs.sqlite",
         ]));
     }
@@ -952,10 +963,7 @@ fn run() -> Result<Value, String> {
                     .ok_or_else(|| {
                         format!("--jobs must be an integer in 1..={}", update::MAX_JOBS)
                     })?,
-                None => std::thread::available_parallelism()
-                    .map(|n| n.get())
-                    .unwrap_or(4)
-                    .clamp(1, update::MAX_JOBS),
+                None => update::default_jobs(),
             };
             let options = update::UpdateOptions {
                 root,
@@ -1072,27 +1080,35 @@ fn run() -> Result<Value, String> {
                 }
                 let mut seen = std::collections::HashSet::new();
                 for (flag, value) in &a.flags {
-                    if !matches!(flag.as_str(), "--db" | "--root" | "--port" | "--attach")
-                        || value.is_none()
+                    let boolean = flag == "--allow-control";
+                    if !(boolean || matches!(flag.as_str(), "--db" | "--root" | "--port" | "--attach" | "--attoc"))
+                        || value.is_none() != boolean
                         || (flag != "--attach" && !seen.insert(flag))
                     {
                         return Err(format!("unsupported or duplicate web flag {flag}"));
                     }
                 }
                 let root = PathBuf::from(a.get("--root").unwrap_or("."));
-                let store = Store::open_readonly(&db_for(&root))?;
+                let db = db_for(&root);
+                let mut attach = Vec::new();
                 for spec in a.all("--attach") {
                     let (alias, path) = spec.split_once('=').ok_or("invalid --attach")?;
-                    store.attach_readonly(alias, std::path::Path::new(path))?;
+                    attach.push((alias.to_string(), PathBuf::from(path)));
                 }
                 let port = a
                     .get("--port")
                     .unwrap_or("7402")
                     .parse::<u16>()
                     .map_err(|_| "invalid port")?;
-                local_web::serve(port, "AttoIndex", atto_index::web_queries::schema(), |q| {
-                    atto_index::web_queries::query(&store, q)
+                let console = Console::new(console::Options {
+                    // Another folder's database says nothing about this folder.
+                    root: (a.has("--root") || !a.has("--db")).then_some(root),
+                    attoc: a.get("--attoc").map(PathBuf::from).unwrap_or_else(update::default_attoc),
+                    allow_control: a.has("--allow-control"),
+                    db,
+                    attach,
                 })?;
+                local_web::serve(port, "AttoIndex", console)?;
                 return Ok(Value::Null);
             }
             let mut seen = std::collections::HashSet::new();
@@ -1100,7 +1116,7 @@ fn run() -> Result<Value, String> {
                 return Err("unexpected serve argument".into());
             }
             for (flag, value) in &a.flags {
-                let boolean = matches!(flag.as_str(), "--mcp" | "--auto-refresh" | "--allow-pr");
+                let boolean = matches!(flag.as_str(), "--mcp" | "--auto-refresh" | "--allow-pr" | "--agent-history" | "--no-agent-log");
                 let valued = matches!(flag.as_str(), "--db" | "--root" | "--attoc" | "--attach");
                 if boolean {
                     if value.is_some() || !seen.insert(flag.as_str()) {
@@ -1136,6 +1152,12 @@ fn run() -> Result<Value, String> {
                     .unwrap_or_else(update::default_attoc),
                 attach,
                 allow_pr: a.has("--allow-pr"),
+                agent_log: match (a.has("--agent-history"), a.has("--no-agent-log")) {
+                    (true, true) => return Err("--agent-history and --no-agent-log exclude each other".into()),
+                    (true, false) => AgentLog::History,
+                    (false, true) => AgentLog::Off,
+                    (false, false) => AgentLog::Live,
+                },
             })?;
             Ok(Value::Null)
         }

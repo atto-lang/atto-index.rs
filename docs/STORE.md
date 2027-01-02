@@ -53,3 +53,5 @@ When a full fresh compiler export is accepted under the same refresh identity an
 `schema/runs_v1.sql` is not part of this database. It defines `runs.sqlite`, which sits beside it and is written only by `atto-index run`; see [LOCAL_RUNS_V1.md](LOCAL_RUNS_V1.md).
 
 `schema/races_v1.sql` defines `races.sqlite`, also beside it, written only by `atto-index races ingest`; see [RACES_V1.md](RACES_V1.md).
+
+`schema/agents_v1.sql` defines `agents.sqlite`, also beside it, written only by `atto-index serve --mcp` and by Disconnect in the console; see [CONSOLE.md](CONSOLE.md).
