@@ -45,7 +45,14 @@ fn replay(ops:&[Op])->Result<(),String> {
         let units=state.iter().map(|(&k,&v)| materialize(k,v)).collect::<Vec<_>>();
         let base=clean.generation()?;
         ingest::apply_refresh(&mut clean,base,&units,&[])?;
-        if coverage::manifest_report(&db)?!=coverage::manifest_report(&clean)? {
+        if state.is_empty() {
+            for store in [&db,&clean] {
+                if store.conn.query_row("SELECT count(*) FROM units",[],|r|r.get::<_,usize>(0))
+                    .map_err(|e|e.to_string())?!=0 || coverage::manifest_report(store).is_ok() {
+                    return Err("empty workspace drift".into());
+                }
+            }
+        } else if coverage::manifest_report(&db)?!=coverage::manifest_report(&clean)? {
             return Err("manifest drift".into());
         }
         let compare=|tool:&str,args:Value,key:&str|->Result<Value,String>{

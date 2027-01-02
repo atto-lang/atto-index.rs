@@ -13,6 +13,10 @@ fn debugging_case_matrix() {
         let target=format!("{file}::receive");
         let at=format!("{file}:4");
         let seed=json!({"map_id":map,"run_id":format!("fail-{actor}"),"semantic_id":format!("{target}/site/0")});
+        let prepared=qualification_context::prepared(&file,actor,code,i/2,i%2);
+        let baseline=json!({"file":file,"source":prepared.source,"facts":prepared.unit.records,
+            "runtime":[{"run":format!("fail-{actor}"),"test":format!("test-fail-{actor}"),"site":seed["semantic_id"],"passed":false,"failed_assertion":"outcome"},
+                       {"run":format!("pass-{actor}"),"test":format!("test-pass-{actor}"),"site":seed["semantic_id"],"passed":true}]});
         let cases=[
             ("Which file emits this diagnostic?","diagnostics",json!({"code":code}),"/items/0/unit",json!(file)),
             ("Which code is emitted here?","diagnostics",json!({"unit":file,"line":4}),"/items/0/code",json!(code)),
@@ -32,10 +36,11 @@ fn debugging_case_matrix() {
             let result=mcp::call_tool(&db,None,&tool,&args).unwrap_or_else(|e|panic!("{question} {actor}: {e}"));
             assert_eq!(result.pointer(pointer),Some(&answer),"{actor} {question} {result}");
             corpus.push(json!({"id":corpus.len()+1,"scenario":actor,"question":question,"tool":tool,
-                "arguments":args,"pointer":pointer,"expected":answer,"result":result}));
+                "arguments":args,"baseline":baseline,"pointer":pointer,"expected":answer,"result":result}));
         }
     }
     assert_eq!(corpus.len(),120);
+    println!("ATTO_CASES {}",json!({"checked":corpus.len(),"templates":12,"domains":SCENARIOS.len()}));
     if let Some(path)=std::env::var_os("ATTO_CASE_OUTPUT") {
         std::fs::write(path,serde_json::to_vec(&corpus).unwrap()).unwrap();
     }
