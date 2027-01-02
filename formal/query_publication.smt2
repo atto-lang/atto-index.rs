@@ -67,3 +67,20 @@
 (assert (and (distinct candidate current) (= nextG g)))
 (check-sat)
 (pop)
+; Charge a whole copy before allocating it. The proof is about accounting,
+; not the allocator's physical memory or uninstrumented paths.
+(declare-const used Int)
+(declare-const cap Int)
+(declare-const cost Int)
+(assert (and (<= 0 used) (<= used cap) (<= 0 cost) (<= cap 16777216)))
+(define-fun admit () Bool (<= cost (- cap used)))
+(define-fun after () Int (ite admit (+ used cost) used))
+(push)
+(assert (or (> after cap) (< after used) (and admit (> (+ used cost) cap))))
+(check-sat)
+(pop)
+; Positive control: checking cost alone permits a cumulative overrun.
+(push)
+(assert (and (<= cost cap) (> (+ used cost) cap)))
+(check-sat)
+(pop)
