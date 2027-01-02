@@ -721,7 +721,7 @@ impl<'a> Index<'a> {
                 "refs r JOIN units u ON u.id=r.unit_id WHERE r.binding=?1", "r.line, r.col"),
             Target::Field(k) => (k, "r.access, r.line, r.col, r.guard, r.fn, u.path unit",
                 "field_refs r JOIN units u ON u.id=r.unit_id WHERE r.field=?1", "u.path, r.line"),
-            Target::Function(k) => (k, "'call' access, c.line, c.col, c.guard, c.fn, c.call_kind, u.path unit",
+            Target::Function(k) => (k, "CASE c.call_kind WHEN 'value' THEN 'value' ELSE 'call' END access, c.line, c.col, c.guard, c.fn, c.call_kind, u.path unit",
                 "calls c JOIN units u ON u.id=c.unit_id WHERE c.callee=?1", "u.path, c.line"),
             Target::Location { .. } => return Err("references needs a binding, field or function, not a location".into()),
         };

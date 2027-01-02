@@ -22,6 +22,7 @@ Keys are **unit-local**. The consumer qualifies them as `<unit>::<key>`. `builti
 | return port | `<fn>#return` | |
 | parameter port | `<fn>#param<i>` (argument index, receiver excluded) | |
 | state field | `field:<Owner>.<field>` | |
+| constant of a file | `field:<name>`, or `field:<module>.<name>` in a module | |
 | actor | `actor:<Name>` | |
 | builtin | `builtin:<name>` | global |
 
@@ -34,10 +35,23 @@ Keys are **unit-local**. The consumer qualifies them as `<unit>::<key>`. `builti
 | `binding` | `id`, `fn`, `name`, `type`, `mutable`, `role` (`param`\|`self`\|`local`\|`mail`), `param_index`, `line`, `col` |
 | `ref` | `binding`, `fn`, `access` (`read`\|`write`), `line`, `col`, `guard` |
 | `field_ref` | `field`, `fn`, `access`, `line`, `col`, `guard` |
-| `call` | `fn`, `callee`, `call_kind` (`call`\|`builtin`\|`spawn`\|`send`), `certainty` (`EXACT`\|`MAY`\|`UNKNOWN`), `line`, `col`, `guard`, `args[{reads[], direct}]` |
+| `call` | `fn`, `callee`, `call_kind` (`call`\|`builtin`\|`spawn`\|`send`\|`value`), `certainty` (`EXACT`\|`MAY`\|`UNKNOWN`), `line`, `col`, `guard`, `args[{reads[], direct}]` |
 | `flow` | `fn`, `dst`, `src`, `rel`, `line`, `col`, `guard` |
 | `guard` | `id`, `fn`, `parent`, `form` (`if`\|`elif`\|`else`\|`while`\|`for`\|`for-in`\|`match`), `arm`, `line`, `col`, `text`, `reads[]`, `negates[]` |
 | `site` | `fn`, `line`, `col`, `guard` (one per checked statement) |
+
+### Functions as values
+A `call` record with the kind `value` says that `fn` names the function `callee`
+without calling it there, as in `apply(twice, 3)`. Its `certainty` is `MAY` and its
+`args` are empty: whoever gets the value can call it, with arguments that are not
+known. So the function is among the references and callers of `twice`, and the
+effects of `fn` are incomplete.
+
+### Constants
+A constant that a file declares is a field without an owner. Its uses are
+`field_ref` records and `flow` records, as those of any field. What its own value
+is made of is in no function, so it has no record. A constant of another file is
+a gap of the function that reads it.
 
 ### Flow relations
 
