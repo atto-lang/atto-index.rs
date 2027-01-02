@@ -880,7 +880,7 @@ pub fn relations(ix: &Index<'_>, relation: Option<&str>, target: Option<&str>, r
         }
         "effects" => {
             let keys: BTreeSet<String> = if reverse { BTreeSet::new() } else { facts_of(ix, &find_few(ix, target)?)? };
-            let sql = "SELECT c.fn, c.callee, c.call_kind, u.path, c.line FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.call_kind<>'call' ORDER BY u.path, c.line";
+            let sql = "SELECT c.fn, c.callee, c.call_kind, u.path, c.line FROM calls c JOIN units u ON u.id=c.unit_id WHERE c.call_kind NOT IN ('call','value') ORDER BY u.path, c.line";
             for (f, callee, kind, path, line) in rows(ix.conn, sql, [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?)))? {
                 let effect = if kind == "builtin" { Index::classify_builtin(&callee) } else { kind.as_str() };
                 if effect != "pure" && (if reverse { effect.starts_with(target) } else { keys.contains(&f) }) {

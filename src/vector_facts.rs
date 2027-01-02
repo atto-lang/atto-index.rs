@@ -70,7 +70,7 @@ pub fn project(file:&FileInput,raw:&str)->Result<Projection>{
         let to=field(row,"callee")?;
         let call_kind=field(row,"call_kind")?;
         let certainty=field(row,"certainty")?;
-        if !matches!(call_kind,"call"|"builtin"|"spawn"|"send")||!matches!(certainty,"EXACT"|"MAY"|"UNKNOWN"){
+        if !matches!(call_kind,"call"|"builtin"|"spawn"|"send"|"value")||!matches!(certainty,"EXACT"|"MAY"|"UNKNOWN"){
             return Err("invalid call classification".into());
         }
         let source=identities.get(from).ok_or("missing call owner")?;
