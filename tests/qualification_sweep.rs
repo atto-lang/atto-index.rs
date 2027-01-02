@@ -30,6 +30,8 @@ fn many_units() {
     let path=root.0.join("store.sqlite");
     let wal=root.0.join("store.sqlite-wal");
     let mut db=Store::open(&path).unwrap();
+    let fast=std::env::var("ATTO_FAST_SNAPSHOT").as_deref()==Ok("1");
+    if fast { db.conn.execute_batch(include_str!("../schema/fast_snapshots_v1.sql")).unwrap(); }
     let started=Instant::now();
     // Seed by unit in small commits to keep the WAL bounded. Keep all indexes.
     let hash=update::hex_sha256(source.as_bytes());
@@ -54,7 +56,7 @@ fn many_units() {
     db.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
     let seed_ms=started.elapsed().as_millis();
     let db_bytes=fs::metadata(&path).unwrap().len();
-    println!("ATTO_INVENTORY {}",json!({"files":files,"references":files*1000,"scan_ms":scan_ms,"seed_ms":seed_ms,"db_bytes":db_bytes}));
+    println!("ATTO_INVENTORY {}",json!({"fast_snapshot":fast,"files":files,"references":files*1000,"scan_ms":scan_ms,"seed_ms":seed_ms,"db_bytes":db_bytes}));
     let mut g=0usize;
     for readers in [16usize,32,64,128] {
         let rounds=if files==100 {4} else {20};
@@ -108,7 +110,7 @@ fn many_units() {
         let busy:i64=db.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)",[],|r|r.get(0)).unwrap();
         assert_eq!(busy,0);
         let checkpoint_us=t.elapsed().as_micros();
-        println!("ATTO_SWEEP {}",json!({"files":files,"readers":readers,"queries":readers*rounds,
+        println!("ATTO_SWEEP {}",json!({"fast_snapshot":fast,"files":files,"readers":readers,"queries":readers*rounds,
             "per_sec":(readers*rounds) as f64/elapsed,"first_us":pct(&mut first),"later_us":pct(&mut warm),
             "commit_us":pct(&mut commits),"wal_bytes":wal_max,"checkpoint_us":checkpoint_us}));
     }
