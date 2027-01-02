@@ -184,6 +184,10 @@ fn actual_compiler_return_report_roundtrips_through_index_cli_and_mcp() {
         .spawn().unwrap();
     {
         let mut stdin = server.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize",
+            "params":{"protocolVersion":"2025-06-18","capabilities":{},
+                      "clientInfo":{"name":"return-clause-bridge","version":"1"}}})).unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","method":"notifications/initialized"})).unwrap();
         for (id, args) in [(1, &request_value), (2, &stale), (3, &cross_unit), (4, &request_value)] {
             writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
                 "params":{"name":"atto_index_agent_return_clauses","arguments":args}})).unwrap();
@@ -193,8 +197,10 @@ fn actual_compiler_return_report_roundtrips_through_index_cli_and_mcp() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let replies: Vec<Value> = std::str::from_utf8(&output.stdout).unwrap().lines()
         .map(|line| serde_json::from_str(line).unwrap()).collect();
-    assert_eq!(replies.len(), 4);
-    for (i, reply) in replies.iter().enumerate() {
+    assert_eq!(replies.len(), 5);
+    assert_eq!(replies[0]["id"], 0);
+    assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
+    for (i, reply) in replies[1..].iter().enumerate() {
         assert_eq!(reply["id"], i + 1);
         assert_eq!(reply["result"]["isError"], i == 1 || i == 2);
         if i == 0 || i == 3 { assert_eq!(reply["result"]["structuredContent"], checked); }
