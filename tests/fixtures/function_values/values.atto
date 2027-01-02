@@ -1,0 +1,8 @@
+define const int STEP = 2;
+fnc twice(int n): int { return n * STEP; }
+fnc apply(fnc(int)=>int f, int n): int { return f(n); }
+pub fnc main(): int {
+  const int step = STEP;
+  stdio.println(step);
+  return apply(twice, 3) + twice(step);
+}
