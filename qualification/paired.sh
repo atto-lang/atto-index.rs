@@ -7,4 +7,5 @@ cargo test --locked --test qualification_cases -- --nocapture
 cp qualification/paired.mjs "$work/"
 cd "$work"
 npm install --ignore-scripts --no-audit --no-fund @huggingface/transformers@3.7.3
-node paired.mjs cases.json "$root/paired-results.json"
+mkdir -p "$root/verification-results"
+node paired.mjs cases.json "$root/verification-results/paired-results.json"

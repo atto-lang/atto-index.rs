@@ -32,7 +32,7 @@ case "$1" in
     export ATTO_FAST_SNAPSHOT=1
     ATTO_FILES=$size cargo test "${options[@]}" --locked --test qualification_sweep -- --ignored --nocapture
     if [[ "${ATTO_FULL:-false}" == true ]]; then
-      ATTO_FILES=100000 cargo test --release --locked --test qualification_sweep -- --ignored --nocapture
+      ATTO_FILES=100000 ATTO_COMPARE=1 cargo test --release --locked --test qualification_sweep -- --ignored --nocapture
     fi
     ;;
   pilot)
