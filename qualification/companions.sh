@@ -9,8 +9,8 @@ git init -q r1
 git -C r1 fetch --depth=10 https://github.com/atto-lang/atto-tooling-mcp.rs.git 69772d2dc7230853326af843f4fecac0cbd2ebe3
 git -C r1 checkout -q --detach 69772d2dc7230853326af843f4fecac0cbd2ebe3
 git init -q r2
-git -C r2 fetch --depth=10 https://github.com/atto-lang/atto-debugger.rs.git 85efa16d94cfaafe348953013fc8763bf28ccccd
-git -C r2 checkout -q --detach 85efa16d94cfaafe348953013fc8763bf28ccccd
+git -C r2 fetch --depth=10 https://github.com/atto-lang/atto-debugger.rs.git 222b0998a3c415c0f73cb074d9c93f291c314878
+git -C r2 checkout -q --detach 222b0998a3c415c0f73cb074d9c93f291c314878
 git init -q r3
 git -C r3 fetch --depth=10 https://github.com/atto-studio/atto-studio-mcp.rs.git 99df44ef85cd9836f68288d4e0fa2c74e2a028b2
 git -C r3 checkout -q --detach 99df44ef85cd9836f68288d4e0fa2c74e2a028b2

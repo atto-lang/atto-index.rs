@@ -9,7 +9,7 @@ case "${1:-models}" in
     diff -u <(printf '%s\n' unsat unsat unsat sat) <(printf '%s\n' "$answer")
     echo "ATTO_EQUIVALENCE 3 obligations and 1 control"
     curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$work/tla.jar"
-    sha256sum "$work/tla.jar"
+    echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $work/tla.jar" | sha256sum -c -
     cp formal/IndexPublication.{tla,cfg} "$work"
     cd "$work"
     java -Xmx2g -cp tla.jar tlc2.TLC -workers 2 -cleanup IndexPublication

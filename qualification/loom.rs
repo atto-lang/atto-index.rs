@@ -1,4 +1,5 @@
 //! Concurrency refinement at the cancellation and permit boundaries.
+type Result<T> = std::result::Result<T, String>;
 use loom::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use loom::thread;
 use std::time::Instant;
