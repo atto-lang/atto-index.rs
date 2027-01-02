@@ -37,7 +37,7 @@ pub fn workspace(s:&mut Store) -> String {
     let rows:Vec<_>=SCENARIOS.iter().enumerate().map(|(i,(actor,code))|
         prepared(&format!("{actor}.atto"),actor,code,i/2,i%2)).collect();
     let g=s.generation().unwrap();
-    ingest::apply_refresh(s,g,&rows,&[]).unwrap();
+    ingest::apply_refresh_with_identity(s,g,&rows,&[],Some("fixture-profile-v1")).unwrap();
     let digest=coverage::manifest_report(s).unwrap()["static_manifest_sha256"].as_str().unwrap().to_owned();
     let db=&s.conn;
     db.execute_batch("ATTACH ':memory:' AS runtime;

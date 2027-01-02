@@ -17,6 +17,8 @@ git -C r3 checkout -q --detach 99df44ef85cd9836f68288d4e0fa2c74e2a028b2
 export CARGO_TARGET_DIR="$work/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 cargo build --locked --manifest-path r1/Cargo.toml
 cargo build --manifest-path r2/cli/Cargo.toml --bin atto-debug
+cargo build --manifest-path r2/Cargo.toml --bin atto-debugger
+export ATTO_OFFLINE="$work/target/debug/atto-debugger"
 mkdir -p r3/tests
 cp "$root/qualification/studio_frames.rs" r3/tests/qualification.rs
 cargo test --locked --manifest-path r3/Cargo.toml --test qualification
@@ -24,3 +26,6 @@ export ATTO_PROXY="$work/target/debug/atto-tooling-mcp" ATTO_DEBUG_BIN="$work/ta
 cd "$root"
 cargo test --locked --test qualification_publication -- --ignored --nocapture
 timeout 600 cargo test --locked --test qualification_sessions -- --ignored --nocapture
+
+cargo test --locked --test qualification_trace -- --ignored --nocapture
+timeout 600 cargo test --locked --test qualification_clients -- --ignored --nocapture
