@@ -1267,3 +1267,55 @@ fn runtime_seed_requires_one_identity_in_both_directions() {
         db.execute_batch("ROLLBACK TO fixture; RELEASE fixture").unwrap();
     }
 }
+
+/// Join a selected failing observation to its compiler owner, structural callers
+/// and other tests with a recorded hit. All reads share the same transaction.
+pub fn incident(store: &Store, map: &str, run: &str, site: &str) -> Result<Value> {
+    if !hex64(map) || [run,site].iter().any(|s| s.is_empty() || s.len()>512 || s.chars().any(char::is_control)) {
+        return Err("invalid incident identity".into());
+    }
+    let tx = store.conn.unchecked_transaction().map_err(err)?;
+    check_runtime(&tx)?;
+    let digest = manifest(&tx)?;
+    let seed = coverage_slice_read(&tx,map,run,site,3,12,true,&digest)?;
+    let ordinal = seed["seed"]["ordinal"].as_i64().ok_or("missing site ordinal")?;
+    let (key, name, owner, source, receipt):(String,String,String,String,String) = tx.query_row(
+        "SELECT k.fn,f.qname,f.owner,u.sha256,r.fact_sha256
+         FROM site_keys k JOIN functions f ON f.unit_id=k.unit_id AND f.key=k.fn
+         JOIN units u ON u.id=k.unit_id JOIN unit_fact_receipts r ON r.unit_id=u.id
+         WHERE k.key=?1 AND u.outcome='accepted' AND f.rejected IS NULL",
+        [site],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(err)?;
+    if !hex64(&source) || !hex64(&receipt) { return Err("missing compiler provenance".into()); }
+    let callers = crate::query::Index::new(&tx).call_tree(&key,true,2,16)?;
+    let mut observed = {
+        let mut q = tx.prepare(
+            "SELECT r.run_id,r.test_id,r.passed,h.count FROM runtime.cov_runs r
+             JOIN runtime.cov_hits h ON h.map_id=r.map_id AND h.run_id=r.run_id
+             WHERE r.map_id=?1 AND h.ordinal=?2 AND r.complete=1 AND r.lost_events='0'
+             AND r.passed IN (0,1) AND typeof(h.count)='integer' AND h.count BETWEEN 1 AND 4294967294
+             ORDER BY r.run_id COLLATE BINARY LIMIT 17").map_err(err)?;
+        crate::query::collect_bounded(&mut q,params![map,ordinal],|r|Ok(json!({
+            "run_id":r.get::<_,String>(0)?,"test_id":r.get::<_,String>(1)?,
+            "passed":r.get::<_,bool>(2)?,"hits":r.get::<_,i64>(3)?
+        })))?
+    };
+    if observed.windows(2).any(|p|p[0]["run_id"]==p[1]["run_id"]) ||
+        observed.iter().any(|row|["run_id","test_id"].iter().any(|field|
+            row[*field].as_str().is_none_or(|s|s.is_empty()||s.len()>512||s.chars().any(char::is_control)))) {
+        return Err("ambiguous incident test receipts".into());
+    }
+    let truncated = observed.len()>16;
+    observed.truncate(16);
+    let report = json!({
+        "schema":"atto-index-incident-v1","evidence":seed,
+        "function":{"key":key,"name":name,"owner":owner,"source_sha256":source,"fact_sha256":receipt},
+        "candidate_callers":callers,"observed_tests":observed,"tests_truncated":truncated,
+        "causality_established":false,"can_skip_tests":false,
+        "scope":"Recorded site hits and static callers. A hit alone does not establish a failing assertion or actor execution order."
+    });
+    if serde_json::to_vec(&report).map_err(err)?.len()>110_000 {
+        return Err("incident exceeds response budget; query the evidence separately".into());
+    }
+    tx.commit().map_err(err)?;
+    Ok(report)
+}
