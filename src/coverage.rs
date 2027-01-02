@@ -1304,6 +1304,12 @@ pub fn incident(store: &Store, map: &str, run: &str, site: &str) -> Result<Value
             row[*field].as_str().is_none_or(|s|s.is_empty()||s.len()>512||s.chars().any(char::is_control)))) {
         return Err("ambiguous incident test receipts".into());
     }
+    // A second row can disagree about eligibility and disappear from the
+    // filtered join. Check identity before using a test as evidence.
+    for row in &observed {
+        let id=row["run_id"].as_str().ok_or("missing observed run")?;
+        validate_runtime_seed(&tx,map,id,site,ordinal)?;
+    }
     let truncated = observed.len()>16;
     observed.truncate(16);
     let report = json!({

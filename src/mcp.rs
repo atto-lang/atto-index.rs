@@ -1031,6 +1031,9 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         return Err("MCP execution options require an explicit root".into());
     }
     let mut catalog = available_tools(opts.allow_pr, opts.root.is_some());
+    if !opts.attach.iter().any(|(alias,_)|alias.eq_ignore_ascii_case("runtime")) {
+        catalog.as_array_mut().unwrap().retain(|tool|tool["name"]!="atto_index_incident");
+    }
     let history = std::env::var_os("ATTO_INDEX_DIAGNOSTIC_HISTORY")
         .map(crate::diagnostic_editor::open_history).transpose()?;
     if history.is_some() {

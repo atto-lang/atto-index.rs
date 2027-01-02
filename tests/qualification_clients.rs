@@ -37,7 +37,7 @@ impl Client {
     }
     fn start(proxy:bool,root:&Path,db:&Path)->Self {
         let index=env!("CARGO_BIN_EXE_atto-index");
-        let mut cmd=if proxy {
+        let cmd=if proxy {
             let mut c=Command::new(std::env::var_os("ATTO_PROXY").unwrap());
             c.arg("--index").arg(index).arg("--index-root").arg(root);
             c
@@ -46,6 +46,9 @@ impl Client {
             c.args(["serve","--mcp","--db"]).arg(db);
             c
         };
+        Self::connect(cmd,root)
+    }
+    fn connect(mut cmd:Command,root:&Path)->Self {
         let mut child=cmd.current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let reader=BufReader::new(child.stdout.take().unwrap());
         let mut client=Self(child,reader);
@@ -112,4 +115,35 @@ fn simultaneous_sessions() {
                 "writes":rounds,"p50_us":pct(50),"p95_us":pct(95),"p99_us":pct(99)}));
         }
     }
+}
+
+#[test]
+#[ignore="requires the explicit proxy server configuration"]
+fn incident_via_proxy() {
+    let dir=std::env::temp_dir().join(format!("atto-incident-{}",std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let root=Scratch(dir);
+    let path=root.0.join("index.sqlite");
+    let runtime=root.0.join("runtime.sqlite");
+    let mut db=Store::open(&path).unwrap();
+    let map=qualification_context::workspace(&mut db);
+    db.conn.execute("VACUUM runtime INTO ?1",[runtime.to_str().unwrap()]).unwrap();
+    let args=json!({"map_id":map,"run_id":"fail-Payments","semantic_id":"Payments.atto::receive/site/0"});
+    let name="atto_index_incident";
+    let expected=atto_index::mcp::call_tool(&db,None,name,&args).unwrap();
+    drop(db);
+    let mut plain=Client::start(false,&root.0,&path);
+    let catalog=plain.call(2,"tools/list",json!({}));
+    assert!(!catalog["tools"].as_array().unwrap().iter().any(|t|t["name"]==name));
+    drop(plain);
+    let servers=json!({"servers":[{"name":"pinned","command":[env!("CARGO_BIN_EXE_atto-index"),
+        "serve","--mcp","--db",path,"--attach",format!("runtime={}",runtime.display())],"tools":[name]}]});
+    let config=root.0.join("servers.json");
+    std::fs::write(&config,servers.to_string()).unwrap();
+    let mut command=Command::new(std::env::var_os("ATTO_PROXY").unwrap());
+    command.arg("--servers").arg(&config);
+    let mut proxy=Client::connect(command,&root.0);
+    let reply=proxy.call(2,"tools/call",json!({"name":name,"arguments":args}));
+    assert_eq!(reply["structuredContent"],expected);
+    println!("ATTO_INCIDENT {}",json!({"proxy":true,"matched":true,"hidden_without_runtime":true}));
 }

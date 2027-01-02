@@ -65,6 +65,8 @@ fn incidents_fail_closed_and_keep_separate_evidence() {
         "UPDATE runtime.cov_runs SET complete=0",
         "UPDATE runtime.cov_hits SET count=0",
         "INSERT INTO runtime.cov_hits SELECT * FROM runtime.cov_hits",
+        "INSERT INTO runtime.cov_runs SELECT map_id,run_id,test_id,passed,0,lost_events FROM runtime.cov_runs WHERE run_id='pass-Payments'",
+        "INSERT INTO runtime.cov_hits SELECT map_id,ordinal,run_id,0 FROM runtime.cov_hits WHERE run_id='pass-Payments'",
     ] {
         db.conn.execute_batch("SAVEPOINT example").unwrap();
         db.conn.execute(sql,[]).unwrap();
