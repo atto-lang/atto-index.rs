@@ -6,6 +6,7 @@ use crate::{
     update::hex_sha256,
     Result,
 };
+use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -29,10 +30,64 @@ fn read(path: &str) -> Result<String> {
     Ok(text)
 }
 pub fn run(args: &[String]) -> Result<Value> {
-    let [before, after, callers] = args else {
-        return Err("usage: atto-index scalar-impact BEFORE_JSON AFTER_JSON CALLERS_JSON".into());
-    };
-    plan(&read(before)?, &read(after)?, &read(callers)?)
+    match args {
+        [mode, db, before, callers] if mode == "--save" => {
+            let before = read(before)?;
+            let callers = read(callers)?;
+            plan(&before, &before, &callers)?;
+            let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+            let mut conn = Connection::open_with_flags(db, flags).map_err(crate::err)?;
+            let tx = conn.transaction().map_err(crate::err)?;
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS scalar_snapshots_v1 (
+                id TEXT PRIMARY KEY, declarations TEXT NOT NULL, callers TEXT NOT NULL
+            ) STRICT;").map_err(crate::err)?;
+            let id = snapshot_id(&before, &callers);
+            tx.execute(
+                "INSERT INTO scalar_snapshots_v1 (id, declarations, callers)
+                 VALUES (?1, ?2, ?3) ON CONFLICT(id) DO NOTHING",
+                rusqlite::params![id, before, callers],
+            ).map_err(crate::err)?;
+            load_snapshot(&tx, &id)?;
+            tx.commit().map_err(crate::err)?;
+            Ok(json!({"schema":"atto-scalar-snapshot-v1","snapshot":id}))
+        }
+        [mode, db, id, after] if mode == "--from" => {
+            let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(crate::err)?;
+            let (before, callers) = load_snapshot(&conn, id)?;
+            plan(&before, &read(after)?, &callers)
+        }
+        [before, after, callers] => plan(&read(before)?, &read(after)?, &read(callers)?),
+        _ => Err("usage: atto-index scalar-impact BEFORE AFTER CALLERS | --save DB BEFORE CALLERS | --from DB SNAPSHOT AFTER".into()),
+    }
+}
+
+// Commit to both inputs. Two projects can share the same declarations and
+// still require entirely different sets of callers to be rebuilt.
+fn snapshot_id(before: &str, callers: &str) -> String {
+    hex_sha256(
+        format!(
+            "atto-scalar-snapshot-v1:{}:{}",
+            hex_sha256(before.as_bytes()),
+            hex_sha256(callers.as_bytes())
+        )
+        .as_bytes(),
+    )
+}
+
+fn load_snapshot(conn: &Connection, id: &str) -> Result<(String, String)> {
+    let pair: (String, String) = conn
+        .query_row(
+            "SELECT declarations, callers FROM scalar_snapshots_v1 WHERE id=?1
+         AND length(CAST(declarations AS BLOB)) <= ?2 AND length(CAST(callers AS BLOB)) <= ?2",
+            rusqlite::params![id, LIMIT],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(crate::err)?;
+    if snapshot_id(&pair.0, &pair.1) != id {
+        return Err("scalar snapshot digest mismatch".into());
+    }
+    Ok(pair)
 }
 fn parse(text: &str, schema: &str, fields: usize) -> Result<Value> {
     if text.len() as u64 > LIMIT {

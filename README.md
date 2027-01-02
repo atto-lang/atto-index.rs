@@ -351,17 +351,26 @@ to plan the first round of caller updates for one module.
 ```sh
 oresc --describe-header before/library.atto.h >before.json
 oresc --describe-header after/library.atto.h >after.json
+oresc --scalar-callers pkg:zed @acme.demo.math before/library.atto.h \
+  first first.atto second second.atto >callers.json
 atto-index scalar-impact before.json after.json callers.json
 ```
 
-The build driver records the exact SHA-256 of before.json (including its
-final newline) and a complete map of direct caller IDs to consumed exports.
-For example, to create a fixture for two callers, run
+The compiler reads flat header clients and binds their direct calls to
+the exact bytes of before.json including the final newline. The driver
+must supply all dependent units. To retain a baseline across processes,
+save the two validated reports in a dedicated local SQLite database.
 
 ```sh
-jq -n --arg hash "$(sha256sum before.json | cut -d' ' -f1)" \
-  '{schema:"atto-scalar-callers-v1",before_sha256:$hash,callers:{first:["a"],second:["b"]}}' >callers.json
+id=$(atto-index scalar-impact --save scalar.db before.json callers.json | jq -er .snapshot)
+atto-index scalar-impact --from scalar.db "$id" after.json
 ```
+
+Store the ID with trusted build metadata. It covers both reports, so two
+applications using the same package can retain separate baselines.
+Saving the same pair is idempotent. Loading checks the digest and runs
+the same validation and planner as the file command. Keep the old ID
+until the new build succeeds. The database retains prior snapshots.
 
 The existing dimension-aware planner puts callers of removed or semantically
 changed exports in `recheck`. The `recompile` list includes these callers
@@ -371,12 +380,17 @@ empty. Use the returned after_sha256 only after successful refresh and
 regeneration of caller edges.
 
 Use trusted, complete snapshots from the same compiler configuration.
-This read-only command does not discover callers, authorize cache reuse,
+The planner does not discover callers, authorize cache reuse,
 verify artifacts, or model wildcard lookups. Changes to source, lookup
 scope, compiler configuration or transitive summaries need separate
 invalidation. Run another round if a caller's public summary changes.
 Limits are 1 MiB per JSON file, 128 exports, 4096 callers and 16384 edges.
 
 Run `bash tools/scalar-impact-smoke.sh PATH_TO_ATTO_INDEX PATH_TO_ORESC`
-on Linux with jq, sha256sum and cc. The test updates the affected caller,
+on Linux with jq and cc. The test updates the affected caller,
 reuses the other caller without its source and runs both executables.
+
+For a Linux fan-out benchmark, run
+`bash tools/scalar-impact-scale.sh PATH_TO_ATTO_INDEX PATH_TO_ORESC`.
+It checks exact selections for 100, 500 and 1000 clients of one package
+and prints wall times in milliseconds including process startup and I/O.

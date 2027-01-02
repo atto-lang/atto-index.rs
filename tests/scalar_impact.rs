@@ -50,3 +50,56 @@ fn rejects_stale_unknown_or_ambiguous_edges() {
     changed["exports"]["b"]["contract"]["execution"] = json!("suspending");
     assert!(plan(&before, &changed.to_string(), &edges).is_err());
 }
+
+#[test]
+fn snapshots_bind_the_caller_inventory_and_reject_corruption() {
+    use atto_index::scalar_impact::run;
+    use std::fs;
+    let root = std::env::temp_dir().join(format!(
+        "atto-scalar-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let path = |name: &str| root.join(name).to_str().unwrap().to_owned();
+    let before = report().to_string();
+    let mut edges = callers(&before);
+    fs::write(path("old"), &before).unwrap();
+    let save = || run(&["--save".into(), path("db"), path("old"), path("edges")]);
+    fs::write(path("edges"), "{}").unwrap();
+    assert!(save().is_err());
+    assert!(!root.join("db").exists());
+    fs::write(path("edges"), edges.to_string()).unwrap();
+    let first = save().unwrap();
+    assert_eq!(save().unwrap(), first);
+    edges["callers"].as_object_mut().unwrap().remove("first");
+    fs::write(path("edges"), edges.to_string()).unwrap();
+    let second = save().unwrap();
+    assert_ne!(first, second);
+    let mut after = report();
+    after["exports"].as_object_mut().unwrap().remove("a");
+    fs::write(path("after"), after.to_string()).unwrap();
+    let load = |v: &Value| {
+        run(&[
+            "--from".into(),
+            path("db"),
+            v["snapshot"].as_str().unwrap().into(),
+            path("after"),
+        ])
+    };
+    assert_eq!(load(&first).unwrap()["recheck"], json!(["both", "first"]));
+    assert_eq!(load(&second).unwrap()["recheck"], json!(["both"]));
+    rusqlite::Connection::open(path("db"))
+        .unwrap()
+        .execute(
+            "UPDATE scalar_snapshots_v1 SET callers=?1",
+            [edges.to_string()],
+        )
+        .unwrap();
+    assert!(load(&first).unwrap_err().contains("digest mismatch"));
+    assert!(save().is_ok());
+    fs::remove_dir_all(root).unwrap();
+}

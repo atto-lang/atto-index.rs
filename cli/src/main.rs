@@ -17,6 +17,8 @@ atto-index: incremental, compiler-native semantic index for AttoLang
 USAGE
   atto-index diagnostics DB REQUEST.json | errors-at DB UNIT LINE | error DB CODE
   atto-index scalar-impact BEFORE_JSON AFTER_JSON CALLERS_JSON   Plan native scalar caller invalidation.
+  atto-index scalar-impact --save DB BEFORE_JSON CALLERS_JSON   Save a validated snapshot.
+  atto-index scalar-impact --from DB SNAPSHOT AFTER_JSON        Plan from a saved snapshot.
 
   atto-index agent-profile       Print the strict v1 catalog (not compliance).
   atto-index agent-validate ENTRIES_JSON   Validate extracted [agent] pairs.

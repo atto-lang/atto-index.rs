@@ -19,10 +19,13 @@ echo 'pub fnc main(): int { return b(); }' >second.atto
 for name in first second; do
     "$compiler" --use-header pkg "$pkg" before/library.atto.h "$name.atto" "$name.o"
 done
-rm second.atto
-digest=$(sha256sum before.json | cut -d' ' -f1)
-printf '{"schema":"atto-scalar-callers-v1","before_sha256":"%s","callers":{"first":["a"],"second":["b"]}}\n' "$digest" >edges.json
-"$index" scalar-impact before.json after.json edges.json >plan.json
+"$compiler" --scalar-callers pkg:zed "$pkg" before/library.atto.h first first.atto second second.atto >edges.json
+jq -e '.callers == {"first":["a"],"second":["b"]}' edges.json
+"$index" scalar-impact before.json after.json edges.json >expected.json
+snapshot=$("$index" scalar-impact --save snapshots.db before.json edges.json | jq -er .snapshot)
+rm second.atto before.json edges.json
+"$index" scalar-impact --from snapshots.db "$snapshot" after.json >plan.json
+cmp expected.json plan.json
 jq -e '.recheck == ["first"] and .recompile == ["first"]' plan.json
 if "$compiler" --use-header pkg "$pkg" after/library.atto.h first.atto invalid.o 2>err; then exit 1; fi
 grep -q call_arity err
