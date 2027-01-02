@@ -77,5 +77,5 @@ fn publication_matches_rebuild() {
         }
     }
     assert!(events.iter().all(|n|*n>0));
-    println!("ATTO_PUBLICATION rounds={rounds} events={events:?} generation={g}");
+    println!("ATTO_PUBLICATION {}",json!({"rounds":rounds,"events":events,"generation":g}));
 }

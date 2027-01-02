@@ -70,8 +70,8 @@ fn exercise(label:&str, mut command: Command, tool:&str, mut seed:u64, rounds:us
         }
     }
     times.sort_unstable();
-    println!("ATTO_MCP {label} {tool} samples={} p50_us={} p95_us={} p99_us={}", times.len(),
-        times[times.len()/2], times[times.len()*95/100], times[times.len()*99/100]);
+    println!("ATTO_MCP {}",json!({"server":label,"tool":tool,"samples":times.len(),
+        "p50_us":times[times.len()/2],"p95_us":times[times.len()*95/100],"p99_us":times[times.len()*99/100]}));
 }
 
 #[test]

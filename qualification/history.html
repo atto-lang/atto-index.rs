@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AttoIndex · Verification history</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+*{box-sizing:border-box}body{background:#f2f6f5;color:#102c32;font:15px/1.5 system-ui;margin:0}main{max-width:1150px;margin:auto;padding:4vw 3vw}
+header{border-top:5px solid #006c60;padding-top:18px}h1{font-size:clamp(28px,4vw,48px);letter-spacing:-.05em;margin:8px 0}
+small{letter-spacing:.14em;color:#006c60;font-weight:bold}p{max-width:80ch;color:#405d66}
+section{overflow-x:auto;background:white;border:1px solid #cbdcd9;border-radius:10px;margin:18px 0;padding:16px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:14px;text-align:left}
+th,td{border-bottom:1px solid #deebe9;padding:9px;white-space:nowrap}th{color:#455e64}
+meter{width:min(22vw,230px);accent-color:#006c60;margin-right:14px}label,select,input{font:inherit;margin-right:12px}
+code{color:#08685e}.warn{color:#9c4019;font-weight:bold}h2{margin:3px 0 10px;font-size:19px}
+</style>
+<main>
+<header><small>ATTOINDEX / VERIFICATION</small><h1>Query performance history</h1>
+<p>Compare compatible runs on the same hardware. The starting rows are selected synthetic measurements from the public CI mirror. Load one or more JSON receipts to add history in this tab. Files stay on this device.</p></header>
+<label>Receipts <input type="file" multiple accept=".json" id="files"></label>
+<label>Workload <select id="filter"><option value="">All</option><option value="SWEEP">Reference pages</option><option value="CLIENTS">Stdio diagnostics</option><option value="LOAD">Single unit</option></select></label>
+<p id="status" role="status"></p>
+<section><h2>Latency in milliseconds</h2>
+<p>Reference pages exclude the first call per connection. Stdio includes the first tool call. Amber marks p95 above 500 ms. Each bar scales to the largest visible p95.</p>
+<table><thead><tr><th>Run</th><th>Workload</th><th>Files</th><th>Readers</th><th>p50</th><th>p95</th><th>p99</th><th>Count</th></tr></thead><tbody id="latency"></tbody></table></section>
+<section><h2>Verification runs</h2><table><thead><tr><th>Run</th><th>Commit</th><th>Suite</th><th>Profile</th><th>Result</th><th>Measurements</th><th>CPU</th></tr></thead><tbody id="runs"></tbody></table></section>
+<p>Use the local AttoIndex console for current sessions and live queries. Timing reports describe isolated CI fixtures. A passing result covers the named suite only.</p>
+</main>
+<script>
+const runs=[{"schema":"atto-qualification-v1","revision":"62843d730c15db1d8ca960af7f75025a6ad85694","job":"sqlite","run":53254864172,"profile":"large","repo":"ORESoftware/atto-index-mirror","passed":true,"metrics":[{"kind":"SWEEP","data":{"checkpoint_us":1394,"commit_us":{"max":3587,"p50":994,"p95":3202,"p99":3587},"files":10000,"first_us":{"max":22649,"p50":15733,"p95":22649,"p99":22649},"later_us":{"max":17945,"p50":5194,"p95":11758,"p99":14367},"per_sec":2413.372066245525,"queries":320,"readers":16,"wal_bytes":494432}},{"kind":"SWEEP","data":{"checkpoint_us":1303,"commit_us":{"max":7528,"p50":1354,"p95":4153,"p99":7528},"files":10000,"first_us":{"max":38638,"p50":21446,"p95":34541,"p99":38638},"later_us":{"max":48685,"p50":9923,"p95":24303,"p99":33458},"per_sec":2498.877730584216,"queries":640,"readers":32,"wal_bytes":531512}},{"kind":"SWEEP","data":{"checkpoint_us":1553,"commit_us":{"max":8936,"p50":2088,"p95":6809,"p99":8936},"files":10000,"first_us":{"max":76151,"p50":27830,"p95":52274,"p99":76151},"later_us":{"max":86768,"p50":21671,"p95":53607,"p99":67463},"per_sec":2359.540103144531,"queries":1280,"readers":64,"wal_bytes":576832}},{"kind":"SWEEP","data":{"checkpoint_us":1413,"commit_us":{"max":42585,"p50":4379,"p95":22279,"p99":42585},"files":10000,"first_us":{"max":169452,"p50":107979,"p95":150095,"p99":168676},"later_us":{"max":202482,"p50":51994,"p95":108572,"p99":139397},"per_sec":2038.9393596424693,"queries":2560,"readers":128,"wal_bytes":663352}},{"kind":"SWEEP","data":{"checkpoint_us":1002,"commit_us":{"max":2355,"p50":752,"p95":2324,"p99":2355},"files":100000,"first_us":{"max":75718,"p50":65095,"p95":75718,"p99":75718},"later_us":{"max":81085,"p50":49716,"p95":63487,"p99":71805},"per_sec":308.37552790710254,"queries":320,"readers":16,"wal_bytes":494432}},{"kind":"SWEEP","data":{"checkpoint_us":1093,"commit_us":{"max":7778,"p50":1181,"p95":4043,"p99":7778},"files":100000,"first_us":{"max":160318,"p50":125408,"p95":159889,"p99":160318},"later_us":{"max":157989,"p50":106123,"p95":129311,"p99":141300},"per_sec":295.0929113656428,"queries":640,"readers":32,"wal_bytes":531512}},{"kind":"SWEEP","data":{"checkpoint_us":1017,"commit_us":{"max":7416,"p50":2925,"p95":6776,"p99":7416},"files":100000,"first_us":{"max":296249,"p50":213916,"p95":279461,"p99":296249},"later_us":{"max":312408,"p50":234481,"p95":273480,"p99":293073},"per_sec":270.5585620150965,"queries":1280,"readers":64,"wal_bytes":568592}},{"kind":"SWEEP","data":{"checkpoint_us":1043,"commit_us":{"max":7527,"p50":1466,"p95":3956,"p99":7527},"files":100000,"first_us":{"max":684556,"p50":481318,"p95":608290,"p99":641597},"later_us":{"max":735255,"p50":532697,"p95":623776,"p99":665976},"per_sec":238.36800500655644,"queries":2560,"readers":128,"wal_bytes":675712}}]},{"schema":"atto-qualification-v1","revision":"d5bac6974b5c8764ddc631c0eeff4e0940be7015","job":"protocols","run":53255993981,"profile":"large","repo":"ORESoftware/atto-index-mirror","passed":true,"metrics":[{"kind":"CLIENTS","data":{"clients":16,"p50_us":61421,"p95_us":76718,"p99_us":86424,"proxy":false,"requests":192,"writes":12}},{"kind":"CLIENTS","data":{"clients":32,"p50_us":126064,"p95_us":146970,"p99_us":161182,"proxy":false,"requests":384,"writes":12}},{"kind":"CLIENTS","data":{"clients":64,"p50_us":256128,"p95_us":301681,"p99_us":318214,"proxy":false,"requests":768,"writes":12}},{"kind":"CLIENTS","data":{"clients":128,"p50_us":474984,"p95_us":574673,"p99_us":601969,"proxy":false,"requests":1536,"writes":12}},{"kind":"CLIENTS","data":{"clients":16,"p50_us":55470,"p95_us":95291,"p99_us":119093,"proxy":true,"requests":192,"writes":12}},{"kind":"CLIENTS","data":{"clients":32,"p50_us":132836,"p95_us":157508,"p99_us":170910,"proxy":true,"requests":384,"writes":12}},{"kind":"CLIENTS","data":{"clients":64,"p50_us":258255,"p95_us":308983,"p99_us":328969,"proxy":true,"requests":768,"writes":12}},{"kind":"CLIENTS","data":{"clients":128,"p50_us":489268,"p95_us":616341,"p99_us":663800,"proxy":true,"requests":1536,"writes":12}}]}];
+const by=id=>document.getElementById(id);
+function row(table,values){
+  const tr=by(table).insertRow();
+  for(const v of values)tr.insertCell().textContent=String(v??'—');
+  return tr;
+}
+function draw(){
+  by('runs').replaceChildren();by('latency').replaceChildren();
+  const points=[];
+  for(const r of runs){
+    const kinds=[...new Set(r.metrics.map(x=>x.kind))].join(', ');
+    const run=row('runs',[r.run,String(r.revision).slice(0,10),r.job,r.profile,r.passed?'Pass':'Fail',kinds,r.cpu]);
+    if(!r.passed)run.className='warn';
+    for(const {kind,data:d} of r.metrics){
+      if(by('filter').value&&by('filter').value!==kind)continue;
+      if(!['SWEEP','CLIENTS','LOAD'].includes(kind))continue;
+      const q=d.query_us??d.later_us??{p50:d.p50_us,p95:d.p95_us,p99:d.p99_us};
+      if(![q.p50,q.p95,q.p99].every(n=>Number.isFinite(n)&&n>=0))continue;
+      const label=kind==='CLIENTS'?(d.proxy?'Proxy':'Direct'):kind==='SWEEP'?(d.fast_snapshot?'Pages · indexed count':'Pages · baseline'):'Single unit';
+      points.push([r.run,label,d.files??1,d.clients??d.readers,q.p50,q.p95,q.p99,d.queries??d.requests??d.pages]);
+    }
+  }
+  const max=points.reduce((n,p)=>Math.max(n,p[5]),1);
+  points.sort((a,b)=>a[2]-b[2]||a[3]-b[3]||Number(a[0])-Number(b[0]));
+  for(const p of points){
+    const tr=row('latency',p.map((v,i)=>i>=4&&i<=6?(v/1000).toFixed(2):v));
+    const m=document.createElement('meter');m.max=max;m.value=p[5];
+    tr.cells[5].prepend(m);
+    if(p[5]>500000)tr.cells[5].className='warn';
+  }
+}
+by('filter').onchange=draw;
+by('files').onchange=async e=>{
+  let skipped=0;
+  for(const f of e.target.files){
+    try{
+      if(f.size>2e6)throw Error();
+      const r=JSON.parse(await f.text());
+      if(r.schema!=='atto-qualification-v1'||typeof r.passed!=='boolean'||!Array.isArray(r.metrics)||r.metrics.length>100||
+         !r.metrics.every(m=>typeof m?.kind==='string'&&m.data&&typeof m.data==='object'))throw Error();
+      if(!runs.some(s=>s.run===r.run&&s.attempt===r.attempt&&s.job===r.job&&s.revision===r.revision))runs.push(r);
+    }catch{skipped++}
+  }
+  by('status').textContent=runs.length+' suites in view · '+skipped+' invalid files skipped';
+  draw();
+};
+draw();
+</script></html>

@@ -21,7 +21,7 @@ cargo build --manifest-path r2/Cargo.toml --bin atto-debugger
 export ATTO_OFFLINE="$work/target/debug/atto-debugger"
 mkdir -p r3/tests
 cp "$root/qualification/studio_frames.rs" r3/tests/qualification.rs
-cargo test --locked --manifest-path r3/Cargo.toml --test qualification
+cargo test --locked --manifest-path r3/Cargo.toml --test qualification -- --nocapture
 export ATTO_PROXY="$work/target/debug/atto-tooling-mcp" ATTO_DEBUG_BIN="$work/target/debug/atto-debug"
 cd "$root"
 cargo test --locked --test qualification_publication -- --ignored --nocapture

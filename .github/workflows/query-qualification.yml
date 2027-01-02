@@ -4,18 +4,31 @@ on:
     paths:
       - 'src/**'
       - 'cli/**'
+      - 'tests/qualification*/**'
       - 'tests/qualification_*.rs'
       - 'qualification/**'
-      - 'formal/query_publication.smt2'
+      - 'formal/**'
+      - 'schema/**'
       - '.github/workflows/query-qualification.yml'
       - 'Cargo.*'
   schedule:
-    - cron: '27 4 * * *'
+    - cron: '27 4 * * 1-6'
+    - cron: '27 4 * * 0'
   workflow_dispatch:
     inputs:
       seed:
-        description: 'Unsigned 64-bit seed to replay (blank uses run ID)'
-        required: false
+        description: 'Unsigned seed to replay (blank uses run ID)'
+        type: string
+      full:
+        description: 'Also run the 100M reference profile'
+        type: boolean
+        default: false
+      pilot:
+        description: 'Run the paired synthetic model pilot'
+        type: boolean
+        default: false
+      p95_ms:
+        description: 'Optional hard p95 ceiling in ms for all stdio and sweep cohorts'
         type: string
 permissions:
   contents: read
@@ -23,36 +36,29 @@ concurrency:
   group: query-qualification-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
   ATTO_SEED: ${{ inputs.seed || github.run_id }}
   ATTO_SCALE: ${{ github.event_name == 'pull_request' && 'smoke' || 'large' }}
+  ATTO_FULL: ${{ github.event.schedule == '27 4 * * 0' || inputs.full || false }}
+  ATTO_P95_MS: ${{ inputs.p95_ms || '' }}
 jobs:
-  model:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(inputs.pilot && '["model","kani","protocols","edits","sqlite","pilot"]' || '["model","kani","protocols","edits","sqlite"]') }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - run: sudo apt-get update -qq && sudo apt-get install -y z3
-      - run: bash qualification/prove.sh
-  protocols:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: bash qualification/record.sh "${{ matrix.suite }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
-          persist-credentials: false
-      - run: bash qualification/companions.sh
-  sqlite:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - run: |
-          if [[ "$ATTO_SCALE" == large ]]; then
-            cargo test --release --locked --test qualification_load -- --ignored --nocapture
-          else
-            cargo test --locked --test qualification_load -- --ignored --nocapture
-          fi
+          name: verification-${{ matrix.suite }}-${{ github.run_attempt }}
+          path: verification-results/
+          retention-days: 30
+          if-no-files-found: error

@@ -19,4 +19,5 @@ fn seeded_json_roundtrips() {
         let good = format!(r#"{{"jsonrpc":"2.0","id":{n},"result":{{"count":{x}}}}}"#);
         assert!(parse_inbound(&good).is_ok());
     }
+    println!("ATTO_STUDIO {}",serde_json::json!({"cases":4096}));
 }
