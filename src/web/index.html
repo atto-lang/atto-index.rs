@@ -1,1 +1,80 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ATTO_TITLE</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head><body><main><header><h1>ATTO_TITLE</h1><p>Local semantic query console · read-only preview</p></header><section><label for="token">Local session token</label><input id="token" type="password" autocomplete="off"><button id="connect">Connect</button><p id="status" role="status">Disconnected</p></section><section><label for="preset">Query examples</label><select id="preset"><option value="">Connect first</option></select><label for="query">Atto Query Language</label><textarea id="query" rows="6" spellcheck="false"></textarea><button id="run" disabled>Run query</button><p id="summary" role="status"></p><pre id="result" aria-live="polite"></pre></section></main></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ATTO_TITLE</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <img src="/icon.svg" alt="" width="36" height="36">
+  <div class="name"><h1>ATTO_TITLE</h1><p id="workspace">Local console</p></div>
+  <p id="status" class="pill" role="status">Not connected</p>
+</header>
+<main>
+  <noscript><p class="banner bad">This page needs JavaScript.</p></noscript>
+  <section id="signin" class="card narrow" aria-labelledby="signin-title">
+    <h2 id="signin-title">Open the console</h2>
+    <p>Use the link that <code>atto-index serve</code> printed in your terminal. You can also paste its token here.</p>
+    <form id="signin-form">
+      <label for="token">Token</label>
+      <input id="token" type="password" autocomplete="off" spellcheck="false">
+      <button id="connect" class="primary">Connect</button>
+    </form>
+    <p id="signin-error" class="error" role="alert"></p>
+  </section>
+
+  <div id="console" hidden>
+    <div class="tabs" role="tablist" aria-label="Console pages">
+      <button role="tab" id="tab-overview" aria-controls="panel-overview">Overview</button>
+      <button role="tab" id="tab-agents" aria-controls="panel-agents">Agents <span id="live-count" class="count" hidden></span></button>
+      <button role="tab" id="tab-server" aria-controls="panel-server">MCP<span class="wide"> server</span></button>
+      <button role="tab" id="tab-query" aria-controls="panel-query">Query</button>
+      <button role="tab" id="tab-controls" aria-controls="panel-controls">Controls</button>
+    </div>
+    <p id="notice" class="notice" role="status"></p>
+
+    <div role="tabpanel" id="panel-overview" aria-labelledby="tab-overview" tabindex="0"></div>
+    <div role="tabpanel" id="panel-agents" aria-labelledby="tab-agents" tabindex="0" hidden></div>
+
+    <div role="tabpanel" id="panel-server" aria-labelledby="tab-server" tabindex="0" hidden>
+      <section class="card">
+        <h2>Connect an agent</h2>
+        <p>The agent starts AttoIndex itself and talks to it over standard input and output. Nothing is sent over the network.</p>
+        <p id="refreshing-row"><label class="check"><input type="checkbox" id="refreshing"> Update the index before each answer. This runs the compiler.</label></p>
+        <div class="copyable"><h3 id="claude-title">Claude Code</h3><button type="button" data-copy="setup-claude">Copy command</button></div>
+        <pre id="setup-claude" tabindex="0" aria-labelledby="claude-title"></pre>
+        <div class="copyable"><h3 id="json-title">Other MCP clients</h3><button type="button" data-copy="setup-json">Copy JSON</button></div>
+        <pre id="setup-json" tabindex="0" aria-labelledby="json-title"></pre>
+      </section>
+      <section class="card">
+        <h2>Tools <span id="tool-count" class="count"></span></h2>
+        <p>Every tool reads the index and never edits your source. Tools marked <span class="tag warn">needs --allow-pr</span> also run Git, and some run the compiler. Agents see them only if you start the MCP server with that flag.</p>
+        <label for="tool-filter">Find a tool</label>
+        <input id="tool-filter" type="search" autocomplete="off" spellcheck="false" placeholder="callers, slice, coverage">
+        <div id="tools"></div>
+      </section>
+    </div>
+
+    <div role="tabpanel" id="panel-query" aria-labelledby="tab-query" tabindex="0" hidden>
+      <section class="card">
+        <h2>Ask the index</h2>
+        <p>Queries are read-only and limited to two seconds.</p>
+        <label for="preset">Examples</label>
+        <select id="preset"></select>
+        <label for="query">Query</label>
+        <textarea id="query" rows="4" spellcheck="false"></textarea>
+        <div class="row"><button id="run" class="primary">Run query</button><span class="hint">Ctrl or Cmd + Enter</span></div>
+        <p id="summary" role="status"></p>
+        <pre id="result" tabindex="0" aria-label="Result"></pre>
+      </section>
+    </div>
+
+    <div role="tabpanel" id="panel-controls" aria-labelledby="tab-controls" tabindex="0" hidden></div>
+  </div>
+</main>
+</body>
+</html>
