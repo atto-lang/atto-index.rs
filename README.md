@@ -107,6 +107,7 @@ Without auto-refresh, query an existing database and check freshness with `statu
 ├── index/
 │   ├── static.sqlite     # this crate (compiler facts)
 │   ├── runtime.sqlite    # atto-coverage.rs (observed evidence), ATTACHed as runtime.*
+│   ├── agents.sqlite     # MCP clients while connected, and their calls (see docs/CONSOLE.md)
 │   └── proofs.sqlite     # verification results (planned), ATTACHed as proofs.*
 └── coverage/{maps,runs,reports}
 ```
@@ -118,6 +119,7 @@ Static and runtime databases are physically separate; the proofs database and co
 - [docs/FACTS_V1.md](docs/FACTS_V1.md): compiler → index wire format (normative). JSON Schema: [schema/atto-index-facts-v1.schema.json](schema/atto-index-facts-v1.schema.json)
 - [docs/STORE.md](docs/STORE.md): SQLite schema and the incrementality contract
 - [docs/QUERIES.md](docs/QUERIES.md): tools, certainty vocabulary, MCP
+- [docs/CONSOLE.md](docs/CONSOLE.md): the local web console, agent sessions and what is recorded about them
 - [docs/LOCAL_RUNS_V1.md](docs/LOCAL_RUNS_V1.md): record a local program, compare it with its last good run, and trace its log lines to source
 - [docs/RACES_V1.md](docs/RACES_V1.md): races that `atto test --race` found, by actor, field or line, and whether they are fixed
 - [docs/OPERATIONAL_QUESTIONS_V1.md](docs/OPERATIONAL_QUESTIONS_V1.md): 40 questions SREs and coding agents ask, and what the index can answer
@@ -204,11 +206,15 @@ atto-index hist record-resolution     # during a conflicted merge or rebase, bef
 ## Local web console (preview)
 
 ```sh
-export ATTO_WEB_TOKEN="$(openssl rand -hex 32)"
-atto-index serve --db .atto/index/static.sqlite --port 7402
+atto-index serve --root .                  # look only
+atto-index serve --root . --allow-control  # also refresh the index and disconnect agents
 ```
 
-Open http://127.0.0.1:7402/ and supply the token to the local console. Add `--attach runtime=.atto/index/runtime.sqlite` to query coverage. The server binds IPv4 loopback only, validates Host/Origin and bearer token for query requests, and accepts bounded typed read-only AQL preview queries. It is not an HTTP MCP endpoint; keep the token private and do not expose the server remotely. Socket/authentication tests exist in source; their presence is not evidence of current-head execution. The cooperative SQLite execution budget ([#13](https://github.com/atto-lang/atto-index.rs/pull/13)) is on main; see the last section.
+Open the link it prints. The console shows what is in the index and whether it matches your files, which AI agents are connected through MCP and how their calls went, every MCP tool with a ready client configuration, and a query page. `--allow-control` adds refreshing the index and disconnecting an agent.
+
+While a client is connected, its `serve --mcp` process records the client's name and the name, time, outcome and size of its tool calls in `.atto/index/agents.sqlite`. It deletes them when the client leaves and never stores arguments or results. `--agent-history` keeps them for 14 days, `--no-agent-log` records nothing.
+
+The server listens on 127.0.0.1 only, checks Host, Origin and a token, and answers typed read-only queries. A new token is made each time unless `ATTO_WEB_TOKEN` is set. Add `--attach runtime=.atto/index/runtime.sqlite` to query coverage. It is not an HTTP MCP endpoint; do not expose it to other machines. See [docs/CONSOLE.md](docs/CONSOLE.md).
 
 ## Release-blocking acceptance
 

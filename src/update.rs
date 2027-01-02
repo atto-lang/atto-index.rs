@@ -77,6 +77,21 @@ pub fn default_db(root: &Path) -> PathBuf {
 
 pub const MAX_JOBS: usize = 64;
 
+/// How far a running update is: files handed to the compiler, and files done.
+#[derive(Default)]
+pub struct Progress {
+    pub to_compile: AtomicU64,
+    pub compiled: AtomicU64,
+}
+
+/// Compilers to run at once unless the operator says otherwise.
+pub fn default_jobs() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, MAX_JOBS)
+}
+
 /// Owner-private temporary directory removed on drop. Creation is atomic
 /// (`create_dir`, never following an existing path) with mode 0700 on Unix.
 pub(crate) struct ScratchDir(PathBuf);
@@ -340,13 +355,23 @@ pub fn update(store: &mut Store, opts: &UpdateOptions) -> Result<Value> {
 }
 
 pub fn update_with_scopes(store: &mut Store, opts: &UpdateOptions, scoped: bool) -> Result<Value> {
+    update_watched(store, opts, scoped, &Progress::default())
+}
+
+/// `update_with_scopes`, with counters another thread can read meanwhile.
+pub fn update_watched(
+    store: &mut Store,
+    opts: &UpdateOptions,
+    scoped: bool,
+    progress: &Progress,
+) -> Result<Value> {
     let t0 = Instant::now();
     let root = opts
         .root
         .canonicalize()
         .map_err(|e| format!("{}: {e}", opts.root.display()))?;
     let scratch = ScratchDir::new("atto-index")?;
-    update_inner(store, opts, &root, scratch.path(), t0, scoped, None)
+    update_inner(store, opts, &root, scratch.path(), t0, scoped, None, progress)
 }
 
 /// Compile only explicit manifest entry units into a separate index. Never
@@ -388,6 +413,7 @@ pub fn update_selected(
         t0,
         true,
         Some((package, namespace)),
+        &Progress::default(),
     )?;
     report["selection"] = selector;
     report["database"] = json!(db);
@@ -395,6 +421,7 @@ pub fn update_selected(
     Ok(report)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_inner(
     store: &mut Store,
     opts: &UpdateOptions,
@@ -403,6 +430,7 @@ fn update_inner(
     t0: Instant,
     scoped: bool,
     selection: Option<(&str, Option<&str>)>,
+    progress: &Progress,
 ) -> Result<Value> {
     let attoc = resolve_attoc(&opts.attoc)?;
     let digest = compiler_digest(&attoc)?;
@@ -519,6 +547,7 @@ fn update_inner(
         todo.push((f, bytes, sha));
     }
     todo.sort_by(|a, b| a.0.rel.cmp(&b.0.rel));
+    progress.to_compile.store(todo.len() as u64, Ordering::Relaxed);
     // Compile changed units in parallel; ingest serially (one writer).
     let jobs = opts.jobs.clamp(1, MAX_JOBS);
     let results: Vec<Compiled> = {
@@ -561,6 +590,7 @@ fn update_inner(
                         Err(e) => Err(format!("{}: cannot run attoc: {e}", f.rel)),
                     };
                     *slots[i].lock().unwrap() = Some(r);
+                    progress.compiled.fetch_add(1, Ordering::Relaxed);
                 });
             }
         });
