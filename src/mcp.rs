@@ -2,10 +2,9 @@
 //!
 //! `atto-index serve --mcp --db PATH [--root DIR] [--auto-refresh --attoc P]`
 //!
-//! Tools never modify source code. With `--auto-refresh`, each tool call
-//! first runs an incremental `update` (only changed units are recompiled),
-//! so answers are never silently stale; otherwise every answer carries the
-//! store `snapshot` and `atto_index_status` reports staleness.
+//! Tools never modify source code. With `--auto-refresh`, ordinary queries
+//! run an incremental update. Agent evidence and incident queries keep the
+//! caller's existing snapshot. `atto_index_status` reports staleness.
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -119,6 +118,7 @@ pub fn tools() -> Value {
         {"name":"atto_index_differential_slice","description":"Compare two complete same-map run receipts on a shared backward static slice; preserve unknown and unobserved sites. No causal or temporal inference.","inputSchema":s(&[("map_id","string","exact map ID"),("left_run","string","left run ID"),("right_run","string","right run ID"),("semantic_id","string","exact seed site ID"),("depth","integer","1..8"),("limit","integer","1..50")],&["map_id","left_run","right_run","semantic_id"])},
         {"name":"atto_index_coverage_slice","description":"Backward static slice from exact region/error site; annotate co-located compiler keys with exact-run coverage, retaining unknown dependencies.","inputSchema":s(&[("map_id","string","exact map ID"),("run_id","string","exact complete run ID"),("semantic_id","string","exact seed site ID"),("depth","integer","1..8"),("limit","integer","1..50")],&["map_id","run_id","semantic_id"])},
         {"name":"atto_index_investigate_failure_auto","description":"Automatically rank observed mapped seeds for an exact failed run and return bounded deduplicated static investigation context; diagnostic association only.","inputSchema":s(&[("map_id","string","exact map ID"),("run_id","string","failed run ID"),("max_seeds","integer","1..5"),("depth","integer","1..8"),("limit","integer","1..50"),("max_bytes","integer","4096..262144 serialized JSON bytes")],&["map_id","run_id"])},
+        {"name":"atto_index_incident","description":"Explain one observed failure with exact site, source and fact identity, static callers and test hits from the same map. Requires attached runtime coverage.","inputSchema":s(&[("map_id","string","coverage map"),("run_id","string","failed run"),("semantic_id","string","observed site")],&["map_id","run_id","semantic_id"])},
         {"name":"atto_index_investigate_failure","description":"Seeded failure investigation: failed exact run, observed region/error site, static backward slice, runtime annotations and raw seed assertions; not a causal trace.","inputSchema":s(&[("map_id","string","exact map ID"),("run_id","string","failed run ID"),("semantic_id","string","observed seed site ID"),("depth","integer","1..8"),("limit","integer","1..50")],&["map_id","run_id","semantic_id"])},
         {"name":"atto_index_contract_inventory","description":"Review pinned test/site/contract obligations; optionally require scoped content-bound receipts. Diagnostic only.","inputSchema":{"type":"object","additionalProperties":false,"required":["map_id","snapshot_id","static_manifest_sha256","obligations"],"properties":{"map_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"snapshot_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"static_manifest_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"obligations":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["semantic_id","test_id","contract_id"],"properties":{"semantic_id":{"type":"string","minLength":1,"maxLength":512},"test_id":{"type":"string","minLength":1,"maxLength":512},"contract_id":{"type":"string","minLength":1,"maxLength":512}}}},"content_binding":{"type":"object","additionalProperties":false,"required":["source_tree","artifact_sha256","inventory_sha256","tests"],"properties":{"source_tree":{"type":"string","pattern":"^([0-9a-f]{40}|[0-9a-f]{64})$"},"artifact_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"inventory_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"tests":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["test_id","test_sha256"],"properties":{"test_id":{"type":"string","pattern":"^[A-Za-z0-9_.:/-]{1,512}$"},"test_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}}}}}}},
         {"name":"atto_index_contract_evidence","description":"Check a specific declared test/site/contract receipt; distinguishes missing, duplicate, invalid, not observed and observed without the named assertion. Not a proof.","inputSchema":s(&[("map_id","string","exact map ID"),("semantic_id","string","exact site ID"),("test_id","string","expected test ID"),("contract_id","string","expected contract ID")],&["map_id","semantic_id","test_id","contract_id"])},
@@ -227,7 +227,7 @@ pub fn call_tool(
                 return crate::error_query::query(store, a);
             }
             // Coverage helpers own their complete multi-database read transaction.
-            if matches!(name,"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links"|"atto_index_escape_explain"|"atto_index_fault_localization"|"atto_index_site_test_evidence"|"atto_index_compare_runs"|"atto_index_contract_inventory"|"atto_index_contract_evidence"|"atto_index_coverage_slice"|"atto_index_investigate_failure"|"atto_index_investigate_failure_auto"|"atto_index_differential_slice") {
+            if matches!(name,"atto_index_incident"|"atto_index_coverage_manifest"|"atto_index_coverage_maps"|"atto_index_coverage_gaps"|"atto_index_coverage_links"|"atto_index_escape_explain"|"atto_index_fault_localization"|"atto_index_site_test_evidence"|"atto_index_compare_runs"|"atto_index_contract_inventory"|"atto_index_contract_evidence"|"atto_index_coverage_slice"|"atto_index_investigate_failure"|"atto_index_investigate_failure_auto"|"atto_index_differential_slice") {
                 return call_tool_snapshot(store,root,name,a);
             }
             store.read_snapshot(|store| call_tool_snapshot(store,root,name,a))
@@ -328,6 +328,10 @@ fn call_tool_snapshot(store:&Store,root:Option<&std::path::Path>,name:&str,a:&Va
             a.get("task").and_then(Value::as_str).unwrap_or("general"),
             num(a, "max_tokens", 6000),
         ),
+        "atto_index_incident" => {
+            if a.as_object().map(|o|o.len())!=Some(3) {return Err("expected three incident identifiers".into());}
+            crate::coverage::incident(store,text(a,"map_id")?,text(a,"run_id")?,text(a,"semantic_id")?)
+        }
         "atto_index_investigate_failure_auto" => {
             let obj=a.as_object().ok_or("arguments must be object")?;
             if obj.keys().any(|k|!["map_id","run_id","max_seeds","depth","limit","max_bytes"].contains(&k.as_str())){return Err("unknown automatic investigation argument".into());}
@@ -737,6 +741,19 @@ pub(crate) fn available_tools(allow_pr: bool, has_root: bool) -> Value {
     catalog
 }
 
+/// Keep the setup page and the running server on the same discovery policy.
+pub(crate) fn configured_tools(
+    allow_pr: bool,
+    has_root: bool,
+    attach: &[(String, PathBuf)],
+) -> Value {
+    let mut catalog = available_tools(allow_pr, has_root);
+    if !attach.iter().any(|(alias, _)| alias.eq_ignore_ascii_case("runtime")) {
+        catalog.as_array_mut().unwrap().retain(|tool| tool["name"] != "atto_index_incident");
+    }
+    catalog
+}
+
 // Validate the current catalog's flat argument schemas before opening a
 // database or performing opt-in refresh. Nested future schemas require
 // their own validation; this is not a general JSON Schema implementation.
@@ -1025,7 +1042,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
     if (opts.allow_pr || opts.auto_refresh) && opts.root.is_none() {
         return Err("MCP execution options require an explicit root".into());
     }
-    let mut catalog = available_tools(opts.allow_pr, opts.root.is_some());
+    let mut catalog = configured_tools(opts.allow_pr, opts.root.is_some(), &opts.attach);
     let history = std::env::var_os("ATTO_INDEX_DIAGNOSTIC_HISTORY")
         .map(crate::diagnostic_editor::open_history).transpose()?;
     if history.is_some() {
@@ -1195,7 +1212,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
                         return Err("MCP arguments must be an object".into());
                     }
                     // Evidence is pinned to an existing snapshot; never refresh it implicitly.
-                    if opts.auto_refresh && name != "atto_index_agent_evidence" {
+                    if opts.auto_refresh && name != "atto_index_agent_evidence" && name != "atto_index_incident" {
                         if let Some(root) = &opts.root {
                             let mut w = Store::open(&opts.db)?;
                             crate::update::update(

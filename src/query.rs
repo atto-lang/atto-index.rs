@@ -263,7 +263,11 @@ impl<'a> Index<'a> {
         let g = self.one("SELECT value FROM meta WHERE key='generation'", &[])?;
         let units = self
             .one(
-                "SELECT count(*) n, sum(outcome='rejected') rejected FROM units",
+                // Keep the historical NULL on an empty store. Both counts
+                // belong to one statement even outside a read transaction.
+                "SELECT n, CASE WHEN n>0 THEN
+                    (SELECT count(*) FROM units WHERE outcome='rejected') END rejected
+                 FROM (SELECT count(*) n FROM units)",
                 &[],
             )?
             .unwrap_or_default();

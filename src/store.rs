@@ -394,13 +394,19 @@ impl Store {
         reference
             .execute_batch(include_str!("../schema/operational_signals_v1.sql"))
             .map_err(err)?;
+        // Performance-only index. Accept either exact catalog so existing
+        // databases and read-only clients never require an upgrade.
+        let catalog_rows = catalog(conn)?;
+        if catalog_rows.iter().any(|row| row.1 == "ix_units_rejected_v1") {
+            reference.execute_batch(include_str!("../schema/fast_snapshots_v1.sql")).map_err(err)?;
+        }
         let expected = catalog(&reference)?;
         let managed: BTreeSet<String> = expected
             .iter()
             .filter(|row| row.0 == "table" || row.0 == "view")
             .map(|row| row.2.to_ascii_lowercase())
             .collect();
-        let actual: BTreeSet<_> = catalog(conn)?
+        let actual: BTreeSet<_> = catalog_rows
             .into_iter()
             .filter(|row| managed.contains(&row.2.to_ascii_lowercase()))
             .collect();
@@ -1219,6 +1225,7 @@ mod readonly_admission_regressions {
             "UPDATE meta SET value='2' WHERE key='schema_version'",
             "DELETE FROM meta WHERE key='generation'",
             "UPDATE meta SET value='01' WHERE key='generation'",
+            "CREATE INDEX ix_units_rejected_v1 ON units(path)",
             "DROP INDEX ix_functions_unit",
             "DROP INDEX diagnostic_exact_callers",
             "DROP TABLE package_scope_cache_v1",

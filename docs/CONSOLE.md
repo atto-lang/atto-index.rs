@@ -101,3 +101,9 @@ cargo test --locked --test console       # registry, every endpoint, real MCP pr
 node tests/web_browser.test.js           # the page's script, without a browser
 cd tests/e2e-web && npm ci && npm test   # the page in Chromium, Firefox and WebKit
 ```
+
+## Verification history
+
+[Open the offline comparison guide](../qualification/README.md) to examine load tests and model checks alongside this console. The `history.html` file shipped in each verification artifact can read several JSON receipts without a running server. Its timings come from isolated test runs.
+
+The setup page includes `atto_index_incident` when the operator attaches a runtime database. Supply a map ID, failing run ID and semantic site ID from the same capture. The result separates observed test hits from possible static callers.
