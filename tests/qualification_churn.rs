@@ -4,7 +4,7 @@ mod qualification_context;
 use qualification_context::{prepared,SCENARIOS};
 use atto_index::{coverage,ingest,mcp,store::Store};
 use serde_json::{json,Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 
 // Action, path, destination, actor, package, namespace.
 type Op = [usize;6];
@@ -19,16 +19,21 @@ fn view(s:&Store, tool:&str, args:Value, part:&str)->Result<Value,String> {
     value.get(part).cloned().ok_or_else(||format!("missing {part}"))
 }
 
-fn replay(ops:&[Op])->Result<(),String> {
+// Track semantic transitions, independent of Rust code coverage.
+type Feature=(usize,usize,bool,bool,bool,usize);
+fn replay(ops:&[Op])->Result<BTreeSet<Feature>,String> {
+    let mut seen=BTreeSet::new();
     let mut db=Store::open_memory()?;
     let mut state=BTreeMap::<usize,Unit>::new();
     for &[op,id,dest,a,p,n] in ops {
+        let prior=state.clone();
         let mut changed=vec![];
         let mut removed=vec![];
         let mut set=|k,value| changed.push((k,value));
         match op {
             0 => if state.remove(&id).is_some() { removed.push(path(id)); },
-            1 if id!=dest => if let Some(unit)=state.remove(&id) {
+            1 if id==dest => {},
+            1 => if let Some(unit)=state.remove(&id) {
                 removed.push(path(id));
                 set(dest,unit);
             },
@@ -41,6 +46,9 @@ fn replay(ops:&[Op])->Result<(),String> {
         }).collect::<Vec<_>>();
         let before=db.generation()?;
         ingest::apply_refresh(&mut db,before,&rows,&removed)?;
+        let advanced=db.generation()?;
+        if advanced!=before+i64::from(prior!=state) {return Err("unexpected publication generation".into());}
+        seen.insert((op,prior.len(),prior.contains_key(&id),prior.contains_key(&dest),advanced>before,state.len()));
         let mut clean=Store::open_memory()?;
         let units=state.iter().map(|(&k,&v)| materialize(k,v)).collect::<Vec<_>>();
         let base=clean.generation()?;
@@ -81,7 +89,7 @@ fn replay(ops:&[Op])->Result<(),String> {
             compare("references",json!({"target":format!("{file}::pending")}),"references")?;
         }
     }
-    Ok(())
+    Ok(seen)
 }
 
 // Bound replay cost. A reduced trace preserves the original error class.
@@ -129,4 +137,47 @@ fn generated_edits() {
         }
     }
     println!("ATTO_CHURN {}",json!({"edits":rounds,"seed":seed,"rebuilds":rounds}));
+}
+
+#[test]
+#[ignore="semantic coverage-guided edit sequences"]
+fn mutate_corpus() {
+    let mut seed=std::env::var("ATTO_SEED").unwrap_or_else(|_|"20270102".into()).parse::<u64>().unwrap();
+    let initial=seed;
+    let mut pick=|limit:usize| {
+        seed=seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed>>32) as usize % limit
+    };
+    let mut corpus:Vec<Vec<Op>>=serde_json::from_str(include_str!("../qualification/corpus/scopes.json")).unwrap();
+    let mut covered=BTreeSet::new();
+    for ops in &corpus { covered.extend(replay(ops).unwrap()); }
+    let rounds=if std::env::var("ATTO_SCALE").as_deref()==Ok("large"){128}else{8};
+    let mut edits=0;
+    for trial in 0..rounds {
+        let mut trace=corpus[pick(corpus.len())].clone();
+        for _ in 0..=pick(3) {
+            let pos=pick(trace.len());
+            let fresh=[pick(5),pick(6),pick(6),pick(10),pick(3),pick(2)];
+            match pick(5) {
+                0 if trace.len()>1 => {trace.remove(pos);},
+                1 if trace.len()<16 => trace.insert(pos,fresh),
+                2 => {let other=pick(trace.len());trace.swap(pos,other);},
+                3 => {let field=pick(6);trace[pos][field]=fresh[field];},
+                _ => trace[pos]=fresh,
+            }
+        }
+        edits+=trace.len();
+        match replay(&trace) {
+            Ok(features)=>{
+                let count=covered.len();
+                covered.extend(features);
+                if covered.len()>count {corpus.push(trace);}
+            }
+            Err(reason)=>{
+                let reduced=shrink(trace,|x|replay(x).as_ref().err()==Some(&reason));
+                panic!("seed {initial} mutation {trial} {reason} replay {}",json!(reduced));
+            }
+        }
+    }
+    println!("ATTO_MUTATIONS {}",json!({"trials":rounds,"edits":edits,"transitions":covered.len(),"corpus":corpus.len()}));
 }

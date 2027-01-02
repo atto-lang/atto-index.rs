@@ -23,7 +23,7 @@ for (const line of log.split(/\r?\n/)) {
 const large=env.ATTO_SCALE==='large';
 const sweeps=env.ATTO_FULL==='true'?2:1;
 const required={
-  model:{Z3:1,TLC:1,LOOM:1},kani:{KANI:1},edits:{CASES:1,CHURN:1},
+  model:{Z3:1,TLC:1,LOOM:1},kani:{KANI:1},edits:{CASES:1,CHURN:1,MUTATIONS:1},
   protocols:{PUBLICATION:1,MCP:3,CLIENTS:large?8:2,TRACE:1,STUDIO:1,INCIDENT:1},
   sqlite:{LOAD:1,INVENTORY:sweeps,SWEEP:sweeps*4},pilot:{PILOT:1}
 };
