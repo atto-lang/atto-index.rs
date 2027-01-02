@@ -99,13 +99,17 @@ fn git_output(
         crate::process::STDERR_LIMIT,
     )
     .map_err(|e| format!("git {sub}: {e}"))?;
-    if o.stdout_truncated {
-        return Err(format!(
-            "git {sub} output exceeded {} bytes; history update refused rather than recording a partial diff",
-            crate::process::DEFAULT_STDOUT_LIMIT
-        ));
-    }
+    refuse_partial(sub, &o.stdout_capture)?;
     Ok(o)
+}
+
+fn refuse_partial(sub: &str, stdout: &crate::process::Capture) -> Result<()> {
+    match stdout.problem() {
+        None => Ok(()),
+        Some(problem) => Err(format!(
+            "git {sub} {problem}; history update refused rather than recording a partial diff"
+        )),
+    }
 }
 
 /// Exit code and stdout, for commands whose nonzero codes are answers.
@@ -160,8 +164,11 @@ pub fn resolve_commit(repo: &Path, rev: &str) -> Result<String> {
         return Err(format!("invalid Git ref: {rev:?}"));
     }
     let spec = format!("{rev}^{{commit}}");
-    let out = git_text(
+    // Only Git's own refusal means "no such commit". Output that was not
+    // captured says nothing about the ref, so that error passes through.
+    let (code, out) = git_exec(
         repo,
+        &[],
         &[
             "rev-parse",
             "--verify",
@@ -169,18 +176,27 @@ pub fn resolve_commit(repo: &Path, rev: &str) -> Result<String> {
             "--end-of-options",
             &spec,
         ],
-    )
-    .map_err(|_| format!("cannot resolve {rev:?} to a commit"))?;
-    let sha = out.trim().to_string();
+    )?;
+    if code != 0 {
+        return Err(format!("cannot resolve {rev:?} to a commit"));
+    }
+    let sha = String::from_utf8_lossy(&out).trim().to_string();
     if !crate::pr::valid_oid(&sha) {
         return Err(format!("{rev:?} did not resolve to a commit id"));
     }
     Ok(sha)
 }
 
-fn commit_exists(repo: &Path, sha: &str) -> bool {
-    crate::pr::valid_oid(sha)
-        && git_bytes(repo, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_ok()
+/// An error here must not read as "no": a missing commit means rewritten
+/// history, and drops the anchors that were carried up to it.
+fn commit_exists(repo: &Path, sha: &str) -> Result<bool> {
+    Ok(crate::pr::valid_oid(sha)
+        && git_exec(
+            repo,
+            &[],
+            &["cat-file", "-e", &format!("{sha}^{{commit}}")],
+        )?
+        .0 == 0)
 }
 
 #[derive(Clone, Debug)]
@@ -541,7 +557,7 @@ pub(crate) fn path_hunks(
     head: &str,
     path: &str,
 ) -> Result<Option<Vec<Hunk>>> {
-    if !commit_exists(repo, from)
+    if !commit_exists(repo, from)?
         || git_exec(repo, &[], &["merge-base", "--is-ancestor", from, head])?.0 != 0
     {
         return Ok(None);
@@ -1275,7 +1291,10 @@ fn update_commits(opts: &UpdateOptions) -> Result<Value> {
             "up_to_date": true, "commits_ingested": 0,
         }));
     }
-    let old = previous.as_deref().filter(|o| commit_exists(&opts.repo, o));
+    let old = match previous.as_deref() {
+        Some(o) if commit_exists(&opts.repo, o)? => Some(o),
+        _ => None,
+    };
     let (batch, truncated) = first_parent_commits(&opts.repo, &head, old, opts.max_commits, None)?;
 
     let tx = store.conn.transaction().map_err(err)?;
@@ -2102,6 +2121,29 @@ pub fn seams_in_repo(repo: &Path, db: &Path, spec: &str, limit: usize) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_git_output_is_refused_with_its_own_reason() {
+        use crate::process::Capture;
+        assert!(refuse_partial("log", &Capture::Complete).is_ok());
+        let large = refuse_partial("log", &Capture::TooLarge { limit: 64 }).unwrap_err();
+        let late = refuse_partial(
+            "log",
+            &Capture::Late {
+                waited: std::time::Duration::from_secs(10),
+            },
+        )
+        .unwrap_err();
+        assert!(large.starts_with("git log output exceeded 64 bytes;"), "{large}");
+        assert!(
+            late.starts_with("git log output was still incomplete 10.0s after"),
+            "{late}"
+        );
+        assert!(!late.contains("exceeded"), "{late}");
+        for e in [large, late] {
+            assert!(e.contains("history update refused"), "{e}");
+        }
+    }
 
     fn h(os: i64, ol: i64, ns: i64, nl: i64) -> Hunk {
         Hunk {
